@@ -2,6 +2,8 @@
 
 Campus staff can bring clubs, people, memberships, officers, past events and attendance from another system into Engage, with CSV or XLSX files. [Import files](../import/README.md) has the columns, the templates and how to find sign-in IDs.
 
+It is in the top bar, under **Manage > Import data**. The list has every import, and **Upload a file** starts a new one.
+
 ## How an import goes
 
 1. **Upload** one file. Say what it holds, which system it comes from and, for a file of people, which sign-in they use.
@@ -11,16 +13,36 @@ Campus staff can bring clubs, people, memberships, officers, past events and att
 
 An import can be cancelled until it is applied. There is no undo afterwards.
 
+### What each state means
+
+The page of an import updates by itself. You can leave it and come back.
+
+| State | What it means | What you can do |
+| --- | --- | --- |
+| Reading the file | Engage reads the columns in the background. | Wait. If nothing changes for several minutes, look under **Manage > Setup health** whether the background worker runs. |
+| Waiting for the columns | The file was read. | Choose the columns, then **Check the rows**. |
+| Checking the rows | Engage works out what each row does. | Wait. |
+| Ready to import | Nothing is imported yet. | Review the rows, then **Apply import**, **Change the columns** or cancel. |
+| Importing | The rows are being written. | Wait. It cannot be cancelled now. |
+| Imported | It is done. | Approve the officers, and upload the next file. |
+| File not read | The file has a problem, or Engage had one. Nothing was imported. | Upload a corrected file, or **Try again**. |
+| Rows not checked | The check stopped. Nothing was imported, and your columns are kept. | **Check the rows** again. |
+| Stopped while importing | Some rows can be imported already. They stay. | **Import the rest**, or cancel. |
+| Cancelled | Someone cancelled it, or it waited so long that Engage did. Rows that were imported before stay. | Upload the file again. |
+
+Engage deletes the rows of old imports. Their page then has only the counts, and one that stopped while importing cannot go on. Upload the file again.
+
 ## What people see
 
 - **Imported people have an account at once.** They are in the member lists of their clubs before they ever sign in. Managers of a club see who has not signed in yet.
 - **They get nothing until they sign in.** No notice, email or push goes to them. An import sends nothing to anyone else either, and it sends no webhook and no grade.
 - **At the first sign-in** they find their clubs and history. Their name and email address then come from the sign-in and replace the name from the file.
 - **On the involvement record,** imported clubs and events are listed apart, as "Imported from" and the name of the other system. They are not shown as check-ins that Engage verified.
+- **On the event page and in My activity,** the event says "Imported" next to its date, and the person's attendance says "Attendance imported" and not "Checked in".
 
 ## Officers
 
-A file never makes anyone an officer. A person with the role officer joins as a member, and the seat waits until campus staff approve or decline it. Approving gives the person the rights of an officer, also when they have not signed in yet. A seat whose term has ended is skipped, with the reason. Nobody gets a message about it.
+A file never makes anyone an officer. A person with the role officer joins as a member, and the seat waits until campus staff approve or decline it. The seats of all imports are on one page: choose **Review** on the list of imports. The same list is on the page of each imported memberships file. Approving gives the person the rights of an officer, also when they have not signed in yet. A seat whose term has ended is skipped, with the reason. Nobody gets a message about it.
 
 ## Where imported history does not count
 

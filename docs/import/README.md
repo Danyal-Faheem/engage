@@ -1,6 +1,6 @@
 # Import files
 
-Each file holds one kind of record. Start from a template: it has the column names and a few invented rows. Delete those rows before you upload it.
+Each file holds one kind of record. Start from a template: it has the column names and a few invented rows. Delete those rows before you upload it. Upload the file under **Manage > Import data**, where you can also download a template without rows. [Imports](../features/imports.md) explains the steps.
 
 | Order | File | Template |
 | --- | --- | --- |
@@ -115,9 +115,9 @@ If people sign in through the login provider and also open Engage from the LMS, 
 ### Check the IDs with one person first
 
 1. Ask a colleague who has signed in to Engage, and find their row in your file.
-2. Upload a file with only that row, and look at the review. Do not apply it.
+2. Upload a file with only that row, choose **Check the rows**, and look at the review. Do not apply it.
 3. **No change** means that the ID is right: Engage found their account. **Create** means that it is wrong.
-4. Cancel the import.
+4. Choose **Cancel import**.
 
 ## What a row does
 
@@ -129,7 +129,7 @@ If people sign in through the login provider and also open Engage from the LMS, 
 | Skip | Engage has something else, and keeps it. The remark says what. |
 | Error | The row is left out. The other rows are imported. |
 
-Correct the rows with an error in your file and upload it again. The rows that were imported before then say **No change**.
+**Download errors** on the page of the import gives you every error and remark with its row number. Without errors, the button says **Download remarks**. Correct the rows with an error in your file and upload it again. The rows that were imported before then say **No change**.
 
 ## Import a file again
 
