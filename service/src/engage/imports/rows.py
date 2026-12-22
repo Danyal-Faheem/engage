@@ -107,18 +107,24 @@ class MomentCell(serializers.Field[datetime, Any, str, Any]):
     later, because it is in another column.
     """
 
-    default_error_messages = {"invalid": "Write the date and time as 2024-09-01 18:00."}
+    default_error_messages = {
+        "invalid": "Write the date and time as 2024-09-01 18:00.",
+        "too_early": "This date is before 1900.",
+    }
 
     def to_internal_value(self, data: Any) -> datetime:
         """Return the moment."""
         if isinstance(data, datetime):
-            return data
-        try:
-            parsed = parse_datetime(data) if isinstance(data, str) else None
-        except ValueError:
-            parsed = None
+            parsed: datetime | None = data
+        else:
+            try:
+                parsed = parse_datetime(data) if isinstance(data, str) else None
+            except ValueError:
+                parsed = None
         if parsed is None:
             self.fail("invalid")
+        if parsed.date() < _EARLIEST_DAY:
+            self.fail("too_early")
         return parsed
 
 

@@ -394,7 +394,8 @@ def test_attendance_that_was_voided_or_cancelled_in_engage_stays_so(
         ({"event_source_id": "e-9"}, "event_source_id", "unknown"),
         ({"person_source_id": "p-9"}, "person_source_id", "unknown"),
         ({"checked_in_at": "2999-01-01 10:00"}, "checked_in_at", "upcoming"),
-        ({"checked_in_at": "0001-01-01T00:00:00+05:00"}, "checked_in_at", "invalid"),
+        ({"checked_in_at": "0001-01-01T00:00:00+05:00"}, "checked_in_at", "too_early"),
+        ({"checked_in_at": "0001-01-01T00:00:00Z"}, "checked_in_at", "too_early"),
     ],
 )
 def test_attendance_that_cannot_be_right_is_an_error(
@@ -402,6 +403,27 @@ def test_attendance_that_cannot_be_right_is_an_error(
 ) -> None:
     assert outcome(run(staff, "attendance", {**CAME, **row})) == ("error", [(field, code)])
     assert not Registration.objects.exists()
+
+
+@pytest.mark.parametrize(
+    ("arrived", "is_far"),
+    [
+        ("2024-03-31 17:59", True),
+        ("2024-03-31 18:00", False),
+        ("2024-04-02 20:00", False),
+        ("2024-04-02 20:01", True),
+    ],
+)
+def test_attendance_far_from_its_event_is_recorded_with_a_remark(
+    staff: User, campus: Organization, arrived: str, is_far: bool
+) -> None:
+    remarks = [("checked_in_at", "far_from_event")] if is_far else []
+    batch = check(staff, "attendance", {**CAME, "checked_in_at": arrived})
+    assert outcome(batch) == ("create", remarks)
+
+    assert outcome(apply(staff, batch)) == ("create", remarks)
+
+    assert Attendance.objects.count() == 1
 
 
 def test_one_refused_row_does_not_stop_the_others_of_its_event(

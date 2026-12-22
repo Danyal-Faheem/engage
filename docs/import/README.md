@@ -24,6 +24,7 @@ Import them in this order. Memberships need the clubs and people, events need th
 - **Format:** CSV in UTF-8, or XLSX. In a workbook, Engage reads the first visible sheet. The first row has the column names.
 - **Size:** at most 5 MB and 20,000 rows (`ENGAGE_IMPORT_MAX_ROWS`). Split a longer file.
 - **IDs must be text.** Format the ID columns as text in the spreadsheet before you type or paste. A number cell loses its leading zeros and rounds long numbers, so Engage refuses it.
+- **Dates** before 1900 are refused, because some systems write such a date when they have none.
 - **An empty cell says nothing.** A new record gets the default, and an existing one keeps its value.
 - **Formulas:** Engage reads the last result that the spreadsheet saved.
 - **The short name of the other system** ties the files together. Use the same one for all files from that system. Its IDs only have to be unique within it.
@@ -89,7 +90,7 @@ The event must have ended. Create events that are still to come in Engage, so th
 | --- | --- | --- |
 | `event_source_id` | Yes | `source_id` of the event. |
 | `person_source_id` | Yes | `source_id` of the person. |
-| `checked_in_at` | | When the person arrived, in the event's time zone unless it has an offset. |
+| `checked_in_at` | | When the person arrived, in the event's time zone unless it has an offset. Engage adds a remark when it is more than a day before or after the event. |
 
 One row is one person who was there. Leave out people who signed up and did not come.
 

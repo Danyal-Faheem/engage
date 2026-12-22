@@ -545,6 +545,9 @@ def test_event_times_use_the_zone_of_the_row_and_then_the_campus(
         ({"ends_at": "2024-09-01 17:00"}, "ends_at"),
         ({"timezone": "Mars/Base"}, "timezone"),
         ({"starts_at": "0001-01-01 00:00", "timezone": "Asia/Tokyo"}, "starts_at"),
+        ({"starts_at": "0001-01-01T00:00:00Z"}, "starts_at"),
+        ({"starts_at": "0202-09-01 18:00"}, "starts_at"),
+        ({"starts_at": datetime(1899, 12, 31, 23, 59)}, "starts_at"),
     ],
 )
 def test_an_event_time_that_cannot_be_right_is_an_error(change: dict[str, Any], field: str) -> None:
