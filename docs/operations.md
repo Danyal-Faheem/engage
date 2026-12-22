@@ -225,23 +225,47 @@ docker compose exec engage python service/manage.py engage_doctor --strict
 
 ### Standard Upgrade Procedure (Tutor)
 
-```bash
-# 1. Back up the database and config.yml before upgrading
-tutor local exec -T engage-postgres pg_dump -U engage_admin -Fc engage > engage_pre_upgrade.dump
+Run these commands in order, in the Python environment where Tutor is installed:
 
-# 2. Upgrade the plugin, then render the new image versions
+```bash
+# 1. Back up config.yml. It holds every secret of the installation, so keep the copy private.
+install -m 600 "$(tutor config printroot)/config.yml" ./config.yml.pre_upgrade
+
+# 2. Upgrade the plugin from an updated checkout
 pip install --upgrade ./tutor-plugin
+
+# 3. Get the new image while Engage still runs. If ENGAGE_SOURCE_DIR is set, build it instead:
+#    tutor images build engage
+tutor images pull engage
+
+# 4. Stop Engage. Open edX keeps running.
+#    Leave out engage-worker if you set ENGAGE_SYNC_ENABLED to false.
+tutor local stop engage engage-worker
+
+# 5. Back up the database, check the copy, then remove the file from the container
+tutor local exec engage-postgres pg_dump -U engage_admin -Fc -f /tmp/engage.dump engage
+tutor local dc cp engage-postgres:/tmp/engage.dump ./engage_pre_upgrade.dump
+tutor local exec -T engage-postgres pg_restore --list < ./engage_pre_upgrade.dump
+tutor local exec engage-postgres rm /tmp/engage.dump
+
+# 6. Render the new image versions
 tutor config save
 
-# 3. Only if ENGAGE_SOURCE_DIR is set: build the image
-tutor images build engage
+# 7. Run the migrations while the web service and the worker are stopped
+tutor local do init --limit=engage
 
-# 4. Recreate the services and run the migrations. `tutor local start` runs no migrations.
-tutor local launch
+# 8. Start the new version
+tutor local start -d
 
-# 5. Verify system health
+# 9. Verify system health
 tutor local exec engage python service/manage.py engage_doctor --strict
 ```
+
+- **Engage is down from step 4 until step 8 has finished.** If the new release changes the PostgreSQL image, step 7 also recreates the `engage-postgres` container. Its data directory stays.
+- **Check the backup in step 5 before you go on.** A usable file prints a table of contents that lists the tables. The error "input file does not appear to be a valid archive" means that you cannot restore from it. The list does not read the table data, so only a test restore proves the whole file.
+- **Do not redirect the output of `tutor local exec` to a file to make a backup.** Tutor prints its own command line first, and that line lands in the file. The command still exits with 0, but `pg_restore` refuses the file.
+- **If step 7 fails, leave Engage stopped.** Fix the cause and run the step again, or [restore the backup](#backup-and-restore-with-tutor).
+- **Do not upgrade with `tutor local launch`.** It starts the new web service and worker before init has run the migrations, so new code runs on the old database schema. It also stops Open edX, and it asks questions that change `config.yml`: if you answer `n` to "Are you configuring a production platform?", it sets `ENABLE_HTTPS` to false and resets `LMS_HOST` and `CMS_HOST`.
 
 ## Backup & Disaster Recovery
 
@@ -276,12 +300,48 @@ docker compose run --rm engage-init
 
 If restoring onto a brand-new empty Postgres volume (before `engage-init` has created `engage_app`), either create `engage_app` first (for example via `docker compose run --rm engage-init` or `service/scripts/ensure_db_role.py`) or pass `--no-owner --no-acl` to `pg_restore` before running `engage-init`.
 
+### Backup and Restore with Tutor
+
+Back up `config.yml` with step 1 of the [Tutor upgrade procedure](#standard-upgrade-procedure-tutor), and the database with step 5. You can run both while Engage is running. Keep them together with a copy of the [media directory](#media--file-assets).
+
+To restore, load the dump into a new, empty database and then swap the two. The current database stays untouched until the dump has loaded without an error:
+
+```bash
+# 1. Stop Engage. PostgreSQL keeps running.
+tutor local stop engage engage-worker
+
+# 2. Load the dump into a new database
+tutor local dc cp ./engage_pre_upgrade.dump engage-postgres:/tmp/engage.dump
+tutor local exec engage-postgres createdb -U engage_admin engage_restored
+tutor local exec engage-postgres pg_restore -U engage_admin -d engage_restored --exit-on-error /tmp/engage.dump
+tutor local exec engage-postgres rm /tmp/engage.dump
+
+# 3. Swap the databases
+tutor local exec engage-postgres psql -U engage_admin -d postgres \
+  -c "ALTER DATABASE engage RENAME TO engage_replaced" \
+  -c "ALTER DATABASE engage_restored RENAME TO engage"
+
+# 4. Only to go back to the previous release: put back its plugin and the old config.yml.
+#    Without this, step 5 migrates the restored database to the new release again.
+pip install /path/to/previous/checkout/tutor-plugin
+install -m 600 ./config.yml.pre_upgrade "$(tutor config printroot)/config.yml"
+tutor config save
+
+# 5. Align the database role and the migrations, then start Engage
+tutor local do init --limit=engage
+tutor local start -d
+```
+
+- Do not use `pg_restore --clean` on the current database to undo an upgrade. It removes only what the dump contains, so tables that the new release added stay behind and the next upgrade fails on them.
+- The dump needs the `engage_app` role. On a new server, install Engage with the old `config.yml` first, so that init creates the role, and then restore.
+- When the restored site works, remove the replaced database with `tutor local exec engage-postgres dropdb -U engage_admin engage_replaced`.
+
 ### Media & File Assets
 
 Officers can upload a club logo and cover image. The uploads are re-encoded to WebP (PNG if the Pillow build cannot write WebP), so the files are not the originals and carry no EXIF or other metadata. They are referenced from the database, so **back them up with the database dump**; a restored database without its media files shows broken images.
 
 - **Compose:** the `engage-media` named volume, mounted at `/app/media`. Back it up with `docker run --rm -v engage_engage-media:/media -v "$PWD":/backup alpine tar -czf /backup/engage-media.tgz -C /media .`, or with whatever volume backup tool you use. The volume name has the Compose project prefix (`engage_` by default).
-- **Tutor:** the `data/engage-media` directory under the Tutor data root (`tutor config printroot`, then `data/`). Copy it with the `data/engage-postgres` directory.
+- **Tutor:** the `data/engage-media` directory under the Tutor data root (`tutor config printroot`, then `data/`). Copy it together with the [database dump](#backup-and-restore-with-tutor).
 - **S3 (`ENGAGE_MEDIA_BACKEND=s3`):** back up the bucket's `media/` prefix. Files are public-read by URL, so the bucket policy must allow `s3:GetObject` on that prefix.
 
 Files are written by the web service and deleted by the purge job (`engage_purge_expired`, which runs in the worker). Both need write access to the directory. Images that no club uses are deleted 30 days after they were replaced or, if never used, 30 days after upload.

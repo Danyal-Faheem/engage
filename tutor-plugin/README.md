@@ -38,7 +38,7 @@ tutor plugins enable engage
 tutor config save
 ```
 
-After upgrading the plugin, run `tutor config save` again: `tutor dev start` does not re-render `env/`, so a stale `env/` misses changes such as the `engage-worker` override.
+To upgrade a `tutor local` install, follow the [Tutor upgrade procedure](../docs/operations.md#standard-upgrade-procedure-tutor). After upgrading the plugin, run `tutor config save` again: `tutor dev start` does not re-render `env/`, so a stale `env/` misses changes such as the `engage-worker` override.
 
 The first `tutor config save` after upgrading to a release with check-in codes also generates `ENGAGE_SECRETS_KEY` and writes it to `config.yml`. Back up `config.yml` with the database: the key decrypts the check-in PINs, and a database dump without it cannot be used for check-in.
 
