@@ -25,6 +25,7 @@ tutor local exec engage python service/manage.py engage_doctor
 - **Applied Migrations**: Checks Django's migration graph to confirm all database migrations are applied without unmigrated schema drift.
 - **Secrets Encryption Key**: Fails unless `ENGAGE_SECRETS_KEY` holds a valid Fernet key. Event check-in, LTI signing and the Moodle connect wizard need it, and the check reads no database.
 - **Public Address**: `ENGAGE_PUBLIC_BASE_URL` must be set and must not be the `http://testserver` placeholder, because Deep Linking launch URLs are built from it. Plain `http://` is a warning outside `DJANGO_DEBUG`.
+- **Campus Time Zone**: Shows the campus time zone. Warns when `ENGAGE_TIME_ZONE` is not set but the most common event time zone is not UTC, because reports, badges, officer seats and renewals then change day at midnight UTC. Set it to the campus time zone, or to `UTC` to keep UTC without the warning.
 - **Insecure Local Mode**: Warns when `ENGAGE_INSECURE_LOCAL` is enabled, noting that session, CSRF, and LTI cookies omit `Secure` over plain `http://` and must only be used for local testing.
 - **Dynamic Registration**: Warns when `ENGAGE_PUBLIC_BASE_URL` is plain `http://` outside `DJANGO_DEBUG` (registration needs `https`), and whenever `ENGAGE_DR_ALLOW_PRIVATE_HOSTS` is on.
 - **LTI Tool Key**: Checks that an active LTI tool signing key exists, that `ENGAGE_SECRETS_KEY` decrypts it, and that no key is stored as plain text. Without an active key, `/lti/jwks/` publishes no keys and Deep Linking returns 503; fix it with `engage_rotate_tool_key --if-missing`. For the other two, see [LTI Signing Key](#lti-signing-key).
@@ -245,6 +246,23 @@ tutor local launch
 # 5. Verify system health
 tutor local exec engage python service/manage.py engage_doctor --strict
 ```
+
+## Changing the campus time zone
+
+Set `ENGAGE_TIME_ZONE` on the web service, the worker and the init job, then restart them together. A site that has run without it moves from UTC to its own zone at that moment. Stored times do not change, but the day that a time belongs to can.
+
+- **Report days** run from midnight to midnight in the new zone.
+- **Stored daily rollups** are partly computed again. Within about an hour the worker recomputes the last seven complete days, and older days keep the old midnight. Where the two meet, an event can be counted on both days or on neither. To move the older days too, rebuild them once, from the first day you report on up to yesterday:
+
+  ```bash
+  python service/manage.py engage_rollup_stats --from YYYY-MM-DD --to YYYY-MM-DD
+  ```
+
+  A rebuild uses today's data. An event that was cancelled since then drops out of its day, and [membership figures](privacy.md#81-analytics-reports) follow the current members.
+- **The daily work** follows the new midnight: the badge check, the end of officer seats, and renewal windows and their deadlines. West of UTC that is some hours later than before, and east of UTC some hours earlier. The badge check runs once for each date, so right after the change it can wait for the next date it has not checked, and a badge can come about a day later. A seat that has already ended stays ended.
+- **Dates worked out from past times** can move by one day. Examples are the day someone joined a club or earned a badge, and the deadline of a renewal window that opened after its term began, so it can differ from the date in the email.
+- **The Django admin** shows and reads times in the new zone. Tell staff who are used to typing UTC.
+- **API clients** still get UTC. A date sent to the event list without an offset now means midnight on campus.
 
 ## Backup & Disaster Recovery
 
