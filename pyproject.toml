@@ -75,6 +75,8 @@ module = [
     "authlib.*",
     "icalendar",
     "icalendar.*",
+    "openpyxl",
+    "openpyxl.*",
     "py_vapid",
     "py_vapid.*",
     "pylti1p3",
