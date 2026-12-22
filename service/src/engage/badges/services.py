@@ -20,7 +20,7 @@ from typing import Any, TypedDict
 from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.db.models import Count, Exists, OuterRef, QuerySet
+from django.db.models import Count, Exists, F, OuterRef, Q, QuerySet
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -195,8 +195,9 @@ def _officer_term_evidence(
     """Return, per student, the distinct terms with an officer seat, earliest term first.
 
     A current seat counts under the term it is set to, once that term has started. A past seat is
-    placed in the term that holds its start day, as the involvement record places it. A seat with
-    no term, or with a term that has not started yet, does not count.
+    placed in its own term, or without one in the term that holds its start day, as the involvement
+    record places it. A current seat with no term or a term that has not started yet does not
+    count, and neither does a past seat that ended before its term started.
 
     Args:
         badge: The badge whose rule is counted.
@@ -213,7 +214,10 @@ def _officer_term_evidence(
         term__starts_on__lte=today,
         organization__kind=Organization.Kind.CLUB,
     )
-    past = OfficerTermRecord.objects.filter(organization__kind=Organization.Kind.CLUB)
+    past = OfficerTermRecord.objects.filter(
+        Q(term__isnull=True) | Q(term__starts_on__lte=F("ended_on")),
+        organization__kind=Organization.Kind.CLUB,
+    )
     if badge.issuer_id is not None:
         seats = seats.filter(organization_id=badge.issuer_id)
         past = past.filter(organization_id=badge.issuer_id)

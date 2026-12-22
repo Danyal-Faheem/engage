@@ -458,6 +458,28 @@ def test_officer_seat_in_a_term_that_has_not_started_counts_from_its_first_day(
 
 
 @pytest.mark.django_db
+def test_officer_rule_ignores_a_seat_that_ended_before_its_term_began(
+    learner: User, robotics: Organization, spring: Term
+) -> None:
+    """A seat set to a coming term and ended before that term starts never counts for it."""
+    _badge(rule_type=BadgeClass.RuleType.OFFICER_TERM, rule_count=1)
+    seat = OfficerTermRecord.objects.create(
+        user=learner,
+        organization=robotics,
+        term=spring,
+        title="Secretary",
+        started_on=date(2027, 1, 8),
+        ended_on=date(2027, 1, 10),
+    )
+
+    assert evaluate_badges(today=date(2027, 1, 10)) == 0
+    assert evaluate_badges(today=TODAY) == 0
+
+    OfficerTermRecord.objects.filter(pk=seat.pk).update(ended_on=spring.starts_on)
+    assert evaluate_badges(today=TODAY) == 1
+
+
+@pytest.mark.django_db
 def test_officer_rule_issuer_scope_ignores_other_clubs(
     learner: User, robotics: Organization, chess: Organization, fall: Term, spring: Term
 ) -> None:
