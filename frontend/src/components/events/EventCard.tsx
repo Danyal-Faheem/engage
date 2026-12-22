@@ -9,7 +9,7 @@ import { useCancelRsvpMutation, useRsvpMutation } from "../../hooks/useEvents";
 import { deriveEventRowState } from "../../lib/eventList";
 import { formatClockTime, formatEventTimeRange } from "../../lib/eventTime";
 import { eventToneKey } from "../../lib/tone";
-import type { CampusEvent } from "../../types";
+import type { CampusEvent, RecordSource } from "../../types";
 import { Button, buttonClasses } from "../common/Button";
 import { CoverImage } from "../common/CoverImage";
 import { ListRow } from "../common/ListRow";
@@ -23,8 +23,8 @@ export interface EventCardProps {
   onOpenCheckIn: (event: CampusEvent) => void;
   /** Opens the officer roster dialog for this event. */
   onOpenOfficerRoster: (event: CampusEvent) => void;
-  /** True when the student has a non-voided attendance for this event. */
-  checkedIn?: boolean;
+  /** Where the student's attendance of this event was recorded, or null without one. */
+  attendance?: RecordSource | null;
   /** Reference instant for the check-in window and ended state; refreshed by the caller. */
   now?: Date;
 }
@@ -38,14 +38,14 @@ export interface EventCardProps {
  *
  * Render inside a `ul`.
  *
- * @param props - The event and the student's check-in state.
+ * @param props - The event and the student's attendance.
  * @returns A list row.
  */
 export const EventCard: React.FC<EventCardProps> = ({
   event,
   onOpenCheckIn,
   onOpenOfficerRoster,
-  checkedIn = false,
+  attendance = null,
   now,
 }) => {
   const { user } = useAuth();
@@ -55,7 +55,7 @@ export const EventCard: React.FC<EventCardProps> = ({
   const cancelRsvpMutation = useCancelRsvpMutation();
   const reasonId = useId();
 
-  const state = deriveEventRowState(event, checkedIn, now ?? new Date());
+  const state = deriveEventRowState(event, attendance, now ?? new Date());
   const isOfficerOrAdmin = Boolean(user?.is_staff || event.can_manage);
   const targetPath = contextId ? `/c/${contextId}/events/${event.id}` : `/events/${event.id}`;
 

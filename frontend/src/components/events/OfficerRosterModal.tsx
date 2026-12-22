@@ -21,7 +21,7 @@ import { Button } from "../common/Button";
 import { DataTable, type DataTableColumn } from "../common/DataTable";
 import { Modal } from "../common/Modal";
 import { Skeleton } from "../common/Skeleton";
-import { StatusBadge } from "../common/StatusBadge";
+import { attendanceStatusKind, StatusBadge } from "../common/StatusBadge";
 import { Tabs, tabPanelProps } from "../common/Tabs";
 
 /** Props for {@link RosterAnswers}. */
@@ -370,7 +370,7 @@ export const OfficerRosterModal: React.FC<OfficerRosterModalProps> = ({
             Voided
           </span>
         ) : (
-          <StatusBadge status="checked_in" />
+          <StatusBadge status={attendanceStatusKind(attendance.source)} />
         ),
     },
     {

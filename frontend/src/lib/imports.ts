@@ -1,0 +1,374 @@
+/**
+ * Pure helpers for the import pages: where an import stands, what its counts mean in words, which
+ * columns are missing, and how a row of the file reads.
+ */
+
+import type { ImportBatch, ImportColumn, ImportKind, ImportRow, ImportRowAction } from "../types";
+import { pluralize } from "./utils";
+
+/** Largest file the server takes, in bytes. The server checks it again. */
+export const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
+/** What to do about a file over {@link MAX_IMPORT_BYTES}. The server says the same. */
+export const FILE_TOO_LARGE = "This file is over 5 MB. Split it into smaller files.";
+/** Longest short name of another system. */
+export const SOURCE_KEY_MAX = 64;
+
+/**
+ * Where an import stands, as staff need to know it. The API has one `failed` status, but what can
+ * be done next depends on when it failed. `expired` is an import that stopped and whose rows were
+ * deleted since, so it cannot go on.
+ */
+export type ImportStage =
+  | "reading"
+  | "mapping"
+  | "checking"
+  | "review"
+  | "applying"
+  | "applied"
+  | "read_failed"
+  | "check_failed"
+  | "apply_failed"
+  | "expired"
+  | "cancelled";
+
+/**
+ * Works out where an import stands.
+ *
+ * @param batch - The import.
+ * @returns The stage. A failed check whose data was deleted looks like a file that was not read.
+ */
+export function importStage(
+  batch: Pick<ImportBatch, "status" | "headers" | "validated_at">,
+): ImportStage {
+  switch (batch.status) {
+    case "uploaded":
+      return "mapping";
+    case "validating":
+      return "checking";
+    case "validated":
+      return "review";
+    case "failed":
+      if (batch.validated_at) return batch.headers.length > 0 ? "apply_failed" : "expired";
+      return batch.headers.length > 0 ? "check_failed" : "read_failed";
+    default:
+      return batch.status;
+  }
+}
+
+/** The stage in words. The documentation of imports explains each one. */
+export const STAGE_LABELS: Record<ImportStage, string> = {
+  reading: "Reading the file",
+  mapping: "Waiting for the columns",
+  checking: "Checking the rows",
+  review: "Ready to import",
+  applying: "Importing",
+  applied: "Imported",
+  read_failed: "File not read",
+  check_failed: "Rows not checked",
+  apply_failed: "Stopped while importing",
+  expired: "Stopped while importing",
+  cancelled: "Cancelled",
+};
+
+/**
+ * Whether a background job works on an import, so its page has to ask again.
+ *
+ * @param batch - The import.
+ * @returns True while the file is read, checked or applied.
+ */
+export function isImportRunning(batch: Pick<ImportBatch, "status">): boolean {
+  return ["reading", "validating", "applying"].includes(batch.status);
+}
+
+/**
+ * Whether a cancelled import had written rows. Cancelling does not undo them. When the server does
+ * not say how many, the message of the failed import tells: it is cleared before every other step.
+ *
+ * @param batch - The import.
+ * @returns True when an import was cancelled after it stopped while importing.
+ */
+export function cancelledHalfway(
+  batch: Pick<ImportBatch, "status" | "validated_at" | "error_message" | "counts">,
+): boolean {
+  if (batch.status !== "cancelled") return false;
+  const { written } = batch.counts;
+  if (written !== undefined) return written > 0;
+  return Boolean(batch.validated_at && batch.error_message);
+}
+
+/**
+ * Says how many rows an import wrote before it stopped, and that they stay.
+ *
+ * @param counts - Rows by result. `written` is missing when the number is not known.
+ * @returns One sentence.
+ */
+export function writtenText(counts: ImportBatch["counts"]): string {
+  const { written } = counts;
+  if (written === undefined) return "The rows that were imported before that stay.";
+  if (written === 0) return "No row was imported before that.";
+  return `${written.toLocaleString("en-US")} ${pluralize(written, "row was", "rows were")} imported before that, and ${pluralize(written, "it stays", "they stay")}.`;
+}
+
+/** Names and one-line explanations of the kinds of file. */
+export const KIND_INFO: Record<ImportKind, { label: string; about: string }> = {
+  clubs: { label: "Clubs", about: "Names, categories and settings. Start with these." },
+  people: { label: "People", about: "Names and sign-in IDs. Each person gets an account." },
+  memberships: {
+    label: "Memberships and officers",
+    about: "Who is in which club. Import the clubs and people first.",
+  },
+  events: { label: "Past events", about: "Events that have ended. Import the clubs first." },
+  attendance: {
+    label: "Attendance",
+    about: "Who was at which event. Import the events and people first.",
+  },
+};
+
+/** Plain names of the fields. The name in the template is always shown beside it. */
+const FIELD_LABELS: Record<string, string> = {
+  source_id: "ID in the other system",
+  name: "Name",
+  slug: "Web address",
+  category: "Category",
+  description: "Description",
+  membership_policy: "Who can join",
+  visibility: "Visibility",
+  status: "Status",
+  contact_email: "Contact email",
+  website_url: "Website",
+  subject: "Sign-in ID",
+  display_name: "Name",
+  email_hint: "Email address",
+  club_source_id: "ID of the club",
+  person_source_id: "ID of the person",
+  event_source_id: "ID of the event",
+  role: "Role",
+  officer_title: "Officer title",
+  position: "Officer position",
+  term: "Term",
+  joined_on: "Joined on",
+  left_on: "Left on",
+  title: "Title",
+  starts_at: "Start",
+  ends_at: "End",
+  timezone: "Time zone",
+  location: "Location",
+  checked_in_at: "Arrived at",
+};
+
+/**
+ * Names a field for people, with its name in the template.
+ *
+ * @param field - Field name from the API.
+ * @returns For example "ID of the club (club_source_id)".
+ */
+export function fieldLabel(field: string): string {
+  const label = FIELD_LABELS[field];
+  return label ? `${label} (${field})` : field;
+}
+
+/** What each result of a row is called before and after the row is imported. */
+const RESULTS: Record<ImportRowAction, { planned: string; done: string }> = {
+  create: { planned: "Create", done: "Created" },
+  update: { planned: "Update", done: "Updated" },
+  unchanged: { planned: "No change", done: "No change" },
+  skip: { planned: "Skip", done: "Skipped" },
+  error: { planned: "Error", done: "Error" },
+};
+
+/** The results in the order the pages list them. */
+export const ROW_ACTIONS = Object.keys(RESULTS) as ImportRowAction[];
+
+/**
+ * Names the result of a row.
+ *
+ * @param action - The result.
+ * @param isDone - Whether the row is imported already.
+ * @returns For example "Create", or "Created" once it is done.
+ */
+export function resultLabel(action: ImportRowAction, isDone: boolean): string {
+  return isDone ? RESULTS[action].done : RESULTS[action].planned;
+}
+
+/**
+ * Says what the rows of a file do, such as "120 to create, 4 to update, 3 errors".
+ *
+ * @param counts - Rows by result, from the API. It is empty until the rows were checked.
+ * @param isDone - Whether the import is finished, so the counts say what happened.
+ * @returns The counts that are not zero, or an empty string when there are none.
+ */
+export function countsText(counts: ImportBatch["counts"], isDone: boolean): string {
+  const words: Record<ImportRowAction, (n: number) => string> = {
+    create: () => (isDone ? "created" : "to create"),
+    update: () => (isDone ? "updated" : "to update"),
+    unchanged: () => "with no change",
+    skip: () => (isDone ? "skipped" : "to skip"),
+    error: (n) => pluralize(n, "error"),
+  };
+  return ROW_ACTIONS.flatMap((action) => {
+    const n = counts[action] ?? 0;
+    return n > 0 ? [`${n.toLocaleString("en-US")} ${words[action](n)}`] : [];
+  }).join(", ");
+}
+
+/**
+ * Whether an import has a row that can be applied. When every row is an error, nothing can.
+ *
+ * @param counts - Rows by result.
+ * @returns True when at least one row is not an error.
+ */
+export function hasRowsToApply(counts: ImportBatch["counts"]): boolean {
+  return ROW_ACTIONS.some((action) => action !== "error" && (counts[action] ?? 0) > 0);
+}
+
+/**
+ * Says what applying an import does, for the confirmation.
+ *
+ * @param batch - A checked import.
+ * @returns One or two sentences for each consequence.
+ */
+export function applyConsequences(batch: Pick<ImportBatch, "kind" | "counts">): string[] {
+  const created = batch.counts.create ?? 0;
+  const updated = batch.counts.update ?? 0;
+  const seats = batch.counts.officer_pending ?? 0;
+  const errors = batch.counts.error ?? 0;
+  const count = (n: number, one: string) => `${n.toLocaleString("en-US")} ${pluralize(n, one)}`;
+  const changes = (noun: string) =>
+    [
+      created > 0 && `creates ${count(created, noun)}`,
+      updated > 0 && `updates ${count(updated, noun)}`,
+    ]
+      .filter(Boolean)
+      .join(" and ");
+  const lines: string[] = [];
+  if (created + updated === 0) {
+    lines.push(
+      "Nothing is created or updated. Engage has these rows already, or keeps what it has.",
+    );
+  } else if (batch.kind === "clubs") {
+    lines.push(`This ${changes("club")}. Listed clubs are in the club directory at once.`);
+  } else if (batch.kind === "people") {
+    lines.push(
+      `This ${changes("account")}. ${
+        created === 1
+          ? "Clubs show this person as a member at once, and people who can see a club's member list will see their name."
+          : "Clubs show these people as members at once, and people who can see a club's member list will see their names."
+      }`,
+    );
+  } else if (batch.kind === "memberships") {
+    lines.push(
+      `This ${changes("membership")}. Everyone who has not left is in the club's member list at once.`,
+    );
+  } else if (batch.kind === "events") {
+    lines.push(`This ${changes("past event")}. People who can see the club see its past events.`);
+  } else {
+    lines.push(
+      `This ${changes("attendance record")}. The person's involvement record shows it as imported.`,
+    );
+  }
+  if (seats > 0) {
+    lines.push(
+      `${count(seats, "officer seat")} ${pluralize(seats, "waits", "wait")} for your approval afterwards.`,
+    );
+  }
+  lines.push("Nobody gets a message.");
+  if (errors > 0) {
+    lines.push(`${count(errors, "row")} with an error ${pluralize(errors, "is", "are")} left out.`);
+  }
+  lines.push("An import cannot be undone.");
+  return lines;
+}
+
+/**
+ * The needed fields that no column is set to.
+ *
+ * @param columns - The fields of this kind of file.
+ * @param mapping - Column name to field. An empty field leaves the column out.
+ * @returns Field names, in the order of the template.
+ */
+export function missingFields(
+  columns: readonly ImportColumn[],
+  mapping: Readonly<Record<string, string>>,
+): string[] {
+  const chosen = new Set(Object.values(mapping));
+  return columns.filter(({ name, required }) => required && !chosen.has(name)).map((c) => c.name);
+}
+
+/**
+ * The columns that are set to a field which an earlier column has already.
+ *
+ * @param headers - The columns, in the order of the file.
+ * @param mapping - Column name to field. An empty field leaves the column out.
+ * @returns For each such column, the earlier column with the same field.
+ */
+export function repeatedColumns(
+  headers: readonly string[],
+  mapping: Readonly<Record<string, string>>,
+): Map<string, string> {
+  const first = new Map<string, string>();
+  const repeated = new Map<string, string>();
+  for (const header of headers) {
+    const field = mapping[header];
+    if (!field) continue;
+    const earlier = first.get(field);
+    if (earlier === undefined) first.set(field, header);
+    else repeated.set(header, earlier);
+  }
+  return repeated;
+}
+
+/**
+ * Finds the column of the file that holds a field, because staff know their own column names.
+ *
+ * @param mapping - Column name to field.
+ * @param field - Field name from the API.
+ * @returns The column's name, or null when no column holds the field.
+ */
+export function columnOf(mapping: Readonly<Record<string, string>>, field: string): string | null {
+  return Object.keys(mapping).find((header) => mapping[header] === field) ?? null;
+}
+
+/** Longest value that a row shows. A description can be very long. */
+const VALUE_MAX = 120;
+
+/**
+ * Writes a value of a row. The server stores the time of an event in UTC, so it is shown in the
+ * time zone of the row.
+ *
+ * @param value - The stored value.
+ * @param timeZone - The zone to show a time in, or undefined for the browser's.
+ * @returns The value, shortened when it is long.
+ */
+export function rowValueText(value: unknown, timeZone?: string): string {
+  const text = String(value ?? "");
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(text)) {
+    if (!/(?:Z|[+-]\d{2}:\d{2})$/.test(text)) return text.replace("T", " ").slice(0, 16);
+    try {
+      return new Date(text).toLocaleString(undefined, {
+        dateStyle: "medium",
+        timeStyle: "short",
+        timeZone,
+      });
+    } catch {
+      return text; // A row with an error keeps what the file says, also a zone that does not exist.
+    }
+  }
+  return text.length > VALUE_MAX ? `${text.slice(0, VALUE_MAX)}…` : text;
+}
+
+/**
+ * Names a row by the most telling value it has.
+ *
+ * @param values - The values of the row, by field.
+ * @returns A name, or the IDs for a row about a person at a club or an event. Empty when the row
+ *   has none, for example because the person was erased.
+ */
+export function rowTitle(values: ImportRow["values"]): string {
+  const text = (field: string) => rowValueText(values[field]);
+  const own = text("name") || text("display_name") || text("title");
+  if (own) return own;
+  const person = text("person_source_id");
+  if (person && text("club_source_id")) return `${person} in ${text("club_source_id")}`;
+  if (person && text("event_source_id")) return `${person} at ${text("event_source_id")}`;
+  return person || text("source_id");
+}

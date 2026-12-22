@@ -1,0 +1,196 @@
+/**
+ * The rows of an import with what each one does, filtered by result. A row opens to show its
+ * values, under the column names of the file.
+ */
+
+import { ChevronDown } from "lucide-react";
+import type React from "react";
+import { useId, useState } from "react";
+import { useImportRows } from "../../../hooks/useImports";
+import { columnOf, ROW_ACTIONS, resultLabel, rowTitle, rowValueText } from "../../../lib/imports";
+import { cn } from "../../../lib/utils";
+import type { ImportBatch, ImportRow, ImportRowAction } from "../../../types";
+import { Alert } from "../../common/Alert";
+import { Button } from "../../common/Button";
+import { controlClassName, FormField } from "../../common/FormField";
+import { Skeleton } from "../../common/Skeleton";
+import { Pager } from "./Pager";
+
+/** How many rows the server puts on a page. */
+const PAGE_SIZE = 50;
+
+/** Props for {@link ImportRowList}. */
+interface ImportRowListProps {
+  batch: ImportBatch;
+  /** Whether the import stopped halfway, so some rows were not reached. */
+  isPartial?: boolean;
+}
+
+/**
+ * The list of rows. It starts with the errors when there are any, because those need work.
+ *
+ * @param props - The import.
+ * @returns The filter, the rows and the page buttons.
+ */
+export const ImportRowList: React.FC<ImportRowListProps> = ({ batch, isPartial = false }) => {
+  const id = useId();
+  const [action, setAction] = useState<ImportRowAction | null>(
+    (batch.counts.error ?? 0) > 0 ? "error" : null,
+  );
+  const [page, setPage] = useState(1);
+  const rows = useImportRows(batch, action, page);
+  const isDone = batch.status === "applied";
+  // While rows are left, the counts still say what was planned, so they would not match the list.
+  const amount = (n: number | undefined) =>
+    isPartial ? "" : ` (${(n ?? 0).toLocaleString("en-US")})`;
+  const total = ROW_ACTIONS.reduce((sum, name) => sum + (batch.counts[name] ?? 0), 0);
+
+  return (
+    <section aria-labelledby={`${id}-title`} className="space-y-4">
+      <h2 id={`${id}-title`} className="text-heading text-text">
+        Rows
+      </h2>
+      <FormField id={`${id}-filter`} label="Show" className="max-w-xs">
+        {(a11y) => (
+          <select
+            {...a11y}
+            value={action ?? ""}
+            onChange={(event) => {
+              setAction((event.target.value || null) as ImportRowAction | null);
+              setPage(1);
+            }}
+            className={controlClassName}
+          >
+            <option value="">All rows{amount(total)}</option>
+            {ROW_ACTIONS.map((name) => (
+              <option key={name} value={name}>
+                {resultLabel(name, isDone)}
+                {amount(batch.counts[name])}
+              </option>
+            ))}
+          </select>
+        )}
+      </FormField>
+
+      {rows.isPending && (
+        <div role="status" aria-busy="true">
+          <span className="sr-only">Loading rows</span>
+          <Skeleton className="h-64 w-full" />
+        </div>
+      )}
+      {rows.isError && (
+        <Alert
+          variant="danger"
+          title="The rows could not load"
+          action={
+            <Button variant="outline" size="sm" onClick={() => rows.refetch()}>
+              Try again
+            </Button>
+          }
+        >
+          Check your connection.
+        </Alert>
+      )}
+      {rows.data?.count === 0 && (
+        <p role="status" className="text-body text-muted">
+          No row has this result.
+        </p>
+      )}
+      {rows.data && rows.data.results.length > 0 && (
+        <>
+          <ul
+            aria-label="Rows of the file"
+            aria-busy={rows.isPlaceholderData}
+            className="border-t border-border"
+          >
+            {rows.data.results.map((row) => (
+              <RowItem
+                key={row.row_number}
+                row={row}
+                mapping={batch.mapping}
+                isPartial={isPartial}
+              />
+            ))}
+          </ul>
+          <Pager
+            noun="Rows"
+            page={page}
+            pageSize={PAGE_SIZE}
+            count={rows.data.count}
+            onChange={setPage}
+          />
+        </>
+      )}
+    </section>
+  );
+};
+
+/** Props for {@link RowItem}. */
+interface RowItemProps {
+  row: ImportRow;
+  /** Column name to field, to show the names of the file. */
+  mapping: ImportBatch["mapping"];
+  isPartial: boolean;
+}
+
+/**
+ * One row: its number, what it is about, its result, the remarks, and its values when opened.
+ *
+ * @param props - The row and the columns of the file.
+ * @returns A list item.
+ */
+const RowItem: React.FC<RowItemProps> = ({ row, mapping, isPartial }) => {
+  const isError = row.action === "error";
+  const isProcessed = row.applied_at !== null;
+  const column = (field: string) => columnOf(mapping, field) ?? field;
+  const values = Object.entries(row.values).filter(([, value]) => value !== null && value !== "");
+  const timeZone = typeof row.values.timezone === "string" ? row.values.timezone : undefined;
+  const title = rowTitle(row.values);
+
+  return (
+    <li className="border-b border-border">
+      <details className="group">
+        <summary className="flex min-h-(--row-height) cursor-pointer list-none items-center gap-x-3 py-2 hover:bg-surface-subtle [&::-webkit-details-marker]:hidden">
+          <ChevronDown
+            className="size-5 shrink-0 text-muted group-open:rotate-180"
+            aria-hidden="true"
+          />
+          <span className="w-16 shrink-0 text-small text-muted">Row {row.row_number}</span>
+          <span className="min-w-0 flex-1 break-words text-body font-semibold text-text">
+            {title || "No values"}
+          </span>
+          <span className={cn("shrink-0 text-small", isError ? "text-danger-text" : "text-muted")}>
+            {isPartial && !isProcessed && !isError
+              ? "Not imported"
+              : resultLabel(row.action, isProcessed)}
+          </span>
+        </summary>
+        {values.length > 0 ? (
+          <dl className="grid gap-x-6 gap-y-2 pb-3 pl-8 sm:grid-cols-2">
+            {values.map(([field, value]) => (
+              <div key={field} className="min-w-0">
+                <dt className="break-words text-small text-muted">{column(field)}</dt>
+                <dd className="break-words text-body text-text">{rowValueText(value, timeZone)}</dd>
+              </div>
+            ))}
+          </dl>
+        ) : (
+          <p className="pb-3 pl-8 text-small text-muted">This row has no values any more.</p>
+        )}
+      </details>
+      {row.errors.length > 0 && (
+        <ul className="space-y-1 pb-3 pl-8">
+          {row.errors.map((note) => (
+            <li
+              key={`${note.field}-${note.code}-${note.message}`}
+              className="break-words text-small text-text"
+            >
+              {note.field && <strong className="font-semibold">{column(note.field)}: </strong>}
+              {note.message}
+            </li>
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+};

@@ -1,0 +1,129 @@
+import { screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ApiError, api } from "../../../lib/api";
+import { makeSeat } from "../../../test/imports";
+import { renderWithProviders } from "../../../test/render";
+import type { ImportedSeat } from "../../../types";
+import { OfficerApprovalList } from "./OfficerApprovalList";
+
+/** Answers with these seats, 25 on a page like the server. A decision takes them off the list. */
+function stubSeats(seats: ImportedSeat[]) {
+  let waiting = seats;
+  vi.spyOn(api.imports, "seats").mockImplementation(async (page) => ({
+    count: waiting.length,
+    next: waiting.length > page * 25 ? "next" : null,
+    results: waiting.slice((page - 1) * 25, page * 25),
+  }));
+  return vi.spyOn(api.imports, "decideSeats").mockImplementation(async ({ seat_ids, approve }) => {
+    const decided = waiting.filter((seat) => seat_ids.includes(seat.id));
+    waiting = waiting.filter((seat) => !seat_ids.includes(seat.id));
+    return decided.map((seat) => ({ ...seat, outcome: approve ? "appointed" : "declined" }));
+  });
+}
+
+afterEach(() => vi.restoreAllMocks());
+
+describe("OfficerApprovalList", () => {
+  it("shows who gets which seat until when, and chooses nobody", async () => {
+    stubSeats([
+      makeSeat(1),
+      makeSeat(2, { officer_title: "", term_name: "", ends_on: null, has_signed_in: false }),
+    ]);
+    renderWithProviders(<OfficerApprovalList headingLevel={2} />);
+
+    const first = await screen.findByRole("checkbox", { name: /Person 1/ });
+    expect(first).not.toBeChecked();
+    expect(first).toHaveAccessibleName(
+      /^Person 1.*President, Chess Circle.*Spring 2027 · Ends 31 May 2027$/,
+    );
+    expect(screen.getByRole("checkbox", { name: /Person 2/ })).toHaveAccessibleName(
+      /^Person 2.*Officer, Chess Circle.*No end date · Not signed in yet$/,
+    );
+    expect(screen.getByRole("button", { name: "Approve officers" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Decline" })).toBeDisabled();
+  });
+
+  it("approves the chosen seats and gives the reason for one that was skipped", async () => {
+    const decide = stubSeats([makeSeat(1), makeSeat(2), makeSeat(3)]);
+    decide.mockImplementationOnce(async () => {
+      stubSeats([makeSeat(3)]);
+      return [
+        makeSeat(1, { outcome: "appointed" }),
+        makeSeat(2, {
+          outcome: "skipped",
+          skip_reason: "The end of an officer's seat cannot be in the past.",
+        }),
+      ];
+    });
+    renderWithProviders(<OfficerApprovalList headingLevel={2} />);
+
+    await userEvent.click(await screen.findByRole("checkbox", { name: /Person 1/ }));
+    await userEvent.click(screen.getByRole("checkbox", { name: /Person 2/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Approve 2 officers" }));
+
+    expect(await screen.findByText("1 officer seat approved")).toBeVisible();
+    expect(decide).toHaveBeenCalledWith({ seat_ids: [1, 2], approve: true });
+    expect(screen.getByText("1 seat was not approved:")).toBeVisible();
+    expect(
+      screen.getByText(
+        "Person 2, Chess Circle: The end of an officer's seat cannot be in the past.",
+      ),
+    ).toBeVisible();
+    expect(screen.getByText("1 officer seat approved").closest("[tabindex]")).toHaveFocus();
+    await waitFor(() => expect(screen.queryByRole("checkbox", { name: /Person 1/ })).toBeNull());
+    expect(screen.getByRole("checkbox", { name: /Person 3/ })).not.toBeChecked();
+  });
+
+  it("does not claim a decision that a colleague made first", async () => {
+    const decide = stubSeats([makeSeat(1), makeSeat(2)]);
+    decide.mockResolvedValueOnce([makeSeat(1, { outcome: "declined" })]);
+    renderWithProviders(<OfficerApprovalList headingLevel={2} />);
+
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Choose all 2" }));
+    await userEvent.click(screen.getByRole("button", { name: "Approve 2 officers" }));
+
+    expect(await screen.findByText("No officer seat was approved")).toBeVisible();
+    expect(
+      screen.getByText("Person 1, Chess Circle: A colleague declined it before."),
+    ).toBeVisible();
+    expect(screen.getByText("1 seat no longer exists.")).toBeVisible();
+  });
+
+  it("sends at most 200 seats, and shows the next ones afterwards", async () => {
+    const decide = stubSeats(Array.from({ length: 210 }, (_, index) => makeSeat(index + 1)));
+    renderWithProviders(<OfficerApprovalList headingLevel={1} />);
+
+    expect(await screen.findByText(/These are the first 200 of 210 seats/)).toBeVisible();
+    await userEvent.click(screen.getByRole("checkbox", { name: "Choose all 200" }));
+    await userEvent.click(screen.getByRole("button", { name: "Decline" }));
+
+    expect(await screen.findByText("200 officer seats declined")).toBeVisible();
+    expect(decide.mock.calls[0]?.[0].seat_ids).toHaveLength(200);
+    expect(await screen.findByRole("checkbox", { name: /Person 201/ })).toBeVisible();
+    expect(await screen.findByRole("checkbox", { name: "Choose all 10" })).not.toBeChecked();
+  });
+
+  it("keeps the choice when a decision was not saved", async () => {
+    const decide = stubSeats([makeSeat(1)]);
+    decide.mockRejectedValueOnce(new ApiError(503, undefined, undefined, "Down."));
+    renderWithProviders(<OfficerApprovalList headingLevel={2} />);
+
+    await userEvent.click(await screen.findByRole("checkbox", { name: /Person 1/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Approve 1 officer" }));
+
+    expect(await screen.findByText("The decision was not saved")).toBeVisible();
+    expect(screen.getByRole("checkbox", { name: /Person 1/ })).toBeChecked();
+  });
+
+  it("is an empty page, but no empty section, when nothing waits", async () => {
+    stubSeats([]);
+    const { unmount } = renderWithProviders(<OfficerApprovalList headingLevel={1} />);
+    expect(await screen.findByText("No officer seats wait")).toBeVisible();
+    unmount();
+
+    renderWithProviders(<OfficerApprovalList headingLevel={2} />);
+    await waitFor(() => expect(api.imports.seats).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole("heading")).toBeNull();
+  });
+});

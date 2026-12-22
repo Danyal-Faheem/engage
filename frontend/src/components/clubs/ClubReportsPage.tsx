@@ -16,6 +16,7 @@ import { useOrganizationReport } from "../../hooks/useReports";
 import { useTerms } from "../../hooks/useTerms";
 import { fetchReportCsv } from "../../lib/api";
 import { campusToday, formatDay, presetRange, type ReportPreset } from "../../lib/reportRanges";
+import { pluralize } from "../../lib/utils";
 import type { OrganizationReport, ReportSeriesPoint } from "../../types";
 import { Alert } from "../common/Alert";
 import { DataTable, type DataTableColumn } from "../common/DataTable";
@@ -51,6 +52,20 @@ const PEOPLE_WORDS = {
     joined: "New people",
   },
 };
+
+/**
+ * Counts imported history, such as "3 events and 45 check-ins".
+ *
+ * @param history - The imported events and check-ins in the range.
+ * @returns The counts in words. Check-ins are left out when there are none.
+ */
+function importedHistoryText(history: OrganizationReport["imported_history"]): string {
+  const { events, attendances } = history;
+  const text = `${formatCount(events)} imported ${pluralize(events, "event")}`;
+  return attendances > 0
+    ? `${text} and ${formatCount(attendances)} imported ${pluralize(attendances, "check-in")}`
+    : text;
+}
 
 /** Columns of the members-over-time table. */
 function memberColumns(
@@ -233,6 +248,12 @@ export const ClubReportsPage: React.FC = () => {
               }
             />
           </dl>
+          {data.imported_history.events > 0 && (
+            <p className="text-small text-muted">
+              This range also has {importedHistoryText(data.imported_history)} from another system.
+              The other numbers do not include them.
+            </p>
+          )}
 
           <section aria-labelledby="members-heading" className="space-y-3">
             <h2 id="members-heading" className="text-heading text-text">

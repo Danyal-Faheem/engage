@@ -48,7 +48,10 @@ import { Header } from "./components/shell/Header";
 import { CourseContext } from "./context/CourseContext";
 import { useAuth } from "./hooks/useAuth";
 
-// Few people open this page, so its code loads only when somebody does.
+// Few people open these pages, so their code loads only when somebody does.
+const ImportPages = lazy(async () => ({
+  default: (await import("./components/manage/import/ImportPages")).ImportPages,
+}));
 const SetupHealthPage = lazy(async () => ({
   default: (await import("./components/manage/SetupHealthPage")).SetupHealthPage,
 }));
@@ -196,6 +199,16 @@ export default function App() {
                   element={
                     <RequireStaff>
                       <ContentReportQueuePage />
+                    </RequireStaff>
+                  }
+                />
+                <Route
+                  path="/manage/import/*"
+                  element={
+                    <RequireStaff>
+                      <Suspense fallback={<ManageLoading />}>
+                        <ImportPages />
+                      </Suspense>
                     </RequireStaff>
                   }
                 />

@@ -2,8 +2,8 @@
  * Pure helpers for the events list: date grouping and the status and actions each row shows.
  */
 
-import type { StatusKind } from "../components/common/StatusBadge";
-import type { CampusEvent } from "../types";
+import { attendanceStatusKind, type StatusKind } from "../components/common/StatusBadge";
+import type { Attendance, CampusEvent, RecordSource } from "../types";
 import { checkInOpensAt, isCheckInOpen } from "./checkin";
 import { eventDayKey, formatEventDayHeading } from "./eventTime";
 import { pluralize } from "./utils";
@@ -95,17 +95,31 @@ export interface EventRowState {
 }
 
 /**
+ * Says for each event the student attended where that was recorded. Voided check-ins do not count.
+ *
+ * @param attendances - The student's attendance records.
+ * @returns The source by event id.
+ */
+export function attendanceSources(attendances: readonly Attendance[]): Map<string, RecordSource> {
+  return new Map(
+    attendances
+      .filter((attendance) => !attendance.is_voided)
+      .map((attendance) => [attendance.registration.event.id, attendance.source]),
+  );
+}
+
+/**
  * Derives a row's status and actions from fields the API really returns. Nothing is invented:
  * "Checked in" needs an attendance record, "Full" needs capacity and no spots left.
  *
  * @param event - Event from the list payload.
- * @param checkedIn - True when the student has a non-voided attendance for this event.
+ * @param attendance - Where the student's attendance was recorded, or null without one.
  * @param now - Reference instant for ended and check-in window checks.
  * @returns The state to render.
  */
 export function deriveEventRowState(
   event: CampusEvent,
-  checkedIn: boolean,
+  attendance: RecordSource | null,
   now: Date = new Date(),
 ): EventRowState {
   const registered = isViewerRegistered(event);
@@ -116,7 +130,7 @@ export function deriveEventRowState(
   let status: StatusKind | null = null;
   if (event.status === "cancelled") status = "cancelled";
   else if (event.status === "draft") status = "draft";
-  else if (checkedIn) status = "checked_in";
+  else if (attendance) status = attendanceStatusKind(attendance);
   else if (ended) status = "ended";
   else if (registered) status = "going";
   else if (showsWaitlistStatus(event)) status = "waitlist";
@@ -146,7 +160,7 @@ export function deriveEventRowState(
 
   const open = isCheckInOpen(event.starts_at, event.ends_at, now);
   if (registered) {
-    if (checkedIn) return state;
+    if (attendance) return state;
     state.secondary = "cancel_rsvp";
     if (open) {
       state.primary = "check_in";

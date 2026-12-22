@@ -270,6 +270,8 @@ export interface PublicMember {
   officer_title?: string;
   /** Last day of the officer's seat, or null when the seat has no end. Date only (YYYY-MM-DD). */
   term_ends_on?: string | null;
+  /** False while nobody has used an imported account. Only the club's managers receive this. */
+  has_signed_in?: boolean;
   created_at: string;
   state?: MembershipState;
   user?: UserMe;
@@ -301,6 +303,9 @@ export type WaitlistMode = components["schemas"]["WaitlistModeEnum"];
  */
 export type RegistrationStatus = components["schemas"]["RegistrationStatusEnum"];
 
+/** Whether an event or an attendance was recorded in Engage or imported from another system. */
+export type RecordSource = components["schemas"]["RecordSourceEnum"];
+
 /**
  * Campus event matching EventDetailSerializer and EventListSerializer.
  */
@@ -319,6 +324,8 @@ export interface CampusEvent {
   category: EventCategory;
   /** Lifecycle status. */
   status: EventStatus;
+  /** Whether the event is history from another system. Detail only. */
+  source?: RecordSource;
   /** Visibility audience constraint. */
   audience: EventAudience;
   /** ISO 8601 start timestamp. */
@@ -475,6 +482,8 @@ export interface Attendance {
   checked_in_at: string;
   checked_in_by?: UserMe;
   is_voided: boolean;
+  /** Engage did not verify an imported attendance, so nothing calls it a check-in. */
+  source: RecordSource;
   created_at: string;
 }
 
@@ -820,3 +829,20 @@ export type SetupChecklistItem = components["schemas"]["SetupChecklistItem"];
 export type SetupNetworkRun = components["schemas"]["SetupNetworkRun"];
 /** Input for marking a manual checklist item as done. */
 export type SetupAcknowledge = components["schemas"]["SetupAcknowledge"];
+
+/** One uploaded file and how far its import has got. Campus staff only. */
+export type ImportBatch = components["schemas"]["ImportBatch"];
+/** What the rows of an import file describe. */
+export type ImportKind = components["schemas"]["ImportKindEnum"];
+/** What staff can choose for an import: kinds of file with their fields, sources and sign-ins. */
+export type ImportChoices = components["schemas"]["ImportChoices"];
+/** A field that a column of an import file can be set to. */
+export type ImportColumn = components["schemas"]["ImportColumn"];
+/** One row of an import file, with its result and the remarks about it. */
+export type ImportRow = components["schemas"]["ImportRow"];
+/** What an import does, or did, with a row. */
+export type ImportRowAction = components["schemas"]["ImportRowActionEnum"];
+/** An officer seat from a file. It gives no rights until campus staff approve it. */
+export type ImportedSeat = components["schemas"]["ImportedSeat"];
+/** Input for approving or declining imported officer seats. */
+export type ImportSeatDecision = components["schemas"]["ImportSeatDecision"];

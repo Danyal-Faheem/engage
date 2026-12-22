@@ -153,7 +153,7 @@ export const CsvDownloadButton: React.FC<CsvDownloadButtonProps> = ({ label, onD
 
   return (
     <div className="space-y-1">
-      <Button variant="outline" isLoading={isLoading} onClick={download}>
+      <Button type="button" variant="outline" isLoading={isLoading} onClick={download}>
         {label}
       </Button>
       {error && (

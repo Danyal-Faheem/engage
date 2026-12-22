@@ -15,7 +15,7 @@ import { EmptyState } from "../common/EmptyState";
 import { ListRow } from "../common/ListRow";
 import { OrganizationLogo } from "../common/OrganizationLogo";
 import { Skeleton } from "../common/Skeleton";
-import { StatusBadge } from "../common/StatusBadge";
+import { attendanceStatusKind, StatusBadge } from "../common/StatusBadge";
 import { CheckInModal } from "../events/CheckInModal";
 import { NextUpStrip } from "../events/NextUpStrip";
 import { CalendarFeedSection } from "./CalendarFeedSection";
@@ -238,7 +238,7 @@ export const MyInvolvementView: React.FC = () => {
                     shortDate(attendance.checked_in_at),
                     event.organization?.name ?? event.location,
                   ]}
-                  status={<StatusBadge status="checked_in" />}
+                  status={<StatusBadge status={attendanceStatusKind(attendance.source)} />}
                 />
               );
             })}

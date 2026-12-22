@@ -47,6 +47,12 @@ import type {
   EventStatus,
   EventUpdate,
   EventWrite,
+  ImportBatch,
+  ImportChoices,
+  ImportedSeat,
+  ImportRow,
+  ImportRowAction,
+  ImportSeatDecision,
   InvolvementRecord,
   LoginProvider,
   MediaAsset,
@@ -380,6 +386,31 @@ export async function fetchAttendanceCsv(
   const disposition = response.headers.get("Content-Disposition") ?? "";
   const match = disposition.match(/filename="?([^";]+)"?/);
   return { blob, filename: match?.[1] ?? `attendance-${eventId}.csv` };
+}
+
+/**
+ * Downloads a CSV file of the imports: a template, or the problems of one import.
+ *
+ * @param path - The path after `/api/v1/imports/`, for example `templates/clubs.csv`.
+ * @returns The CSV body and the filename the server suggests.
+ * @throws ApiError when the request fails.
+ */
+export async function fetchImportCsv(path: string): Promise<{ blob: Blob; filename: string }> {
+  const response = await fetch(`/api/v1/imports/${path}`, { credentials: "same-origin" });
+  if (!response.ok) {
+    throw new ApiError(
+      response.status,
+      undefined,
+      undefined,
+      response.status === 403
+        ? "Only campus staff can download this file."
+        : `Download failed (HTTP ${response.status}). Try again.`,
+    );
+  }
+  const blob = await response.blob();
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const match = disposition.match(/filename="?([^";]+)"?/);
+  return { blob, filename: match?.[1] ?? "import.csv" };
 }
 
 /**
@@ -841,6 +872,69 @@ export const api = {
       return request<ClubRenewal>(`/api/v1/renewals/${id}/review/`, {
         method: "POST",
         body: JSON.stringify(data),
+      });
+    },
+  },
+
+  /** Bringing data over from another system with CSV or XLSX files. Campus staff only. */
+  imports: {
+    /** Imports, newest first. */
+    list: async (page: number): Promise<PaginatedResponse<ImportBatch>> => {
+      return request<PaginatedResponse<ImportBatch>>(`/api/v1/imports/?page=${page}`);
+    },
+
+    get: async (id: string): Promise<ImportBatch> => {
+      return request<ImportBatch>(`/api/v1/imports/${encodeURIComponent(id)}/`);
+    },
+
+    /** The kinds of file with their fields, the systems used before and the enabled sign-ins. */
+    choices: async (): Promise<ImportChoices> => {
+      return request<ImportChoices>("/api/v1/imports/choices/");
+    },
+
+    /** Uploads a file. The background worker then reads its columns. */
+    create: async (form: FormData): Promise<ImportBatch> => {
+      return request<ImportBatch>("/api/v1/imports/", { method: "POST", body: form });
+    },
+
+    /** Saves which column is which field and starts the check of the rows. */
+    setMapping: async (id: string, mapping: Record<string, string>): Promise<ImportBatch> => {
+      return request<ImportBatch>(`/api/v1/imports/${id}/mapping/`, {
+        method: "PUT",
+        body: JSON.stringify({ mapping }),
+      });
+    },
+
+    /**
+     * Starts the next step. `apply` imports the checked rows, `reread` tries to read a file again,
+     * and `cancel` ends an import that is not being applied and deletes its file.
+     */
+    act: async (id: string, action: "apply" | "reread" | "cancel"): Promise<ImportBatch> => {
+      return request<ImportBatch>(`/api/v1/imports/${id}/${action}/`, { method: "POST" });
+    },
+
+    /** Rows in the order of the file, 50 at a time. */
+    rows: async (
+      id: string,
+      { action, page }: { action: ImportRowAction | null; page: number },
+    ): Promise<PaginatedResponse<ImportRow>> => {
+      const query = new URLSearchParams({ page: String(page) });
+      if (action) query.set("action", action);
+      return request<PaginatedResponse<ImportRow>>(
+        `/api/v1/imports/${id}/rows/?${query.toString()}`,
+      );
+    },
+
+    /** Officer seats from every import that wait for a decision. */
+    seats: async (page: number): Promise<PaginatedResponse<ImportedSeat>> => {
+      return request<PaginatedResponse<ImportedSeat>>(`/api/v1/imports/seats/?page=${page}`);
+    },
+
+    /** Approves or declines up to 200 seats and returns them as they are now. */
+    decideSeats: async (decision: ImportSeatDecision): Promise<ImportedSeat[]> => {
+      return request<ImportedSeat[]>("/api/v1/imports/seats/decide/", {
+        method: "POST",
+        body: JSON.stringify(decision),
       });
     },
   },
