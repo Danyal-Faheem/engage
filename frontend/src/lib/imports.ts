@@ -391,18 +391,60 @@ export function rowValueText(value: unknown, timeZone?: string): string {
 }
 
 /**
+ * Names what a value of a row became, and the column it comes from.
+ *
+ * @param mapping - Column name to field.
+ * @param field - Field name from the API.
+ * @returns For example "Sign-in ID (column: Login)", or "Time zone (timezone)" without a column.
+ */
+export function valueLabel(mapping: Readonly<Record<string, string>>, field: string): string {
+  const column = columnOf(mapping, field);
+  return column === null
+    ? fieldLabel(field)
+    : `${FIELD_LABELS[field] ?? field} (column: ${column})`;
+}
+
+/**
  * Names a row by the most telling value it has.
  *
- * @param values - The values of the row, by field.
- * @returns A name, or the IDs for a row about a person at a club or an event. Empty when the row
- *   has none, for example because the person was erased.
+ * @param row - The row.
+ * @returns A name. For a row about a person at a club or an event, their IDs and the names that
+ *   Engage has for them. Empty when the row has none, for example because the person was erased.
  */
-export function rowTitle(values: ImportRow["values"]): string {
+export function rowTitle({ values, matches }: Pick<ImportRow, "values" | "matches">): string {
   const text = (field: string) => rowValueText(values[field]);
+  const named = (id: string, name?: string) => (id && name ? `${id}, ${name}` : id);
   const own = text("name") || text("display_name") || text("title");
   if (own) return own;
-  const person = text("person_source_id");
-  if (person && text("club_source_id")) return `${person} in ${text("club_source_id")}`;
-  if (person && text("event_source_id")) return `${person} at ${text("event_source_id")}`;
+  const person = named(text("person_source_id"), matches.person);
+  const club = named(text("club_source_id"), matches.club);
+  const event = named(text("event_source_id"), matches.event);
+  if (person && club) return `${person} in ${club}`;
+  if (person && event) return `${person} at ${event}`;
   return person || text("source_id");
+}
+
+/**
+ * Says which records of Engage a row is about, when its title does not. IDs of the wrong system can
+ * exist too, and then only the names show the mistake.
+ *
+ * @param kind - What the file holds.
+ * @param row - The row.
+ * @returns One line for each record.
+ */
+export function rowMatches(kind: ImportKind, row: ImportRow): string[] {
+  const { values, matches } = row;
+  const lines: string[] = [];
+  if (kind === "people" && matches.person && matches.person !== values.display_name) {
+    lines.push(`This sign-in ID belongs to ${matches.person} in Engage.`);
+  }
+  if (kind === "clubs" || kind === "events") {
+    const now = kind === "clubs" ? matches.club : matches.event;
+    const isUpdate = row.action === "update" && row.applied_at === null;
+    if (now && (isUpdate || now !== rowTitle(row))) lines.push(`Now in Engage: ${now}`);
+  }
+  if (kind === "events" && matches.club) {
+    lines.push(`Club: ${rowValueText(values.club_source_id)}, ${matches.club}`);
+  }
+  return lines;
 }

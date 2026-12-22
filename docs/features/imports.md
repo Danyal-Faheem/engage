@@ -9,6 +9,8 @@ It is in the top bar, under **Manage > Import data**. The list has every import,
 1. **Upload** one file. Say what it holds, which system it comes from and, for a file of people, which sign-in they use. The sign-in must be turned on, and an LTI registration must be approved first.
 2. **Choose the columns.** Engage suggests a field for each column whose name it knows, and remembers your choice for the next file from the same system.
 3. **Review the rows.** Engage checks every row and says what it will do. Nothing is written yet. A row with an **error** is left out. A row with a **remark** is imported, so read the remark first: it says, for example, that the row creates a second account for someone. The list opens on these rows. The errors and remarks can be downloaded as a CSV file.
+
+   Look at the names, not only at the numbers. Each row shows the names that Engage has for its IDs. When they are not the ones you expect, the file has the wrong system or an ID column is the wrong one. An update shows the name of the club or event in Engage now. Open a row to see what each value became, from which column, and what changes.
 4. **Apply.** Rows without an error are imported in the background. If the import stops because of a technical problem, apply it again, and it goes on where it stopped.
 
 Finish an import within 7 days of the upload. After that Engage deletes the file and cancels the import.

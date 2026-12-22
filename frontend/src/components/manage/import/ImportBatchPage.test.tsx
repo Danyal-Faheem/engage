@@ -279,6 +279,32 @@ describe("the steps of an import", () => {
     expect(screen.queryByText(/remark to read/)).toBeNull();
   });
 
+  it("shows in an opened row what each value became and what an update changes", async () => {
+    rows = [
+      {
+        row_number: 2,
+        action: "update",
+        values: { source_id: "club-101", name: "Chess Circle", category: "academic" },
+        errors: [],
+        changed: ["name"],
+        matches: { club: "Chess Club" },
+        applied_at: null,
+      },
+    ];
+    open({ counts: { update: 1, written: 0 } });
+
+    expect(await screen.findByText("Now in Engage: Chess Club")).toBeVisible();
+    await userEvent.click(screen.getByText("Row 2"));
+    const terms = within(screen.getByRole("list", { name: "Rows of the file" })).getAllByRole(
+      "term",
+    );
+    expect(terms.map((term) => term.textContent)).toEqual([
+      "ID in the other system (column: Club ID)",
+      "Name (column: Club name) Changes",
+      "Category (category)",
+    ]);
+  });
+
   it("names the system, the file and the sign-in before it creates accounts", async () => {
     open({ kind: "people", sign_in_name: "Campus login", original_filename: "people.csv" });
 

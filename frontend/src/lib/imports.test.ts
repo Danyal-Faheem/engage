@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { makeBatch } from "../test/imports";
+import type { ImportRow } from "../types";
 import {
   applyConsequences,
   cancelledHalfway,
@@ -10,9 +11,11 @@ import {
   missingFields,
   repeatedColumns,
   resultTone,
+  rowMatches,
   rowTitle,
   rowValueText,
   stageLabel,
+  valueLabel,
   writtenText,
 } from "./imports";
 
@@ -131,12 +134,76 @@ describe("columns", () => {
 });
 
 describe("rows", () => {
+  const row = (extra: Partial<ImportRow>): ImportRow => ({
+    row_number: 2,
+    action: "create",
+    values: {},
+    errors: [],
+    changed: [],
+    matches: {},
+    applied_at: null,
+    ...extra,
+  });
+  const title = (values: ImportRow["values"], matches: ImportRow["matches"] = {}) =>
+    rowTitle(row({ values, matches }));
+
   it("names a row by its name, or by the IDs of a person and a club or event", () => {
-    expect(rowTitle({ source_id: "club-1", name: "Chess Circle" })).toBe("Chess Circle");
-    expect(rowTitle({ person_source_id: "S-1", club_source_id: "club-1" })).toBe("S-1 in club-1");
-    expect(rowTitle({ person_source_id: "S-1", event_source_id: "ev-1" })).toBe("S-1 at ev-1");
-    expect(rowTitle({ source_id: "club-1", name: null })).toBe("club-1");
-    expect(rowTitle({})).toBe("");
+    expect(title({ source_id: "club-1", name: "Chess Circle" })).toBe("Chess Circle");
+    expect(title({ person_source_id: "S-1", club_source_id: "club-1" })).toBe("S-1 in club-1");
+    expect(title({ person_source_id: "S-1", event_source_id: "ev-1" })).toBe("S-1 at ev-1");
+    expect(title({ source_id: "club-1", name: null })).toBe("club-1");
+    expect(title({})).toBe("");
+  });
+
+  it("adds the names that Engage has for the IDs", () => {
+    const names = { person: "Amara Obi", club: "Chess", event: "Blitz" };
+    expect(title({ person_source_id: "101", club_source_id: "1" }, names)).toBe(
+      "101, Amara Obi in 1, Chess",
+    );
+    expect(title({ person_source_id: "101", event_source_id: "9" }, names)).toBe(
+      "101, Amara Obi at 9, Blitz",
+    );
+    expect(title({ person_source_id: "101", club_source_id: "1" }, { club: "Chess" })).toBe(
+      "101 in 1, Chess",
+    );
+  });
+
+  it("says which record of Engage a row is about", () => {
+    const chess = { values: { name: "Chess" }, matches: { club: "Chess" } };
+    expect(rowMatches("clubs", row({ ...chess, action: "update" }))).toEqual([
+      "Now in Engage: Chess",
+    ]);
+    expect(rowMatches("clubs", row({ ...chess, action: "unchanged" }))).toEqual([]);
+    expect(rowMatches("clubs", row({ ...chess, action: "update", applied_at: "x" }))).toEqual([]);
+    expect(
+      rowMatches("clubs", row({ ...chess, action: "unchanged", matches: { club: "Film" } })),
+    ).toEqual(["Now in Engage: Film"]);
+    expect(
+      rowMatches(
+        "events",
+        row({
+          action: "update",
+          values: { title: "Blitz", club_source_id: "1" },
+          matches: { event: "Autumn Blitz", club: "Chess" },
+        }),
+      ),
+    ).toEqual(["Now in Engage: Autumn Blitz", "Club: 1, Chess"]);
+    expect(rowMatches("memberships", row({ matches: { club: "Chess", person: "A" } }))).toEqual([]);
+  });
+
+  it("says whose sign-in ID a person has when the name in the file is another one", () => {
+    const values = { subject: "1001", display_name: "Jordan C." };
+    expect(rowMatches("people", row({ values, matches: { person: "Amara Obi" } }))).toEqual([
+      "This sign-in ID belongs to Amara Obi in Engage.",
+    ]);
+    expect(rowMatches("people", row({ values, matches: { person: "Jordan C." } }))).toEqual([]);
+    expect(rowMatches("people", row({ values }))).toEqual([]);
+  });
+
+  it("says what a value became and from which column", () => {
+    const mapping = { Login: "subject", Notes: "" };
+    expect(valueLabel(mapping, "subject")).toBe("Sign-in ID (column: Login)");
+    expect(valueLabel(mapping, "timezone")).toBe("Time zone (timezone)");
   });
 
   it("shows a time in the zone of the row with its name, and keeps what it cannot read", () => {

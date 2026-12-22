@@ -1,6 +1,6 @@
 /**
  * The rows of an import with what each one does, filtered by result. A row opens to show its
- * values, under the column names of the file.
+ * values: what each one became, and the column of the file it comes from.
  */
 
 import { ChevronDown } from "lucide-react";
@@ -8,10 +8,20 @@ import type React from "react";
 import { useId, useState } from "react";
 import { useImportRows } from "../../../hooks/useImports";
 import { failureAdvice } from "../../../lib/api";
-import { columnOf, ROW_ACTIONS, resultLabel, rowTitle, rowValueText } from "../../../lib/imports";
+import {
+  columnOf,
+  fieldLabel,
+  ROW_ACTIONS,
+  resultLabel,
+  rowMatches,
+  rowTitle,
+  rowValueText,
+  valueLabel,
+} from "../../../lib/imports";
 import { cn, pluralize } from "../../../lib/utils";
 import type { ImportBatch, ImportRow, ImportRowFilter } from "../../../types";
 import { Alert } from "../../common/Alert";
+import { Badge } from "../../common/Badge";
 import { Button } from "../../common/Button";
 import { controlClassName, FormField } from "../../common/FormField";
 import { Skeleton } from "../../common/Skeleton";
@@ -132,6 +142,7 @@ export const ImportRowList: React.FC<ImportRowListProps> = ({ batch, isPartial =
               <RowItem
                 key={row.row_number}
                 row={row}
+                kind={batch.kind}
                 mapping={batch.mapping}
                 isPartial={isPartial}
               />
@@ -153,6 +164,7 @@ export const ImportRowList: React.FC<ImportRowListProps> = ({ batch, isPartial =
 /** Props for {@link RowItem}. */
 interface RowItemProps {
   row: ImportRow;
+  kind: ImportBatch["kind"];
   /** Column name to field, to show the names of the file. */
   mapping: ImportBatch["mapping"];
   isPartial: boolean;
@@ -164,13 +176,12 @@ interface RowItemProps {
  * @param props - The row and the columns of the file.
  * @returns A list item.
  */
-const RowItem: React.FC<RowItemProps> = ({ row, mapping, isPartial }) => {
+const RowItem: React.FC<RowItemProps> = ({ row, kind, mapping, isPartial }) => {
   const isError = row.action === "error";
   const isProcessed = row.applied_at !== null;
-  const column = (field: string) => columnOf(mapping, field) ?? field;
   const values = Object.entries(row.values).filter(([, value]) => value !== null && value !== "");
   const timeZone = typeof row.values.timezone === "string" ? row.values.timezone : undefined;
-  const title = rowTitle(row.values);
+  const title = rowTitle(row);
 
   return (
     <li className="border-b border-border">
@@ -185,6 +196,11 @@ const RowItem: React.FC<RowItemProps> = ({ row, mapping, isPartial }) => {
           </span>
           <span className="min-w-0 flex-1 break-words text-body font-semibold text-text">
             {title || "No values"}
+            {rowMatches(kind, row).map((line) => (
+              <span key={line} className="block text-small font-normal">
+                {line}
+              </span>
+            ))}
           </span>
           <span className={cn("shrink-0 text-small", isError ? "text-danger-text" : "text-muted")}>
             {isPartial && !isProcessed && !isError
@@ -196,7 +212,15 @@ const RowItem: React.FC<RowItemProps> = ({ row, mapping, isPartial }) => {
           <dl className="grid gap-x-6 gap-y-2 pb-3 pl-8 sm:grid-cols-2">
             {values.map(([field, value]) => (
               <div key={field} className="min-w-0">
-                <dt className="break-words text-small text-muted">{column(field)}</dt>
+                <dt className="break-words text-small text-muted">
+                  {valueLabel(mapping, field)}
+                  {row.changed.includes(field) && (
+                    <>
+                      {" "}
+                      <Badge size="sm">{isProcessed ? "Changed" : "Changes"}</Badge>
+                    </>
+                  )}
+                </dt>
                 <dd className="break-words text-body text-text">{rowValueText(value, timeZone)}</dd>
               </div>
             ))}
@@ -212,7 +236,11 @@ const RowItem: React.FC<RowItemProps> = ({ row, mapping, isPartial }) => {
               key={`${note.field}-${note.code}-${note.message}`}
               className="break-words text-small text-text"
             >
-              {note.field && <strong className="font-semibold">{column(note.field)}: </strong>}
+              {note.field && (
+                <strong className="font-semibold">
+                  {columnOf(mapping, note.field) ?? fieldLabel(note.field)}:{" "}
+                </strong>
+              )}
               {note.message}
             </li>
           ))}
