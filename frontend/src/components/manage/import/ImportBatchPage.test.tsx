@@ -279,6 +279,12 @@ describe("the steps of an import", () => {
     expect(screen.queryByText("Imported")).toBeNull();
   });
 
+  it("says how far a running import is", async () => {
+    open({ status: "applying", counts: { create: 20000, written: 7300 } });
+
+    expect(await screen.findByText(/7,300 rows written so far\./)).toBeVisible();
+  });
+
   it("offers no import when every row has an error", async () => {
     open({ counts: { create: 0, error: 3 } });
 

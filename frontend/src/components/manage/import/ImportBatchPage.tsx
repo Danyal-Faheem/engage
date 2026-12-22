@@ -408,6 +408,8 @@ const StageBody: React.FC<StageBodyProps> = ({
   cancelButton,
 }) => {
   const errors = batch.counts.error ?? 0;
+  const written = batch.counts.written ?? 0;
+  const hasWritten = written > 0;
   const hasRows = batch.headers.length > 0;
   const rowsDeleted = (
     <p className="text-body text-muted">
@@ -436,11 +438,19 @@ const StageBody: React.FC<StageBodyProps> = ({
         </RunningNotice>
       );
     case "applying":
-      return <RunningNotice isUpToDate={isUpToDate}>It cannot be cancelled now.</RunningNotice>;
+      return (
+        <>
+          {hasWritten && (
+            <p className="text-body text-text">
+              {written.toLocaleString("en-US")} {pluralize(written, "row")} written so far.
+            </p>
+          )}
+          <RunningNotice isUpToDate={isUpToDate}>It cannot be cancelled now.</RunningNotice>
+        </>
+      );
 
     case "review": {
       const canApply = hasRowsToApply(batch.counts);
-      const hasWritten = (batch.counts.written ?? 0) > 0;
       return (
         <>
           <section aria-labelledby="import-review" className="space-y-4">
