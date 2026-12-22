@@ -7,6 +7,7 @@ import type React from "react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useImportBatches, useWaitingSeatCount } from "../../../hooks/useImports";
+import { failureAdvice } from "../../../lib/api";
 import { countsText, type ImportStage, importStage, KIND_INFO } from "../../../lib/imports";
 import { pluralize } from "../../../lib/utils";
 import type { ImportBatch } from "../../../types";
@@ -74,7 +75,7 @@ export const ImportListPage: React.FC = () => {
             </Button>
           }
         >
-          Check your connection.
+          {failureAdvice(batches.error)}
         </Alert>
       )}
       {batches.data?.count === 0 && (

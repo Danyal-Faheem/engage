@@ -6,7 +6,7 @@
 import { CircleAlert, CircleCheck } from "lucide-react";
 import type React from "react";
 import { useId, useState } from "react";
-import { apiFormErrors } from "../../../lib/api";
+import { failureAdvice } from "../../../lib/api";
 import { columnOf, fieldLabel, missingFields, repeatedColumns } from "../../../lib/imports";
 import { cn } from "../../../lib/utils";
 import type { ImportBatch, ImportColumn } from "../../../types";
@@ -59,7 +59,6 @@ export const ColumnMappingForm: React.FC<ColumnMappingFormProps> = ({
   const repeated = repeatedColumns(headers, mapping);
   const selectId = (index: number) => `${formId}-column-${index}`;
   const neededId = (field: string) => `${formId}-needed-${field}`;
-  const refused = apiFormErrors(error, []);
   const needed = columns.filter((column) => column.required);
   const optional = columns.filter((column) => !column.required);
 
@@ -90,7 +89,7 @@ export const ColumnMappingForm: React.FC<ColumnMappingFormProps> = ({
     <form onSubmit={handleSubmit} noValidate className="space-y-6">
       <FormErrorSummary
         errors={wasChecked ? problems : []}
-        formError={problems.length === 0 ? (refused.formError ?? undefined) : undefined}
+        formError={error && problems.length === 0 ? failureAdvice(error) : undefined}
       />
 
       <section aria-labelledby={`${formId}-needed`} className="space-y-1">

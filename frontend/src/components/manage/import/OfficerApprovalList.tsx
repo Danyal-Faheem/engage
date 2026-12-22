@@ -10,7 +10,7 @@ import {
   useDecideImportedSeats,
   useImportedSeats,
 } from "../../../hooks/useImports";
-import { apiFormErrors } from "../../../lib/api";
+import { failureAdvice } from "../../../lib/api";
 import { formatDay } from "../../../lib/reportRanges";
 import { pluralize } from "../../../lib/utils";
 import type { ImportedSeat } from "../../../types";
@@ -97,7 +97,7 @@ export const OfficerApprovalList: React.FC<OfficerApprovalListProps> = ({ headin
       )}
       {decide.isError && (
         <Alert variant="danger" title="The decision was not saved">
-          {apiFormErrors(decide.error, []).formError}
+          {failureAdvice(decide.error)}
         </Alert>
       )}
       {waiting.isPending && (
@@ -116,7 +116,7 @@ export const OfficerApprovalList: React.FC<OfficerApprovalListProps> = ({ headin
             </Button>
           }
         >
-          Check your connection.
+          {failureAdvice(waiting.error)}
         </Alert>
       )}
       {isEmpty && (

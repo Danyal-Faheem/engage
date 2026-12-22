@@ -7,7 +7,7 @@ import type React from "react";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useCreateImport, useImportChoices } from "../../../hooks/useImports";
-import { ApiError, apiFormErrors, fetchImportCsv } from "../../../lib/api";
+import { ApiError, apiFormErrors, failureAdvice, fetchImportCsv } from "../../../lib/api";
 import { FILE_TOO_LARGE, KIND_INFO, MAX_IMPORT_BYTES, SOURCE_KEY_MAX } from "../../../lib/imports";
 import { slugify } from "../../../lib/utils";
 import type { ImportChoices, ImportKind } from "../../../types";
@@ -66,6 +66,7 @@ function serverMessages(error: Error | null): { fields: Messages; formError: str
       formError: "The file could not be sent. Check your connection, then choose the file again.",
     };
   }
+  if (error && !error.fields) return { fields: {}, formError: failureAdvice(error) };
   const known = apiFormErrors(error, Object.keys(SERVER_FIELDS));
   const fields: Messages = {};
   for (const [name, message] of Object.entries(known.fields)) {
@@ -110,7 +111,7 @@ export const ImportUploadPage: React.FC = () => {
             </Button>
           }
         >
-          Check your connection.
+          {failureAdvice(choices.error)}
         </Alert>
       )}
       {choices.data && <UploadForm choices={choices.data} />}

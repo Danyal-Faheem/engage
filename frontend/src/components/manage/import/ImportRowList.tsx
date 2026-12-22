@@ -7,6 +7,7 @@ import { ChevronDown } from "lucide-react";
 import type React from "react";
 import { useId, useState } from "react";
 import { useImportRows } from "../../../hooks/useImports";
+import { failureAdvice } from "../../../lib/api";
 import { columnOf, ROW_ACTIONS, resultLabel, rowTitle, rowValueText } from "../../../lib/imports";
 import { cn } from "../../../lib/utils";
 import type { ImportBatch, ImportRow, ImportRowAction } from "../../../types";
@@ -88,7 +89,7 @@ export const ImportRowList: React.FC<ImportRowListProps> = ({ batch, isPartial =
             </Button>
           }
         >
-          Check your connection.
+          {failureAdvice(rows.error)}
         </Alert>
       )}
       {rows.data?.count === 0 && (

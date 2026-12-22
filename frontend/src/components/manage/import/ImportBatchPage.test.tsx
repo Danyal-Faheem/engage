@@ -180,6 +180,7 @@ describe("the steps of an import", () => {
     refusal = { status: 503, body: { detail: "Down." } };
     await act(() => vi.advanceTimersByTimeAsync(IMPORT_POLL_MS));
     expect(await screen.findByText("This page could not update")).toBeVisible();
+    expect(screen.getByText(/^The server cannot answer right now/)).toBeVisible();
     const failed = polls();
     await act(() => vi.advanceTimersByTimeAsync(IMPORT_POLL_MS * 5));
     expect(polls()).toBe(failed);

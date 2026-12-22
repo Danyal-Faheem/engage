@@ -13,7 +13,7 @@ import {
   useImportChoices,
   useImportStep,
 } from "../../../hooks/useImports";
-import { ApiError, apiFormErrors, fetchImportCsv } from "../../../lib/api";
+import { ApiError, failureAdvice, fetchImportCsv } from "../../../lib/api";
 import {
   applyConsequences,
   cancelledHalfway,
@@ -90,7 +90,7 @@ export const ImportBatchPage: React.FC<{ batchId: string }> = ({ batchId }) => {
               )
             }
           >
-            {isMissing ? "Choose one from the list of imports." : "Check your connection."}
+            {isMissing ? "Choose one from the list of imports." : failureAdvice(query.error)}
           </Alert>
         )}
         {batch && <Batch batch={batch} />}
@@ -131,9 +131,7 @@ const Batch: React.FC<{ batch: ImportBatch }> = ({ batch }) => {
   const isMapping = stage === "mapping" || stage === "check_failed" || isEditingReview;
   // The mapping form shows its own refusals.
   const refusal =
-    step.isError && step.variables.action !== "mapping"
-      ? apiFormErrors(step.error, []).formError
-      : null;
+    step.isError && step.variables.action !== "mapping" ? failureAdvice(step.error) : null;
 
   const cancelButton = (
     <Button type="button" variant="outline" onClick={() => setDialog("cancel")}>
@@ -301,7 +299,7 @@ const MappingStep: React.FC<MappingStepProps> = ({ batch, step, secondaryAction 
               </Button>
             }
           >
-            Check your connection.
+            {failureAdvice(choices.error)}
           </Alert>
         )}
         {columns && (

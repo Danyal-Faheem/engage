@@ -174,6 +174,25 @@ export function apiFormErrors(
   return { fields, formError: formErrors.length > 0 ? formErrors.join(" ") : null };
 }
 
+/** What Django says to a request without a session. It sends 403 and not 401. */
+const NO_SESSION = "Authentication credentials were not provided.";
+
+/**
+ * Says what to do about a failed request: about the connection, the session or the server when one
+ * of them is the cause, otherwise what the server said.
+ *
+ * @param error - The error a query or mutation threw.
+ * @returns One or two short sentences.
+ */
+export function failureAdvice(error: unknown): string {
+  if (!(error instanceof ApiError)) return "Check your connection, then try again.";
+  if (error.status === 401 || error.message === NO_SESSION) {
+    return "You are signed out. Sign in again.";
+  }
+  if (error.status >= 500) return "The server cannot answer right now. Try again in a few minutes.";
+  return apiFormErrors(error, []).formError ?? error.message;
+}
+
 /**
  * Perform a typed HTTP request against the backend with automatic CSRF token injection,
  * credentials same-origin, error parsing, and 401 login redirection.
@@ -255,8 +274,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
     const isUnauthenticated =
       response.status === 401 ||
       (response.status === 403 &&
-        (errorData?.detail === "Authentication credentials were not provided." ||
-          errorData?.code === "not_authenticated"));
+        (errorData?.detail === NO_SESSION || errorData?.code === "not_authenticated"));
 
     // A framed picker has no login to go back to: the frame cannot show /login, and the redirect
     // would carry the picker URL (with its token) in `next`. The picker shows "expired" instead.
@@ -393,19 +411,26 @@ export async function fetchAttendanceCsv(
  *
  * @param path - The path after `/api/v1/imports/`, for example `templates/clubs.csv`.
  * @returns The CSV body and the filename the server suggests.
- * @throws ApiError when the request fails.
+ * @throws ApiError when the server refuses, or an Error when there is no connection. The message
+ *   says what to do.
  */
 export async function fetchImportCsv(path: string): Promise<{ blob: Blob; filename: string }> {
-  const response = await fetch(`/api/v1/imports/${path}`, { credentials: "same-origin" });
+  const response = await fetch(`/api/v1/imports/${path}`, { credentials: "same-origin" }).catch(
+    (error: unknown) => {
+      throw new Error(failureAdvice(error));
+    },
+  );
   if (!response.ok) {
-    throw new ApiError(
-      response.status,
-      undefined,
-      undefined,
-      response.status === 403
-        ? "Only campus staff can download this file."
-        : `Download failed (HTTP ${response.status}). Try again.`,
-    );
+    const { status } = response;
+    // The refusal is a CSV file too, so the reason is only a part of it.
+    const hasNoSession = (await response.text()).includes(NO_SESSION);
+    let message = `Download failed (HTTP ${status}). Try again.`;
+    if (hasNoSession || status === 401 || status >= 500) {
+      message = failureAdvice(new ApiError(hasNoSession ? 401 : status));
+    } else if (status === 403) {
+      message = "Only campus staff can download this file.";
+    }
+    throw new ApiError(status, undefined, undefined, message);
   }
   const blob = await response.blob();
   const disposition = response.headers.get("Content-Disposition") ?? "";

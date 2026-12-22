@@ -179,7 +179,7 @@ describe("ImportUploadPage", () => {
     await userEvent.click(screen.getByRole("button", { name: "Download the template" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Download failed (HTTP 503). Try again.",
+      "The server cannot answer right now. Try again in a few minutes.",
     );
     expect(screen.queryByText(/to continue/)).toBeNull();
   });
