@@ -8,7 +8,13 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useCreateImport, useImportChoices } from "../../../hooks/useImports";
 import { ApiError, apiFormErrors, failureAdvice, fetchImportCsv } from "../../../lib/api";
-import { FILE_TOO_LARGE, KIND_INFO, MAX_IMPORT_BYTES, SOURCE_KEY_MAX } from "../../../lib/imports";
+import {
+  FILE_TOO_LARGE,
+  KIND_INFO,
+  MAX_IMPORT_BYTES,
+  SOURCE_KEY_MAX,
+  timeZoneAdvice,
+} from "../../../lib/imports";
 import { slugify } from "../../../lib/utils";
 import type { ImportChoices, ImportKind } from "../../../types";
 import { Alert } from "../../common/Alert";
@@ -167,6 +173,7 @@ const UploadForm: React.FC<{ choices: ImportChoices }> = ({ choices }) => {
   // because the sign-in decides who gets the accounts.
   const chosenSignIn = signIns.some((item) => item.value === signIn) ? signIn : "";
   const columns = choices.kinds.find((option) => option.kind === kind)?.columns ?? [];
+  const timeAdvice = kind && timeZoneAdvice(kind, choices.campus_time_zone);
 
   const refused = serverMessages(create.error);
   const messages: Messages = { ...refused.fields, ...checked };
@@ -292,6 +299,7 @@ const UploadForm: React.FC<{ choices: ImportChoices }> = ({ choices }) => {
                   .join(", ")}
                 . Your columns can have other names.
               </p>
+              {timeAdvice && <p className="break-words text-small text-text">{timeAdvice}</p>}
               <CsvDownloadButton
                 label="Download the template"
                 onDownload={() => fetchImportCsv(`templates/${kind}.csv`)}

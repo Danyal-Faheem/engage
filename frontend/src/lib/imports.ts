@@ -149,6 +149,26 @@ export const KIND_INFO: Record<ImportKind, { label: string; about: string }> = {
   },
 };
 
+/**
+ * Says which time zone the dates of a file are read in. With a wrong one everything is imported at
+ * the wrong time.
+ *
+ * @param kind - What the file holds.
+ * @param zone - The campus time zone.
+ * @returns What to check before the upload, or null for a file without dates.
+ */
+export function timeZoneAdvice(kind: ImportKind, zone: string): string | null {
+  const rules: Partial<Record<ImportKind, string>> = {
+    memberships: `Days are read in the campus time zone, ${zone}.`,
+    events: `Dates and times without an offset are read in the campus time zone, ${zone}, unless the row has its own time zone.`,
+    attendance: `Times without an offset are read in the time zone of the event. Imported events without one have the campus time zone, ${zone}.`,
+  };
+  const rule = rules[kind];
+  return rule
+    ? `${rule} Check first that this is the right one. If not, ask whoever runs Engage to change it before you import.`
+    : null;
+}
+
 /** Plain names of the fields. The name in the template is always shown beside it. */
 const FIELD_LABELS: Record<string, string> = {
   source_id: "ID in the other system",

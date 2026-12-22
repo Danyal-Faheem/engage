@@ -6,7 +6,7 @@ It is in the top bar, under **Manage > Import data**. The list has every import,
 
 ## How an import goes
 
-1. **Upload** one file. Say what it holds, which system it comes from and, for a file of people, which sign-in they use. The sign-in must be turned on, and an LTI registration must be approved first.
+1. **Upload** one file. Say what it holds, which system it comes from (Engage never chooses one for you) and, for a file of people, which sign-in they use. The sign-in must be turned on, and an LTI registration must be approved first. For memberships, events and attendance the page says in which time zone the days and times are read, and names the campus time zone (`ENGAGE_TIME_ZONE`). Check it before you import.
 2. **Choose the columns.** Engage suggests a field for each column whose name it knows, and remembers your choice for the next file from the same system.
 3. **Review the rows.** Engage checks every row and says what it will do. Nothing is written yet. A row with an **error** is left out. A row with a **remark** is imported, so read the remark first: it says, for example, that the row creates a second account for someone. The list opens on these rows. The errors and remarks can be downloaded as a CSV file.
 

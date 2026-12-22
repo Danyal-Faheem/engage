@@ -76,6 +76,23 @@ describe("ImportUploadPage", () => {
     expect(sent()).not.toHaveProperty("login_provider_id");
   });
 
+  it("names the time zone of times without an offset, for the files that have dates", async () => {
+    const kinds = (["clubs", "memberships", "events", "attendance"] as const).map((kind) => ({
+      kind,
+      columns: [],
+    }));
+    open({ campus_time_zone: "Asia/Dubai", kinds });
+
+    await userEvent.click(await screen.findByRole("radio", { name: /Clubs/ }));
+    expect(screen.queryByText(/Asia\/Dubai/)).toBeNull();
+    await userEvent.click(screen.getByRole("radio", { name: /Past events/ }));
+    expect(screen.getByText(/without an offset.*campus time zone, Asia\/Dubai/)).toBeVisible();
+    await userEvent.click(screen.getByRole("radio", { name: /Memberships/ }));
+    expect(screen.getByText(/^Days are read in the campus time zone, Asia\/Dubai/)).toBeVisible();
+    await userEvent.click(screen.getByRole("radio", { name: /Attendance/ }));
+    expect(screen.getByText(/time zone of the event.*Asia\/Dubai/)).toBeVisible();
+  });
+
   it("makes a short name for a new system, and refuses one that is in use", async () => {
     open();
 
