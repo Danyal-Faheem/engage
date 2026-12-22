@@ -23,6 +23,7 @@ from engage.events.services import cancel_registration, create_event, register_f
 from engage.integrations.models import WebhookEventType
 from engage.integrations.services import WEBHOOK_DELIVER_JOB, create_webhook_endpoint
 from engage.jobs.models import Job
+from engage.media.models import MediaAsset
 from engage.organizations.models import Membership, Organization, RecordShare, Term
 from engage.organizations.services import (
     _clubs_owing_renewal,
@@ -294,3 +295,18 @@ def test_badges_and_record_links_use_the_campus_day(
         assert BadgeEvaluationRun.objects.filter(day=moment.date()).exists()
         assert RecordShare(user=staff, expires_at=moment).expires_on == moment.date()
     assert BadgeEvaluationRun.objects.count() == 2
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("hour", [0, 23])
+def test_the_badge_image_picker_names_the_campus_upload_day(
+    admin_client: Client, club: Organization, campus: ZoneInfo, hour: int
+) -> None:
+    """The admin shows other times in the campus zone, so this day has to match them."""
+    uploaded = datetime(2026, 11, 20, hour, 30, tzinfo=campus).astimezone(UTC)
+    page = admin_client.get(reverse("admin:badges_badgeclass_add"))
+    field = page.context["adminform"].form.fields["image"]
+
+    label = field.label_from_instance(MediaAsset(organization=club, created_at=uploaded))
+
+    assert label == "Zone Club, uploaded 20 Nov 2026"

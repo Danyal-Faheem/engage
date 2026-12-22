@@ -14,6 +14,7 @@ from django import forms
 from django.contrib import admin, messages
 from django.db.models import QuerySet
 from django.http import HttpRequest
+from django.utils import timezone
 
 from engage.accounts.models import User
 from engage.admin_errors import ServiceErrorAdminMixin
@@ -35,7 +36,8 @@ class _ImageChoiceField(forms.ModelChoiceField):
         Returns:
             The club name and the day the image was uploaded.
         """
-        return f"{obj.organization.name}, uploaded {obj.created_at:%d %b %Y}"
+        uploaded = timezone.localtime(obj.created_at)
+        return f"{obj.organization.name}, uploaded {uploaded:%d %b %Y}"
 
 
 class BadgeClassAdminForm(forms.ModelForm):

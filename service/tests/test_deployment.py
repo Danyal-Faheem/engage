@@ -989,6 +989,17 @@ _COMPOSE_PROXY_AND_THROTTLE_VARS = (
 )
 
 
+def test_compose_gives_every_engage_service_the_campus_time_zone() -> None:
+    """The worker rolls up the days that the web service reports, so both need the same zone."""
+    yaml = pytest.importorskip("yaml")
+    repo_root = Path(__file__).resolve().parents[2]
+    compose = yaml.safe_load((repo_root / "compose.yml").read_text("utf-8"))
+
+    for service_name in ("engage-init", "engage", "engage-worker"):
+        env_vars = compose["services"][service_name]["environment"]
+        assert env_vars["ENGAGE_TIME_ZONE"] == "${ENGAGE_TIME_ZONE:-}", service_name
+
+
 def test_compose_passes_proxy_and_throttle_variables_with_settings_defaults() -> None:
     """Compose init and web services pass proxy and throttle variables, defaulting to settings.
 

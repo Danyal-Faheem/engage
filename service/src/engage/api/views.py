@@ -5151,7 +5151,8 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
                     "type": "event",
                     "title": event.title,
                     "text": (
-                        f"{event.starts_at.strftime('%Y-%m-%d %H:%M')} | {event.organization.name}"
+                        f"{timezone.localtime(event.starts_at):%Y-%m-%d %H:%M}"
+                        f" | {event.organization.name}"
                         if event.starts_at
                         else event.organization.name
                     ),
