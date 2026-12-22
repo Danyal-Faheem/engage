@@ -11,7 +11,9 @@ This document is for operators: the people who run an Engage installation connec
 
 ## 2. What is copied from the LMS, per user
 
-Each enrolment the LMS returns for a tracked course is copied. That includes learners who have never signed in to Engage, and inactive enrolments, which keep the active flag set to false. Staff on the course's staff or instructor roster who are not enrolled are copied as `teaching_staff`. A username that does not resolve to a numeric account ID is skipped and only counted in the sync counters.
+Each active enrolment the LMS returns for a tracked course is copied. That includes learners who have never signed in to Engage. Staff on the course's staff or instructor roster who are not enrolled are copied as `teaching_staff`. A username that does not resolve to a numeric account ID is skipped and only counted in the sync counters.
+
+An LMS can also list people who left a course, as inactive. Open edX lists everyone who unenrolled, and Moodle lists suspended and expired enrolments. Engage stores nothing about a person it only sees as inactive. When it already holds an active enrolment for them, the sync ends that enrolment and takes the person out of the course's groups. It does not store their username again or change when they were last seen, so the rules in Section 5 apply.
 
 Stored per LMS user:
 
@@ -46,7 +48,7 @@ Where this happens: `service/src/engage/connectors/adapters/openedx.py`, `moodle
 For launched courses where no native connector applies, Engage can automatically create and sync a course space using LTI Advantage Names and Role Provisioning Services (NRPS 2.0, `Connector.Kind.LTI_NRPS` in `service/src/engage/connectors/adapters/lti_nrps.py`).
 
 - **Opt-in control:** controlled per registration by `LTIRegistration.nrps_auto_mirror` (defaults to `True`; configurable when approving a Dynamic Registration and in the Django admin).
-- **Minimal roster fields stored:** only `user_id` (stored in `ExternalUser.external_user_id` up to 512 characters, linked via `LTIIdentity` rather than a `LoginProvider`), context membership `roles` mapped to `learner` or `teaching_staff` (non-membership, `Observer`, and `Mentor` roles are ignored), and `status` (`Active` vs `Inactive`/`Deleted`). `ExternalUser.username` is left blank (`""`); email addresses, names, grades, and progress are not stored.
+- **Minimal roster fields stored:** only `user_id` (stored in `ExternalUser.external_user_id` up to 512 characters, linked via `LTIIdentity` rather than a `LoginProvider`), context membership `roles` mapped to `learner` or `teaching_staff` (non-membership, `Observer`, and `Mentor` roles are ignored), and `status` (a member who is `Inactive` or `Deleted` counts as having left). `ExternalUser.username` is left blank (`""`); email addresses, names, grades, and progress are not stored.
 - **Retention and deletion:** follows the same `ENGAGE_SYNC_RETENTION_DAYS` (30-day) / `ENGAGE_SPACE_ARCHIVE_AFTER_DAYS` (180-day) rules under `engage_purge_expired`, and `engage_connector_purge` / `engage_forget_lms_user`.
 
 ### 2.2 Canvas
@@ -54,6 +56,7 @@ For launched courses where no native connector applies, Engage can automatically
 The Canvas connector (`service/src/engage/connectors/adapters/canvas.py`) reads courses, enrolments, and sections using an account-wide staff API access token (`Connector` with `kind="canvas"`, optionally scoped to `external_account_id` or the root account).
 
 - **Identifiers:** `ExternalUser.external_user_id` stores the immutable Canvas `user_id`; `ExternalUser.username` stores the user's `login_id` (matching the Canvas login adapter in `identity/adapters/canvas.py`).
+- **Active enrolments only:** an invited, concluded or otherwise inactive Canvas enrolment is not stored, and it gives no role.
 - **Observer exclusion:** `ObserverEnrollment` rows are explicitly skipped during sync so observers do not receive course enrolments or course-space memberships.
 
 ### 2.3 LTI Advantage AGS 2.0
@@ -115,7 +118,7 @@ Retention is enforced by `engage_purge_expired` (`service/src/engage/accounts/ma
 
 | Data | Rule | Setting |
 |---|---|---|
-| Enrolment that is no longer active | Deleted 30 days after `ended_at`. Its group memberships are deleted with it. | `ENGAGE_SYNC_RETENTION_DAYS` |
+| Enrolment that is no longer active | Deleted 30 days after `ended_at`. Its group memberships are deleted by the sync that ends it, or with it at the latest. | `ENGAGE_SYNC_RETENTION_DAYS` |
 | External user with no enrolment and no linked Engage account | Deleted 30 days after `last_seen_at`. | `ENGAGE_SYNC_RETENTION_DAYS` |
 | External user with no enrolment and a linked Engage account | `username` is cleared 30 days after `last_seen_at`. The row keeps its numeric ID and its link. | `ENGAGE_SYNC_RETENTION_DAYS` |
 | Archived course | Mirror row deleted 30 days after its last update, with its enrolments, groups and sync jobs. The course space and its events and attendance stay, archived. | Archiving: `ENGAGE_SPACE_ARCHIVE_AFTER_DAYS` (180), or 7 days missing from the LMS. Deletion: `ENGAGE_SYNC_RETENTION_DAYS`. |
@@ -141,7 +144,7 @@ Retention is enforced by `engage_purge_expired` (`service/src/engage/accounts/ma
 
 Notes on these rules:
 
-- **The rules for enrolments and external users last only once the LMS stops listing the person on a tracked course.** Until then, the next sync stores the rows again, with the LMS username where the connector reads one. Open edX goes on listing people who unenrolled, as inactive, so this affects everyone who leaves a tracked Open edX course. [6.4](#64-lms-user-erasure-path) says how to take a person off the roster.
+- **People who left a course before v0.4.0.** Earlier releases renewed the rows of a person at each sync for as long as the LMS listed them, even as inactive. The rules for external users then never took effect, and a username that had been cleared or deleted came back. This stops with v0.4.0. The purge deletes those rows, or clears the username of a linked account, within 30 days after the last sync by the older release. To remove a person at once, follow [6.4](#64-lms-user-erasure-path). A person who is still enrolled in another tracked course keeps their row.
 - An external user with a linked account is kept until 30 days after `last_seen_at` once the link is gone. `ExternalUser.user` is set to null when a user is deleted, so the row is not removed with the account.
 - No retention rule covers untracked courses, disabled connectors or catalogue rows. These rows stay until a purge command removes them (see [Deleting Mirror Data](operations.md#deleting-mirror-data)).
 - `engage_purge_expired` runs hourly under the worker, and the cron example in [operations](operations.md#periodic-maintenance-engage_purge_expired) is also hourly. Either an hourly or a daily run meets these rules, which are measured in days.
@@ -169,7 +172,7 @@ Other facts: deletions run in batches of 500 rows, each in its own transaction. 
 - When the external user has a linked Engage account, deletes `AgsScoreJob` rows for that user on line items tied to the connector (via its courses or paired LTI registration).
 - Sets sync-created memberships in the connector's spaces to `REMOVED`. Manual memberships are not touched.
 - Keeps the Engage account, its login link, its registrations and its attendance.
-- **This is not durable.** While the LMS still lists the person on a tracked course, the next sync recreates the rows. If their enrolment is active, it also moves the `REMOVED` memberships back to active. Take the person off the LMS roster before you run this command ([6.4](#64-lms-user-erasure-path)).
+- **This does not last while the person is enrolled.** If they still have an active enrolment in a tracked course, the next sync recreates the rows and moves the `REMOVED` memberships back to active. End the enrolment in the LMS before you run this command ([6.4](#64-lms-user-erasure-path)).
 
 ### 6.3 Connector decommission path
 
@@ -182,11 +185,9 @@ Other facts: deletions run in batches of 500 rows, each in its own transaction. 
 ### 6.4 LMS user erasure path
 
 1. Note the person's LMS account ID. The External users admin shows it next to the linked Engage account. Do this before you erase the Engage account, because erasure removes that link. The admin list can be searched only by that ID, so for a person you cannot find there, look the ID up in the LMS.
-2. Take the person off the LMS roster.
-   - **Open edX:** retire the LMS account. Unenrolling is not enough: Open edX keeps listing people who unenrolled, as inactive, so each sync stores their username again. Retirement replaces the username in the LMS. Wait until it has finished before the next step.
-   - **Other platforms:** delete the enrolment. Do not only suspend it.
+2. End the person's enrolment in every tracked course, in the LMS. Unenrolling is enough, although Open edX goes on listing the person as inactive. In Moodle, suspending the enrolment is enough too, but also take the person out of any site cohort that Engage tracks. On Open edX, also remove the person from the course team, because Engage copies course staff whether or not they are enrolled.
 3. Run `engage_forget_lms_user <connector-id> <external-user-id> --dry-run`, then run it without the flag.
-4. Look for the LMS account ID in the External users admin after the next sync, and open the row if there is one. If the person's username is back, the LMS still lists them under it. On Open edX the row itself can return, with the retired username.
+4. Look for the LMS account ID in the External users admin after the next sync. If the row is back, the person is still enrolled in a tracked course, on its course team, or in a tracked Moodle cohort.
 
 ### 6.5 Personal data export and Engage account erasure (tombstone)
 
@@ -199,7 +200,7 @@ Engage supports both self-service personal data export/deletion and operator era
 - **Tombstone behavior (`erase_user`):**
   - Anonymizes `User` in place: `email=None`, `display_name="Former member"`, `is_active=False`, `is_staff=False`, `is_superuser=False`, `share_course_signals=False`, `deleted_at=<timestamp>`, unusable password, and cleared groups/permissions.
   - Deletes `ProviderAccount`, `LTIIdentity`, `CalendarFeedToken`, `Follow`, `EventInterest`, `EventFeedback`, `RegistrationAnswer`, `RecordShare`, `OfficerTermRecord`, `BadgeAward`, `LaunchGrant`, `DeepLinkSession`, `AgsScoreJob`, `CheckInAttempt`, `OutboundEmail`, `Notification`, `NotificationPreference`, `PushSubscription`, `ReminderDispatch`, the jobs that hold the user's push notices, and matched `PendingLaunch` / `OAuthAttempt` / `SAMLAttempt` rows. Because `ProviderAccount` and `LTIIdentity` are deleted, any future SSO or LTI login creates a brand-new `User` instead of reviving the tombstone.
-  - Unlinks `ExternalUser` (`user=None`, `username=""`). The row keeps the LMS account ID, and the person's enrolment rows stay. **The next course sync stores the LMS username again**, without a link to an account, if the LMS still lists the person on a tracked course. This applies to Open edX and Canvas, where the username can be an email address. The Moodle and LTI NRPS connectors store no username. To stop it, follow [6.4](#64-lms-user-erasure-path), and note the LMS account ID first. After a self-service deletion the link is already gone, so look the ID up in the LMS when the person asks.
+  - Unlinks `ExternalUser` (`user=None`, `username=""`). The row keeps the LMS account ID, and the person's enrolment rows stay. **The next course sync stores the LMS username again**, without a link to an account, if the person is still enrolled in a tracked course. If they are not, `engage_purge_expired` deletes the row 30 days after they were last seen (Section 5). Only Open edX and Canvas usernames are stored, and a Canvas one can be an email address. The Moodle and LTI NRPS connectors store none. To stop the username coming back, follow [6.4](#64-lms-user-erasure-path), and note the LMS account ID first. After a self-service deletion the link is already gone, so look the ID up in the LMS when the person asks.
   - Deletes the user's draft club applications with their founder rows, and the user's founder rows on other people's applications. Other applications and renewals stay as club records with `submitted_by` cleared. An application that is still waiting for staff, or for changes, is declined with the comment "The applicant closed their account, so this application was closed." Decisions the user made as staff keep their comment with `reviewer` cleared.
   - Clears the account's email address from contact fields, ignoring case: a club's contact email (`Organization.contact_email`), whether or not the person belongs to the club, and an application's advisor email (`OrganizationApplication.advisor_email`) with the advisor name beside it. Only an exact match is cleared. A different address of the same person stays, and so does an address inside other text, such as a club description, meeting details or an event location. An advisor with no Engage account has no account to erase, and club applications are read-only in Django admin. When such an advisor asks, clear them with this command, which prints the number of applications it changed:
 

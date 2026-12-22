@@ -147,7 +147,7 @@ Drop `--dry-run` to run either command.
 - It deletes that external user row, its enrolments and its group memberships.
 - It sets sync-created memberships in the connector's spaces to `REMOVED`. Manual memberships are not touched.
 - It keeps the Engage account, its login link, registrations and attendance.
-- **It does not last.** While the LMS still lists the person on a tracked course, the next sync recreates the rows, and an active enrolment restores the `REMOVED` memberships to active. Take the person off the LMS roster first, as [Privacy 6.4](privacy.md#64-lms-user-erasure-path) describes. On Open edX that means retiring the LMS account, because Open edX keeps listing people who unenrolled.
+- **It does not last while the person is enrolled.** If they still have an active enrolment in a tracked course, the next sync recreates the rows and restores the `REMOVED` memberships to active. End the enrolment in the LMS first, as [Privacy 6.4](privacy.md#64-lms-user-erasure-path) describes.
 
 External user rows cannot be deleted in the admin, so `engage_forget_lms_user` is the path for erasing mirror rows. To erase an Engage user account, users can download their data (`GET /api/v1/me/export/`) and delete their account (`POST /api/v1/me/delete/`) under `/me/settings`, or staff can run `python service/manage.py engage_erase_user (--email <addr> | --user-id <uuid>) --yes` (or the "Erase selected users (anonymize)" action in Django admin). Erasure tombstones the `User` as `"Former member"`, removes auth links/sessions/tokens/outbound emails, unlinks `ExternalUser`, and keeps memberships, registrations, attendance, and audit entries intact for institutional history.
 
@@ -157,7 +157,8 @@ The connector rules run inside `engage_purge_expired`, which `engage-worker` inv
 
 The rules for connector data are:
 
-- Inactive enrolments are deleted `ENGAGE_SYNC_RETENTION_DAYS` (30) days after `ended_at`. Their group memberships go with them.
+- Inactive enrolments are deleted `ENGAGE_SYNC_RETENTION_DAYS` (30) days after `ended_at`. Their group memberships are deleted by the sync that ends them, or with them at the latest.
+- An LMS can go on listing people who left, as inactive. A sync does not store them again or change when they were last seen.
 - External users with no enrolment and no linked account are deleted 30 days after `last_seen_at`.
 - External users with no enrolment and a linked account have their `username` cleared after 30 days. The row keeps its numeric ID and link.
 - An archived course's mirror row, with its enrolments, groups and sync jobs, is deleted 30 days after the course was last updated. Its course space stays, archived.

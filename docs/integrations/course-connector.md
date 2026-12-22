@@ -6,6 +6,7 @@ The connector mirrors courses, enrolments and course groups (cohorts and teams) 
 ## What It Does
 
 - **Course mirror:** tracked courses, their enrolments (learners and teaching staff) and their cohort and team memberships are copied from the LMS.
+- **People who leave:** a person the LMS lists as inactive counts as having left, even if it goes on listing them, as Open edX does. Their enrolment ends, with the space memberships that sync created for it and their place in the course's groups. Nothing about them is stored again unless they enrol again. A person who was already inactive when the course was first synced is never stored.
 - **Course spaces:** a tracked course can get a course space, and each of its sections, cohorts, teams and groups can get a group space. Membership follows enrolment.
 - **Attendance:** officers of a space can manage it, including the attendance export. Teaching staff are officers of their course space by default.
 - **Peer recommendations:** clubs are suggested with a bucketed count of peers who joined them from the same courses or programs.
