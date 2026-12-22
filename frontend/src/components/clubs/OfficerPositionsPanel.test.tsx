@@ -112,7 +112,9 @@ describe("OfficerPositionsPanel", () => {
     const user = show([seat("treasurer", "Treasurer", { holders: [SAM] })]);
     await user.click(await screen.findByRole("button", { name: "End seat of Sam Lee, Treasurer" }));
     const dialog = screen.getByRole("dialog", { name: "End this seat?" });
-    expect(dialog).toHaveTextContent("Sam Lee stays a member. Their seat history is kept.");
+    expect(dialog).toHaveTextContent(
+      "Sam Lee loses officer access now and stays a member. Their seat history is kept.",
+    );
     expect(endOfficerSeat).not.toHaveBeenCalled();
 
     getPositions.mockResolvedValue([seat("treasurer", "Treasurer")]);
@@ -155,6 +157,8 @@ describe("OfficerPositionsPanel", () => {
     await user.click(
       within(others).getByRole("button", { name: "End seat of a member with no name" }),
     );
-    expect(screen.getByRole("dialog")).toHaveTextContent("This person stays a member.");
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "This person loses officer access now and stays a member.",
+    );
   });
 });

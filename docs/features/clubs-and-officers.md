@@ -20,7 +20,7 @@ Only active members can be appointed. Appointing someone who is already an offic
 
 ## End a seat
 
-Choose **End seat** beside the officer's name. The person stays a member, and the seat stays in their history. Officers who hold no position are listed below the positions, so their seats can be ended there too.
+Choose **End seat** beside the officer's name. The person loses officer access at once. They stay a member, and the seat stays in their history. Officers who hold no position are listed below the positions, so their seats can be ended there too.
 
 The worker ends a seat by itself once its last day has passed.
 

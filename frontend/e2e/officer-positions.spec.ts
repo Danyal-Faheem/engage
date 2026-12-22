@@ -137,7 +137,7 @@ test.describe("officer positions", () => {
     await treasurer.getByRole("button", { name: `End seat of ${MEMBER}, ${NEW_POSITION}` }).tap();
     const confirmation = staff.getByRole("dialog", { name: "End this seat?" });
     await expect(confirmation).toContainText(
-      `${MEMBER} stays a member. Their seat history is kept.`,
+      `${MEMBER} loses officer access now and stays a member. Their seat history is kept.`,
     );
     await expectDialogIsAccessible(staff);
     await confirmation.getByRole("button", { name: "End seat" }).tap();

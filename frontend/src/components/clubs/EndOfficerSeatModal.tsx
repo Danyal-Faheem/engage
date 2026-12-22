@@ -1,5 +1,5 @@
 /**
- * Confirmation dialog for ending an officer's seat. It says what the person keeps.
+ * Confirmation dialog for ending an officer's seat. It says what the person loses and keeps.
  */
 
 import type React from "react";
@@ -62,7 +62,9 @@ export const EndOfficerSeatModal: React.FC<EndOfficerSeatModalProps> = ({
             {requestErrorMessage(endMutation.error, "The seat was not ended. Try again.")}
           </Alert>
         )}
-        <p className="text-body text-text">{name} stays a member. Their seat history is kept.</p>
+        <p className="text-body text-text">
+          {name} loses officer access now and stays a member. Their seat history is kept.
+        </p>
         <div className="flex items-center justify-end gap-2 border-t border-border pt-4">
           <Button variant="outline" onClick={close}>
             Cancel
