@@ -30,7 +30,7 @@ class UserAdmin(NamelessLogAdminMixin, DjangoUserAdmin):
     )
     list_filter = ("is_staff", "is_active", "share_course_signals")
     search_fields = ("email", "display_name")
-    readonly_fields = ("date_joined", "deleted_at")
+    readonly_fields = ("date_joined", "deleted_at", "unclaimed_since")
     actions = ("erase_selected_users",)
     fieldsets = (
         (None, {"fields": ("email", "password")}),
@@ -39,7 +39,10 @@ class UserAdmin(NamelessLogAdminMixin, DjangoUserAdmin):
             "Permissions",
             {"fields": ("is_active", "is_staff", "is_superuser", "groups", "user_permissions")},
         ),
-        ("Important dates", {"fields": ("last_login", "date_joined", "deleted_at")}),
+        (
+            "Important dates",
+            {"fields": ("last_login", "date_joined", "unclaimed_since", "deleted_at")},
+        ),
     )
     add_fieldsets = (
         (

@@ -2079,7 +2079,9 @@ def create_framed_deep_link_session(pending: PendingLaunch) -> tuple[DeepLinkSes
 
     No Django session and no launch grant are written. The user is resolved only from an existing
     ``LTIIdentity`` on this registration (never from email or username), so an unknown subject
-    gets a session with no user. The raw token is returned once and only its SHA-256 is stored.
+    gets a session with no user. An imported account that nobody has signed in to counts as
+    unknown too, because the framed picker is no sign-in. The raw token is returned once and only
+    its SHA-256 is stored.
 
     Args:
         pending: A validated, unconsumed framed Deep Linking launch.
@@ -2098,6 +2100,8 @@ def create_framed_deep_link_session(pending: PendingLaunch) -> tuple[DeepLinkSes
     user = identity.user if identity is not None else None
     if user is not None and not user.is_active:
         raise FramedDeepLinkInactiveUserError
+    if user is not None and user.unclaimed_since is not None:
+        user = None
     token = secrets.token_hex(32)
     dl_settings = pending.deep_linking or {}
     session = DeepLinkSession.objects.create(

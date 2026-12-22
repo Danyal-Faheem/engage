@@ -1198,6 +1198,7 @@ def export_user_data(user: User) -> dict[str, Any]:
             "email": None if is_deleted else user.email,
             "display_name": TOMBSTONE_DISPLAY_NAME if is_deleted else user.display_name,
             "date_joined": _iso(user.date_joined),
+            "unclaimed_since": _iso(user.unclaimed_since),
             "deleted_at": _iso(user.deleted_at),
             "share_course_signals": user.share_course_signals,
             "is_active": user.is_active,
@@ -1571,6 +1572,7 @@ def _tombstone_locked_user(
     locked.is_superuser = False
     locked.share_course_signals = False
     locked.last_login = None
+    locked.unclaimed_since = None
     locked.deleted_at = now
     locked.set_unusable_password()
     locked.save()

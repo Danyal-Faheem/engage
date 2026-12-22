@@ -70,6 +70,9 @@ class User(AbstractBaseUser, PermissionsMixin):
     share_course_signals = models.BooleanField(default=True)
     date_joined = models.DateTimeField(auto_now_add=True)
     deleted_at = models.DateTimeField(null=True, blank=True)
+    # Set while an account that an import made waits for its first sign-in. Until then the person
+    # is in their clubs, but gets no messages and is in no course space.
+    unclaimed_since = models.DateTimeField(null=True, blank=True, db_index=True)
 
     objects = UserManager()
 
