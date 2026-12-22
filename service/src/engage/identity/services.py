@@ -453,6 +453,10 @@ def _join_accounts(identity: LTIIdentity, user: User, pending: PendingLaunch) ->
     locked_identity.user = user
     locked_identity.save(update_fields=["user"])
 
+    if not joined.share_course_signals:
+        # An opt-out holds for the person, whichever account they set it on.
+        user.share_course_signals = False
+        user.save(update_fields=["share_course_signals"])
     # The launch-only account stays as an inactive row for what still names it.
     joined.is_active = False
     joined.unclaimed_since = None

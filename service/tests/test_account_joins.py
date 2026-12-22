@@ -756,6 +756,21 @@ def _models_with(text: str) -> list[str]:
     ]
 
 
+@pytest.mark.parametrize("own", [True, False])
+@pytest.mark.parametrize("old", [True, False])
+def test_an_opt_out_of_course_signals_survives_the_join(
+    campus: Campus, own: bool, old: bool
+) -> None:
+    campus.launch_only_account(share_course_signals=old)
+    user = campus.sign_in()
+    User.objects.filter(pk=user.pk).update(share_course_signals=own)
+
+    attach_lti_identity(campus.launch(), user)
+
+    user.refresh_from_db()
+    assert user.share_course_signals is (own and old)
+
+
 def test_an_export_covers_the_accounts_that_were_joined_into_this_one(campus: Campus) -> None:
     launched = _active_launch_only_account(campus)
     user = campus.sign_in()
