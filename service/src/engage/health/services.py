@@ -98,6 +98,13 @@ def all_checks(*, network: bool) -> tuple[Check, ...]:
             reads_database=True,
         ),
         Check(
+            "failed_grades",
+            "Grades for the LMS",
+            "install/open-edx-tutor.md#repair-a-course-where-it-is-blank",
+            lms_checks.check_failed_grades,
+            reads_database=True,
+        ),
+        Check(
             "campus_time_zone",
             "Campus time zone",
             "operations.md#changing-the-campus-time-zone",
@@ -147,8 +154,8 @@ def run_checks(*, network: bool) -> Iterator[tuple[Check, CheckResult]]:
                     _DATABASE,
                     info(
                         "Skipped the checks that read the database (migrations, cache table, login "
-                        "providers and LTI, LTI tool key, campus time zone) because it is "
-                        "unavailable."
+                        "providers and LTI, LTI tool key, failed grades, campus time zone) "
+                        "because it is unavailable."
                     ),
                 )
             continue

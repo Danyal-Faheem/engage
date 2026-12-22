@@ -6,6 +6,7 @@ Running Engage operational doctor diagnostics...
 [OK]   DatabaseCache table 'engage_doctor_cache' exists.
 [WARN] No enabled login providers or LTI tools are configured.
 [OK]   An active LTI tool key exists and can sign.
+[OK]   No grade for an LMS failed in the last 7 days.
 [INFO] The campus time zone is Asia/Dubai.
 [INFO] Rate limits are approximate and global API throttles are off; configure ENGAGE_CACHE_URL (Redis) for production.
 [OK]   Static files check skipped (STATIC_STORAGE_BACKEND=s3).
@@ -13,5 +14,5 @@ Running Engage operational doctor diagnostics...
 [OK]   LTI Dynamic Registration will register https://engage.example.edu/lti/ URLs.
 [OK]   SECURE_PROXY_SSL_HEADER is configured.
 
-Doctor diagnostics complete: 9 passed, 1 warnings, 1 failures.
+Doctor diagnostics complete: 10 passed, 1 warnings, 1 failures.
 CommandError: Doctor diagnostics found 1 failure(s).

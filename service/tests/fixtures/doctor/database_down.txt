@@ -2,7 +2,7 @@ Running Engage operational doctor diagnostics...
 [FAIL] Database connectivity failed: connection to server at db.internal failed: refused
 [OK]   SECRET_KEY is configured securely.
 [OK]   ENGAGE_SECRETS_KEY is valid.
-[INFO] Skipped the checks that read the database (migrations, cache table, login providers and LTI, LTI tool key, campus time zone) because it is unavailable.
+[INFO] Skipped the checks that read the database (migrations, cache table, login providers and LTI, LTI tool key, failed grades, campus time zone) because it is unavailable.
 [INFO] Rate limits are approximate and global API throttles are off; configure ENGAGE_CACHE_URL (Redis) for production.
 [OK]   Static files manifest found at <tmp>/static/staticfiles.json.
 [OK]   ENGAGE_PUBLIC_BASE_URL is set (https://engage.example.edu).

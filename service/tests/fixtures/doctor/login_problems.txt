@@ -47,6 +47,7 @@ Running Engage operational doctor diagnostics...
 [FAIL] LoginProvider 'Unknown kind' (00000000-0000-0000-0000-00000000000a): missing or empty environment secret 'MISSING_SECRET' and no stored secret.
 [FAIL] LoginProvider 'Unreadable' (00000000-0000-0000-0000-00000000000c): the stored secret cannot be decrypted with ENGAGE_SECRETS_KEY (wrong or missing key).
 [FAIL] LTI signing: LTI tool key tool-key-1 cannot be decrypted with ENGAGE_SECRETS_KEY. Restore the key that encrypted it, or run engage_rotate_tool_key to replace it.
+[OK]   No grade for an LMS failed in the last 7 days.
 [INFO] The campus time zone is Asia/Dubai.
 [INFO] Rate limits are approximate and global API throttles are off; configure ENGAGE_CACHE_URL (Redis) for production.
 [OK]   Static files manifest found at <tmp>/static/staticfiles.json.
@@ -54,5 +55,5 @@ Running Engage operational doctor diagnostics...
 [OK]   LTI Dynamic Registration will register https://engage.example.edu/lti/ URLs.
 [OK]   SECURE_PROXY_SSL_HEADER is configured.
 
-Doctor diagnostics complete: 17 passed, 5 warnings, 30 failures.
+Doctor diagnostics complete: 18 passed, 5 warnings, 30 failures.
 CommandError: Doctor diagnostics found 30 failure(s).

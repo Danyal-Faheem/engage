@@ -6,6 +6,7 @@ Running Engage operational doctor diagnostics...
 [OK]   DatabaseCache table 'engage_doctor_cache' exists.
 [WARN] No enabled login providers or LTI tools are configured.
 [OK]   An active LTI tool key exists and can sign.
+[OK]   No grade for an LMS failed in the last 7 days.
 [INFO] The campus time zone is Asia/Dubai.
 [OK]   Static files manifest check skipped (DEBUG=True).
 [OK]   ENGAGE_PUBLIC_BASE_URL is set (https://engage.example.edu).
@@ -13,5 +14,5 @@ Running Engage operational doctor diagnostics...
 [OK]   LTI Dynamic Registration will register https://engage.example.edu/lti/ URLs.
 [WARN] SECURE_PROXY_SSL_HEADER is None (ENGAGE_TRUST_PROXY off); reverse proxy deployments must set ENGAGE_TRUST_PROXY=1.
 
-Doctor diagnostics complete: 8 passed, 4 warnings, 0 failures.
+Doctor diagnostics complete: 9 passed, 4 warnings, 0 failures.
 exit code 1

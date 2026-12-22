@@ -6,6 +6,7 @@ Running Engage operational doctor diagnostics...
 [FAIL] DatabaseCache table check failed: server closed the connection
 [WARN] No enabled login providers or LTI tools are configured.
 [OK]   An active LTI tool key exists and can sign.
+[OK]   No grade for an LMS failed in the last 7 days.
 [INFO] ENGAGE_TIME_ZONE is not set, so the campus time zone is UTC.
 [WARN] Could not read the time zones of events: server closed the connection
 [INFO] Rate limits are approximate and global API throttles are off; configure ENGAGE_CACHE_URL (Redis) for production.
@@ -14,5 +15,5 @@ Running Engage operational doctor diagnostics...
 [OK]   LTI Dynamic Registration will register https://engage.example.edu/lti/ URLs.
 [OK]   SECURE_PROXY_SSL_HEADER is configured.
 
-Doctor diagnostics complete: 8 passed, 2 warnings, 2 failures.
+Doctor diagnostics complete: 9 passed, 2 warnings, 2 failures.
 CommandError: Doctor diagnostics found 2 failure(s).

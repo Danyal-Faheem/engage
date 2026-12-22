@@ -35,6 +35,7 @@ Running Engage operational doctor diagnostics...
 [WARN] Connector 'Waiting': HTTP_PROXY, HTTPS_PROXY or ALL_PROXY covers the LMS address, but connectors ignore proxies and connect directly. Make sure Engage can reach the LMS without the proxy, then add its host to NO_PROXY.
 [WARN] Connector 'Waiting': oldest due SyncJob (00000000-0000-0000-0000-000000000033) has waited longer than 2 * sync_interval (13:00:00 > 12:00:00); sync worker not running.
 [FAIL] No active LTI tool key: /lti/jwks/ publishes no keys and Deep Linking cannot sign responses. Run 'engage_rotate_tool_key --if-missing'.
+[OK]   No grade for an LMS failed in the last 7 days.
 [INFO] The campus time zone is Asia/Dubai.
 [INFO] Rate limits are approximate and global API throttles are off; configure ENGAGE_CACHE_URL (Redis) for production.
 [OK]   Static files manifest found at <tmp>/static/staticfiles.json.
@@ -42,5 +43,5 @@ Running Engage operational doctor diagnostics...
 [OK]   LTI Dynamic Registration will register https://engage.example.edu/lti/ URLs.
 [OK]   SECURE_PROXY_SSL_HEADER is configured.
 
-Doctor diagnostics complete: 23 passed, 12 warnings, 5 failures.
+Doctor diagnostics complete: 24 passed, 12 warnings, 5 failures.
 CommandError: Doctor diagnostics found 5 failure(s).

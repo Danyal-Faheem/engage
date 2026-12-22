@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import ssl
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -15,7 +16,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist
-from django.db.models import OuterRef, Q, Subquery
+from django.db.models import Count, OuterRef, Q, Subquery
 from django.utils import timezone
 from requests.utils import get_environ_proxies, select_proxy
 
@@ -35,7 +36,7 @@ from engage.http_guard import (
 from engage.identity.adapters import get_adapter as get_login_adapter
 from engage.identity.models import LoginProvider, SAMLProviderConfig, is_loopback_host
 from engage.identity.saml import build_sp_urls
-from engage.lti.models import LTIRegistration
+from engage.lti.models import AgsScoreJob, LTIRegistration
 from engage.lti.services import PublicUrlNotConfiguredError
 from engage.secret_store import SecretStoreError, decrypt
 
@@ -46,6 +47,8 @@ from .results import MORE_DETAIL, CheckResult, exception_label, fail, isolate, o
 REPEATED_FAILURE_ATTEMPTS = 3
 # How many failing courses the job-queue warning names in full.
 FAILING_JOBS_SHOWN = 5
+# How long a grade that failed for good is worth a warning.
+FAILED_GRADE_DAYS = 7
 # Seconds a probe may take to connect, and again to answer.
 PROBE_TIMEOUT = 3.0
 
@@ -857,4 +860,26 @@ def _failing_jobs_result(connector: Connector, jobs: list[SyncJob]) -> CheckResu
             "(latest sync job failed, or is backing off after "
             f"{REPEATED_FAILURE_ATTEMPTS}+ attempts): " + "; ".join(described) + suffix + "."
         ),
+    )
+
+
+def check_failed_grades() -> Iterator[CheckResult]:
+    """Warn about grades that Engage gave up sending to an LMS. No student is named."""
+    failed = AgsScoreJob.objects.filter(
+        status=AgsScoreJob.Status.FAILED,
+        finished_at__gte=timezone.now() - timedelta(days=FAILED_GRADE_DAYS),
+    )
+    counts: Counter[str] = Counter()
+    # order_by() drops the model's own order, which would split the groups.
+    for code, count in failed.order_by().values_list("error_code").annotate(Count("pk")):
+        counts[error_code_for_page(code)] += count
+    if not counts:
+        yield ok(f"No grade for an LMS failed in the last {FAILED_GRADE_DAYS} days.")
+        return
+    codes = ", ".join(f"{code} ({count})" for code, count in sorted(counts.items()))
+    yield warn(
+        f"{counts.total()} grade(s) for an LMS failed in the last {FAILED_GRADE_DAYS} days, with "
+        f"these error codes: {codes}. Engage does not send them again by itself. The admin lists "
+        "them under LTI > Ags score jobs, with the reason. To send them again, see 'Repair a "
+        "course where it is blank' in docs/install/open-edx-tutor.md."
     )

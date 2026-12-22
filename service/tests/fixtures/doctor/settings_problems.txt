@@ -7,6 +7,7 @@ Running Engage operational doctor diagnostics...
 [OK]   LoginProvider 'Shibboleth' (00000000-0000-0000-0000-000000000001): primary IdP X.509 certificate is valid.
 [FAIL] LoginProvider 'Shibboleth' (00000000-0000-0000-0000-000000000001): SAML SP URLs unavailable (ENGAGE_PUBLIC_BASE_URL is not set.).
 [FAIL] No active LTI tool key: /lti/jwks/ publishes no keys and Deep Linking cannot sign responses. Run 'engage_rotate_tool_key --if-missing'.
+[OK]   No grade for an LMS failed in the last 7 days.
 [INFO] ENGAGE_TIME_ZONE is not set, so the campus time zone is UTC.
 [INFO] Rate limits are approximate and global API throttles are off; configure ENGAGE_CACHE_URL (Redis) for production.
 [FAIL] STATIC_ROOT directory does not exist: <tmp>/nowhere
@@ -15,5 +16,5 @@ Running Engage operational doctor diagnostics...
 [WARN] ENGAGE_DR_ALLOW_PRIVATE_HOSTS is on, so Dynamic Registration will contact loopback and private addresses. Use it for development only.
 [WARN] SECURE_PROXY_SSL_HEADER is None (ENGAGE_TRUST_PROXY off); reverse proxy deployments must set ENGAGE_TRUST_PROXY=1.
 
-Doctor diagnostics complete: 3 passed, 3 warnings, 7 failures.
+Doctor diagnostics complete: 4 passed, 3 warnings, 7 failures.
 CommandError: Doctor diagnostics found 7 failure(s).

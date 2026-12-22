@@ -5,16 +5,31 @@ from __future__ import annotations
 import io
 import socket
 from collections.abc import Callable
+from datetime import timedelta
 from typing import Any
 
 import pytest
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.utils import timezone
 
-from engage.health.lms_checks import check_lti_registrations, check_sign_in
+from engage.accounts.models import User
+from engage.events.models import Event
+from engage.health.lms_checks import (
+    check_failed_grades,
+    check_lti_registrations,
+    check_sign_in,
+)
 from engage.health.results import CheckResult
 from engage.identity.models import LoginProvider
-from engage.lti.models import LTIRegistration
+from engage.lti.models import (
+    AgsScoreJob,
+    EventLineItem,
+    LTIContext,
+    LTIDeployment,
+    LTIRegistration,
+)
+from engage.organizations.models import Organization
 from local_server import LocalServer, StubResponse
 
 pytestmark = pytest.mark.django_db
@@ -171,3 +186,62 @@ def test_one_broken_row_does_not_hide_the_other_checks(monkeypatch: pytest.Monke
     assert any(line.startswith("[OK]   LoginProvider 'Working'") for line in lines)
     assert any("SECURE_PROXY_SSL_HEADER" in line for line in lines)
     assert "secret-value" not in out.getvalue()
+
+
+def _score_job(line_item: EventLineItem, name: str, **fields: Any) -> AgsScoreJob:
+    """Create the grade job of one student, failed an hour ago unless ``fields`` differ."""
+    now = timezone.now()
+    values = {
+        "target_state": AgsScoreJob.TargetState.PRESENT,
+        "event_timestamp": now,
+        "status": AgsScoreJob.Status.FAILED,
+        "finished_at": now - timedelta(hours=1),
+        **fields,
+    }
+    user = User.objects.create(display_name=f"Student {name}")
+    return AgsScoreJob.objects.create(line_item=line_item, user=user, **values)
+
+
+def test_failed_grades_are_counted_by_error_code_without_naming_a_student() -> None:
+    """Only grades that failed in the last week count, and the text of the error stays out."""
+    now = timezone.now()
+    deployment = LTIDeployment.objects.create(
+        registration=_registration("https://lms.example.edu/jwks"), deployment_id="1"
+    )
+    line_item = EventLineItem.objects.create(
+        event=Event.objects.create(
+            organization=Organization.objects.create(name="Chess Club", slug="chess"),
+            title="Chess Night",
+            creator=User.objects.create(display_name="Officer"),
+            starts_at=now,
+            ends_at=now + timedelta(hours=1),
+        ),
+        context=LTIContext.objects.create(deployment=deployment, context_id="course"),
+        resource_id="engage:event:1",
+    )
+    [result] = check_failed_grades()
+    assert (result.level, result.page) == ("ok", "No grade for an LMS failed in the last 7 days.")
+
+    detail = "Token endpoint rejected request (400) for Student one."
+    for name in ("one", "two"):
+        _score_job(line_item, name, error_code="auth_failed", error_detail=detail)
+    _score_job(line_item, "three", error_code="hung_timeout")
+    _score_job(line_item, "four", error_code="Bearer SECRET")
+    _score_job(
+        line_item, "old", error_code="old_failure", finished_at=now - timedelta(days=7, minutes=1)
+    )
+    _score_job(line_item, "sent", status=AgsScoreJob.Status.SUCCEEDED)
+    _score_job(line_item, "skipped", status=AgsScoreJob.Status.SKIPPED, error_code="no_identity")
+
+    [result] = check_failed_grades()
+
+    assert result.level == "warn"
+    assert result.page == result.command
+    assert result.page.startswith(
+        "4 grade(s) for an LMS failed in the last 7 days, with these error codes: "
+        "auth_failed (2), hung_timeout (1), unknown (1)."
+    )
+    assert "LTI > Ags score jobs" in result.page
+    assert "docs/install/open-edx-tutor.md" in result.page
+    for private in ("Student", "one.", "SECRET", "Chess"):
+        assert private not in result.page
