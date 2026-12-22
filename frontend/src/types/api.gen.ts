@@ -5280,7 +5280,11 @@ export interface components {
      * @enum {string}
      */
     SetupItemStateEnum: "done" | "todo" | "unknown";
-    /** @description One test of the connections to the LMS. ``results`` stays empty until it is finished. */
+    /**
+     * @description One test of the connections to the LMS.
+     *
+     *     Until it is finished, ``results`` holds the findings of the test before it.
+     */
     SetupNetworkRun: {
       state: components["schemas"]["SetupRunStateEnum"];
       /** Format: date-time */

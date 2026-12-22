@@ -301,13 +301,20 @@ def request_network_checks(user: User) -> HealthCheckRun:
 def latest_network_run() -> HealthCheckRun | None:
     """Return the newest connection check for the setup page.
 
+    Until it is finished, it carries the findings of the check before it. Otherwise a new check
+    would make an open problem disappear.
+
     Returns:
         The run, or None when there is none, or when its table does not exist yet. The page then
         still loads and shows that the migrations are missing.
     """
     try:
         with transaction.atomic():
-            return HealthCheckRun.objects.first()
+            newest = HealthCheckRun.objects.first()
+            if newest is not None and newest.finished_at is None:
+                finished = HealthCheckRun.objects.filter(finished_at__isnull=False).first()
+                newest.results = finished.results if finished else []
+            return newest
     except DatabaseError as exc:
         logger.warning("The setup page has no connection checks (%s)", type(exc).__name__)
         return None

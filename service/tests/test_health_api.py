@@ -672,6 +672,22 @@ def test_a_run_from_before_a_clock_correction_blocks_nothing(
     assert _network_run(client)["state"] == "finished"
 
 
+def test_the_last_findings_stay_until_the_new_ones_are_there(
+    client: APIClient, staff: User
+) -> None:
+    """A test that waits for the worker must not make earlier warnings disappear."""
+    results = [
+        {"check": "sign_in", "title": "Sign-in", "level": "warn", "message": "Down.", "doc_url": ""}
+    ]
+    earlier = timezone.now() - timedelta(hours=1)
+    HealthCheckRun.objects.create(created_at=earlier, finished_at=earlier, results=results)
+
+    services.request_network_checks(staff)
+
+    shown = _network_run(client)
+    assert (shown["state"], shown["finished_at"], shown["results"]) == ("waiting", None, results)
+
+
 # --- Manual items ---
 
 

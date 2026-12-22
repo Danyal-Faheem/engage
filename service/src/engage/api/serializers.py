@@ -2841,7 +2841,10 @@ class SetupChecklistItemSerializer(serializers.Serializer[ItemStatus]):
 
 
 class SetupNetworkRunSerializer(serializers.Serializer[HealthCheckRun]):
-    """One test of the connections to the LMS. ``results`` stays empty until it is finished."""
+    """One test of the connections to the LMS.
+
+    Until it is finished, ``results`` holds the findings of the test before it.
+    """
 
     state = serializers.ChoiceField(choices=RUN_STATES)
     created_at = serializers.DateTimeField()
