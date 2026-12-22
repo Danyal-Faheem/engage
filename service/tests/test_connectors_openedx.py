@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import urllib.parse
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -190,6 +191,20 @@ def test_get_course_success(adapter: OpenEdxConnectorAdapter, mock_session: Magi
     # URL quoting: '+' -> '%2B', ':' -> '%3A'
     called_url = mock_session.request.call_args[1]["url"]
     assert "course-v1%3AEngage%2BENG101%2BDemo" in called_url
+
+
+def test_course_dates_without_an_offset_are_utc(
+    adapter: OpenEdxConnectorAdapter, mock_session: MagicMock
+) -> None:
+    """Without an offset Django would read them in the campus time zone when it saves them."""
+    mock_session.request.return_value = make_mock_response(
+        200, json_data={"id": "course-v1:a+b+c", "name": "Course", "start": "2026-09-01T00:00:00"}
+    )
+
+    course = adapter.get_course("course-v1:a+b+c")
+
+    assert course is not None
+    assert course.starts_at == datetime(2026, 9, 1, tzinfo=UTC)
 
 
 def test_get_course_404_returns_none(
