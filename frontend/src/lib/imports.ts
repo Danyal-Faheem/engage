@@ -360,28 +360,33 @@ export function columnOf(mapping: Readonly<Record<string, string>>, field: strin
 /** Longest value that a row shows. A description can be very long. */
 const VALUE_MAX = 120;
 
+/** A date and time as the server stores it: the minutes, then seconds, then the offset if any. */
+const MOMENT = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::[\d.]+)?(Z|[+-]\d{2}:\d{2})?$/;
+
 /**
  * Writes a value of a row. The server stores the time of an event in UTC, so it is shown in the
- * time zone of the row.
+ * time zone of the row, with the name of the zone. A time without a zone stays as the file has it.
  *
  * @param value - The stored value.
- * @param timeZone - The zone to show a time in, or undefined for the browser's.
+ * @param timeZone - The zone of the row, if it has one.
  * @returns The value, shortened when it is long.
  */
 export function rowValueText(value: unknown, timeZone?: string): string {
   const text = String(value ?? "");
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(text)) {
-    if (!/(?:Z|[+-]\d{2}:\d{2})$/.test(text)) return text.replace("T", " ").slice(0, 16);
+  const [, day, time, offset] = MOMENT.exec(text) ?? [];
+  if (day && offset && timeZone) {
     try {
-      return new Date(text).toLocaleString(undefined, {
+      const local = new Date(text).toLocaleString(undefined, {
         dateStyle: "medium",
         timeStyle: "short",
         timeZone,
       });
+      return `${local} (${timeZone})`;
     } catch {
       return text; // A row with an error keeps what the file says, also a zone that does not exist.
     }
   }
+  if (day) return [day, time, offset === "Z" ? "UTC" : offset].filter(Boolean).join(" ");
   return text.length > VALUE_MAX ? `${text.slice(0, VALUE_MAX)}…` : text;
 }
 

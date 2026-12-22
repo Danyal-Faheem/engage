@@ -139,10 +139,14 @@ describe("rows", () => {
     expect(rowTitle({})).toBe("");
   });
 
-  it("shows a time in the zone of the row, and keeps what it cannot read", () => {
+  it("shows a time in the zone of the row with its name, and keeps what it cannot read", () => {
     const time = "2023-10-17T22:00:00Z";
-    expect(rowValueText(time, "America/New_York")).toMatch(/6:00|18:00/);
+    expect(rowValueText(time, "America/New_York")).toMatch(/(6:00|18:00).*\(America\/New_York\)$/);
     expect(rowValueText(time, "Mars/Olympus")).toBe(time);
+    // Without a zone it stays as the file has it, and not in the zone of the browser.
+    expect(rowValueText(time)).toBe("2023-10-17 22:00 UTC");
+    expect(rowValueText("2023-10-17T17:52:00-04:00")).toBe("2023-10-17 17:52 -04:00");
+    expect(rowValueText("2023-10-17T17:52:00")).toBe("2023-10-17 17:52");
     expect(rowValueText("2023-10-17")).toBe("2023-10-17");
     expect(rowValueText("x".repeat(200))).toHaveLength(121);
   });
