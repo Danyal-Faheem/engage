@@ -437,6 +437,7 @@ def test_an_officer_who_left_gets_no_seat(staff: User, campus: Organization) -> 
         ({"position": "President", "role": "member"}, "role"),
         ({"role": "officer", "position": "President", "officer_title": "Chair"}, "officer_title"),
         ({"joined_on": "0001-01-01"}, "joined_on"),
+        ({"joined_on": "1900-01-01"}, "joined_on"),
         ({"joined_on": "2024-01-01", "left_on": "2999-01-01"}, "left_on"),
         ({"left_on": "2024-05-01"}, "joined_on"),
         ({"joined_on": "2024-05-01", "left_on": "2024-01-01"}, "left_on"),
@@ -541,6 +542,7 @@ def test_attendance_that_was_voided_or_cancelled_in_engage_stays_so(
         ({"checked_in_at": "2999-01-01 10:00"}, "checked_in_at", "upcoming"),
         ({"checked_in_at": "0001-01-01T00:00:00+05:00"}, "checked_in_at", "too_early"),
         ({"checked_in_at": "0001-01-01T00:00:00Z"}, "checked_in_at", "too_early"),
+        ({"checked_in_at": "1900-01-01 00:00:00"}, "checked_in_at", "too_early"),
         ({"checked_in_at": "2024-04-01"}, "checked_in_at", "invalid"),
     ],
 )

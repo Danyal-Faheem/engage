@@ -626,3 +626,33 @@ def test_midnight_without_an_offset_is_questioned(cell: Any, is_questioned: bool
     assert [(e["field"], e["code"]) for e in remarks] == (
         [("starts_at", "midnight")] if is_questioned else []
     )
+
+
+@pytest.mark.parametrize(
+    ("kind", "field"),
+    [
+        (ImportKind.MEMBERSHIPS, "joined_on"),
+        (ImportKind.MEMBERSHIPS, "left_on"),
+        (ImportKind.EVENTS, "starts_at"),
+        (ImportKind.ATTENDANCE, "checked_in_at"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("day", "is_refused"), [("0001-01-01", True), ("1900-01-01", True), ("1900-01-02", False)]
+)
+def test_a_date_that_stands_for_an_empty_one_is_refused(
+    kind: ImportKind, field: str, day: str, is_refused: bool
+) -> None:
+    """SQL Server writes 1900-01-01 when it has no date, and other systems the year 1."""
+    text = f"{day} 00:00:00" if field.endswith("_at") else day
+    row = {**_sample(kind), "joined_on": day} if field == "left_on" else _sample(kind)
+
+    for cell in (text, datetime.fromisoformat(day)):
+        _, errors = RowCleaner(kind).clean({**row, field: cell})
+
+        messages = [e["message"] for e in errors]
+        assert messages == (
+            ["This date seems to stand for an empty one. Engage takes dates after 1900-01-01."]
+            if is_refused
+            else []
+        )
