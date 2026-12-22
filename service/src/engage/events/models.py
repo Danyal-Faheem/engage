@@ -431,6 +431,8 @@ class Attendance(models.Model):
         max_length=16, choices=RecordSource.choices, default=RecordSource.ENGAGE
     )
     checked_in_at = models.DateTimeField(null=True, blank=True)
+    # The file of an import did not say when the person came, so this is the start of the event.
+    time_is_assumed = models.BooleanField(default=False)
     checked_in_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,

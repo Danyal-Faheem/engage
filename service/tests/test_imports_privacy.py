@@ -32,13 +32,13 @@ from engage.imports.models import (
     ImportKind,
     ImportRow,
 )
-from engage.imports.services import apply_batch, locked_batch, set_mapping
+from engage.imports.services import locked_batch, set_mapping
 from engage.jobs.services import run_pending_jobs
 from engage.lti.models import LTIIdentity, LTIRegistration
 from engage.lti.services import approve_registration
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import create_organization
-from imports_support import apply, check, run
+from imports_support import apply, check, run, start_apply
 
 
 @pytest.fixture
@@ -526,7 +526,7 @@ def test_an_import_racing_an_erasure_of_the_same_person_never_brings_them_back(
     starts_first: str,
 ) -> None:
     user = resolve_provider_user(provider, SARA)
-    batch = apply_batch(staff, check(staff, "people", ROW, login_provider=provider))
+    batch = start_apply(staff, check(staff, "people", ROW, login_provider=provider))
     payload = {"batch_id": str(batch.pk), "attempt": batch.attempt}
 
     def erase() -> None:
@@ -623,7 +623,7 @@ def test_an_import_racing_the_approval_of_a_new_registration_ends_at_the_new_one
     attempt: int,
 ) -> None:
     rows = ({**ROW, "source_id": f"p-{n}", "subject": f"sub-{n}"} for n in range(20))
-    batch = apply_batch(staff, check(staff, "people", *rows, lti_registration=registration))
+    batch = start_apply(staff, check(staff, "people", *rows, lti_registration=registration))
     payload = {"batch_id": str(batch.pk), "attempt": batch.attempt}
     new = _registration("second", enabled=False)
 

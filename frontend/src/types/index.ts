@@ -218,8 +218,8 @@ export interface Membership {
   role: MembershipRole;
   state: MembershipState;
   officer_title?: string;
-  /** The day the person joined, or asked to join (YYYY-MM-DD). */
-  joined_on: string;
+  /** The day the person joined (YYYY-MM-DD). Null for a request that waits. */
+  joined_on: string | null;
   created_at: string;
 }
 

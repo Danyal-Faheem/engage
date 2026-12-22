@@ -12,6 +12,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, time
 from typing import Any
 
+from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime
@@ -24,11 +25,14 @@ from engage.organizations.models import Membership, Organization
 from .files import CellError
 from .models import ImportKind
 
-# Some systems write year 1 for "no date".
-_EARLIEST_DAY = date(1900, 1, 1)
+# Some systems write a very early date when they have none, and SQL Server writes this one.
+_EMPTY_DAY = date(1900, 1, 1)
+_NO_DATE = "This date seems to stand for an empty one. Engage takes dates after 1900-01-01."
 # How a spreadsheet writes a long number. An id such as 12E4 has no plus sign.
 _SHORTENED_NUMBER = re.compile(r"-?\d+([.,]\d+)?E\+\d+", re.IGNORECASE)
-_MIDNIGHT = "Engage reads this as midnight. If the time is missing, add it to the file."
+# The code of a remark about the cell itself, which stays true whatever the import does.
+MIDNIGHT = "midnight"
+_MIDNIGHT_REMARK = "Engage reads this as midnight. If the time is missing, add it to the file."
 _CELL_ERROR = "This cell shows a spreadsheet error. Correct it and upload the file again."
 
 
@@ -111,11 +115,23 @@ class DateCell(serializers.Field[date, Any, str, Any]):
         return parsed
 
 
+def _moment(cell: Any) -> datetime | None:
+    """Read a date and time from a cell, or return None when it is not one."""
+    if isinstance(cell, datetime):
+        return cell
+    try:
+        # A day alone would parse as midnight.
+        is_moment = isinstance(cell, str) and parse_date(cell) is None
+        return parse_datetime(cell) if is_moment else None
+    except ValueError:
+        return None
+
+
 class MomentCell(serializers.Field[datetime, Any, str, Any]):
     """A date and time: a date cell, or text such as 2024-09-01 18:00.
 
-    Text that gives only a day is refused. A date cell without a time cannot be told from one at
-    midnight, so ``RowCleaner.remarks`` points it out.
+    Text that gives only a day is refused. A date without a time often comes out as midnight, of a
+    workbook and of a database, so ``RowCleaner.remarks`` points that out.
 
     The result has no zone unless the text gives an offset. The row's own time zone is applied
     later, because it is in another column.
@@ -123,23 +139,15 @@ class MomentCell(serializers.Field[datetime, Any, str, Any]):
 
     default_error_messages = {
         "invalid": "Write the date and time as 2024-09-01 18:00.",
-        "too_early": "This date is before 1900.",
+        "too_early": _NO_DATE,
     }
 
     def to_internal_value(self, data: Any) -> datetime:
         """Return the moment."""
-        if isinstance(data, datetime):
-            parsed: datetime | None = data
-        else:
-            try:
-                # A day alone would parse as midnight.
-                is_moment = isinstance(data, str) and parse_date(data) is None
-                parsed = parse_datetime(data) if is_moment else None
-            except ValueError:
-                parsed = None
+        parsed = _moment(data)
         if parsed is None:
             self.fail("invalid")
-        if parsed.date() < _EARLIEST_DAY:
+        if parsed.date() <= _EMPTY_DAY:
             self.fail("too_early")
         return parsed
 
@@ -194,10 +202,10 @@ class MembershipRowSerializer(serializers.Serializer[Any]):
         """Refuse impossible dates, and officer columns that say two different things."""
         joined_on, left_on = attrs.get("joined_on"), attrs.get("left_on")
         for field, day in (("joined_on", joined_on), ("left_on", left_on)):
-            if day and not _EARLIEST_DAY <= day <= timezone.localdate():
-                raise serializers.ValidationError(
-                    {field: "This date is in the future or before 1900."}
-                )
+            if day and day <= _EMPTY_DAY:
+                raise serializers.ValidationError({field: _NO_DATE})
+            if day and day > timezone.localdate():
+                raise serializers.ValidationError({field: "This date is in the future."})
         if left_on and not joined_on:
             raise serializers.ValidationError(
                 {"joined_on": "Add the day they joined. A past membership needs both dates."}
@@ -230,9 +238,13 @@ class EventRowSerializer(serializers.Serializer[Any]):
     category = ChoiceCell(Event.Category.choices, required=False)
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        """Place the times in the row's zone, or in the campus zone when it has none."""
-        name = attrs.get("timezone")
-        zone = _zone_for(name) if name else timezone.get_default_timezone()
+        """Place the times in the row's zone, or in the campus zone when it has none.
+
+        The zone is always stored with the times. So the event gets the one that the check used,
+        and a file that is imported again after the campus zone was corrected corrects it.
+        """
+        attrs["timezone"] = attrs.get("timezone") or settings.TIME_ZONE
+        zone = _zone_for(attrs["timezone"])
         for field in ("starts_at", "ends_at"):
             moment: datetime = attrs[field]
             if timezone.is_naive(moment):
@@ -377,12 +389,16 @@ class RowCleaner:
             cells: The mapped cells, by field.
 
         Returns:
-            One entry for each date cell at midnight in a column that needs a time.
+            One entry for each start or check-in at midnight without an offset. Many events end at
+            midnight, so an end gets none. When its time is missing, so is that of the start.
         """
-        return [
-            error(field, "midnight", _MIDNIGHT)
+        moments = {
+            field: _moment(cell)
             for field, cell in cells.items()
-            if isinstance(cell, datetime)
-            and cell.time() == time.min
-            and isinstance(self._serializer.fields[field], MomentCell)
+            if field != "ends_at" and isinstance(self._serializer.fields[field], MomentCell)
+        }
+        return [
+            error(field, MIDNIGHT, _MIDNIGHT_REMARK)
+            for field, moment in moments.items()
+            if moment is not None and moment.tzinfo is None and moment.time() == time.min
         ]

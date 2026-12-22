@@ -1140,18 +1140,16 @@ def join_registrations(user: User, joined: User, shared: Sequence[Event]) -> Non
 
 
 def _move_assumed_check_ins(event: Event, old_start: datetime) -> None:
-    """Move the check-ins of an imported event that were put at its start, when the start moves.
-
-    An import uses the start when the file does not say when a person arrived.
+    """Move the check-ins that an import put at the start of an event, when the start moves.
 
     Args:
         event: The locked event, with its new times saved.
         old_start: When the event started before.
     """
     if event.source == RecordSource.IMPORTED and event.starts_at != old_start:
-        Attendance.objects.filter(
-            registration__event=event, source=RecordSource.IMPORTED, checked_in_at=old_start
-        ).update(checked_in_at=event.starts_at, updated_at=timezone.now())
+        Attendance.objects.filter(registration__event=event, time_is_assumed=True).update(
+            checked_in_at=event.starts_at, updated_at=timezone.now()
+        )
 
 
 @transaction.atomic
@@ -1257,6 +1255,7 @@ def import_attendance(
                 registration=registration,
                 source=RecordSource.IMPORTED,
                 checked_in_at=arrivals[user_id] or event.starts_at,
+                time_is_assumed=arrivals[user_id] is None,
             )
             for user_id, registration in registrations.items()
             if registration.pk not in existing
@@ -2882,6 +2881,7 @@ def check_in_registration(
     now = timezone.now()
     first_check_in = created or attendance.checked_in_at is None
     attendance.checked_in_at = checked_in_at or now
+    attendance.time_is_assumed = False
     attendance.checked_in_by = actor
     attendance.save()
     if first_check_in:

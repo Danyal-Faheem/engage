@@ -576,7 +576,7 @@ class MembershipSerializer(serializers.ModelSerializer):
     user = UserMeSerializer(read_only=True)
     term_ends_on = serializers.DateField(read_only=True, allow_null=True)
     joined_on = serializers.SerializerMethodField(
-        help_text="The day the person joined. For a pending request, the day they asked."
+        help_text="The day the person joined. Null for a request that waits."
     )
     has_signed_in = serializers.SerializerMethodField(
         help_text="False for a member whose account came from an import and is not used yet."
@@ -598,9 +598,11 @@ class MembershipSerializer(serializers.ModelSerializer):
         )
         read_only_fields = fields
 
-    @extend_schema_field(serializers.DateField())
-    def get_joined_on(self, obj: Membership) -> str:
+    @extend_schema_field(serializers.DateField(allow_null=True))
+    def get_joined_on(self, obj: Membership) -> str | None:
         """Return the join date on the campus calendar, as the involvement record shows it."""
+        if obj.state == Membership.State.PENDING:
+            return None
         return timezone.localdate(obj.decision_at or obj.created_at).isoformat()
 
     def get_has_signed_in(self, obj: Membership) -> bool:
@@ -2936,10 +2938,12 @@ class SetupAcknowledgeSerializer(serializers.Serializer[dict[str, Any]]):
 class ImportBatchSerializer(serializers.ModelSerializer):
     """An import: its file, where it stands, and how many rows had which result.
 
-    ``mapping`` is a suggestion until staff save it. ``counts`` says what is expected once the rows
-    are checked, and what happened once they are applied. ``counts.written`` is how many rows the
-    import has created or updated so far, also when it failed or was cancelled after that. Before
-    the first check ``counts`` is empty.
+    ``mapping`` is a suggestion until staff save it. A column that staff left out has an empty
+    field, also in the suggestion for the next file of the same system. ``counts`` says what is
+    expected once the rows are checked, and what happened once they are applied.
+    ``counts.written`` is how many rows the import has created or updated so far, also when it
+    failed or was cancelled after that. ``counts.remarks`` is how many rows that create or update
+    something have a remark that staff should read. Before the first check ``counts`` is empty.
     """
 
     mapping = serializers.DictField(child=serializers.CharField(), read_only=True)
@@ -3032,6 +3036,14 @@ class ImportMappingSerializer(serializers.Serializer[dict[str, Any]]):
     )
 
 
+class ImportApplySerializer(serializers.Serializer[dict[str, Any]]):
+    """Which check of the rows is applied."""
+
+    validated_at = serializers.DateTimeField(
+        help_text="The value of the import that was reviewed. A later check is refused."
+    )
+
+
 class ImportRowNoteSerializer(serializers.Serializer[dict[str, str]]):
     """One problem or remark about a row. An empty ``field`` means the whole row."""
 
@@ -3045,11 +3057,28 @@ class ImportRowSerializer(serializers.ModelSerializer):
 
     values = serializers.DictField(read_only=True)
     errors = ImportRowNoteSerializer(many=True, read_only=True)  # type: ignore[assignment]
+    changed = serializers.ListField(
+        child=serializers.CharField(),
+        read_only=True,
+        help_text="The fields that an update changes. Empty for other rows.",
+    )
+    matches = serializers.SerializerMethodField(
+        help_text=(
+            "Names of what Engage has now for the IDs in the row, as ``club``, ``person`` and "
+            "``event``. One that was not found is left out."
+        )
+    )
 
     class Meta:
         model = ImportRow
-        fields = ("row_number", "action", "values", "errors", "applied_at")
+        fields = ("row_number", "action", "values", "errors", "changed", "matches", "applied_at")
         read_only_fields = fields
+
+    @extend_schema_field(serializers.DictField(child=serializers.CharField()))
+    def get_matches(self, obj: ImportRow) -> dict[str, str]:
+        """Return the names for this row. The view looks up those of a whole page at once."""
+        matches: dict[int, dict[str, str]] = self.context["matches"]
+        return matches[obj.pk]
 
 
 class ImportedSeatSerializer(serializers.ModelSerializer):
@@ -3068,6 +3097,7 @@ class ImportedSeatSerializer(serializers.ModelSerializer):
             "organization",
             "member_name",
             "has_signed_in",
+            "source_label",
             "officer_title",
             "term_name",
             "ends_on",
@@ -3131,3 +3161,6 @@ class ImportChoicesSerializer(serializers.Serializer[dict[str, Any]]):
     sources = ImportSourceSerializer(many=True, read_only=True)
     login_providers = ImportSignInSerializer(many=True, read_only=True)
     lti_registrations = ImportSignInSerializer(many=True, read_only=True)
+    campus_time_zone = serializers.CharField(
+        read_only=True, help_text="The zone of a time that has neither an offset nor a zone."
+    )

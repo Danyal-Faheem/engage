@@ -250,6 +250,7 @@ class Migration(migrations.Migration):
                         auto_created=True, primary_key=True, serialize=False, verbose_name="ID"
                     ),
                 ),
+                ("source_label", models.CharField(max_length=200)),
                 ("officer_title", models.CharField(max_length=120)),
                 ("ends_on", models.DateField(blank=True, null=True)),
                 (
@@ -334,6 +335,7 @@ class Migration(migrations.Migration):
                     ),
                 ),
                 ("errors", models.JSONField(blank=True, default=list)),
+                ("changed", models.JSONField(blank=True, default=list)),
                 ("target_ref", models.CharField(blank=True, max_length=80)),
                 ("applied_at", models.DateTimeField(blank=True, null=True)),
                 (

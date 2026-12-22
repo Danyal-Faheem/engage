@@ -19,6 +19,11 @@ class Migration(migrations.Migration):
             ),
         ),
         migrations.AddField(
+            model_name="attendance",
+            name="time_is_assumed",
+            field=models.BooleanField(default=False),
+        ),
+        migrations.AddField(
             model_name="event",
             name="source",
             field=models.CharField(

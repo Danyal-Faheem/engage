@@ -153,6 +153,7 @@ from engage.health.services import (
 from engage.identity.models import LoginProvider
 from engage.imports.files import MAX_UPLOAD_BYTES as IMPORT_MAX_BYTES
 from engage.imports.kinds import KINDS
+from engage.imports.matches import matches_of
 from engage.imports.models import ImportBatch, ImportedSeat, ImportKind, ImportRow
 from engage.imports.rows import import_fields
 from engage.imports.services import (
@@ -163,7 +164,9 @@ from engage.imports.services import (
     import_sources,
     is_import_staff,
     read_again,
+    rows_with_remarks,
     set_mapping,
+    waiting_rows,
 )
 from engage.integrations.models import ApiScope
 from engage.lti.ags import can_create_lineitem_for_session, upsert_event_line_item_intent
@@ -322,6 +325,7 @@ from .serializers import (
     EventSeriesWriteSerializer,
     EventWriteSerializer,
     FollowStateSerializer,
+    ImportApplySerializer,
     ImportBatchCreateSerializer,
     ImportBatchSerializer,
     ImportChoicesSerializer,
@@ -5685,7 +5689,21 @@ class ImportBatchViewSet(
                 location=OpenApiParameter.QUERY,
                 required=False,
                 description="Only rows with this result.",
-            )
+            ),
+            OpenApiParameter(
+                name="remarks",
+                type=OpenApiTypes.BOOL,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="Only the rows that ``counts.remarks`` counts.",
+            ),
+            OpenApiParameter(
+                name="waiting",
+                type=OpenApiTypes.BOOL,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="Only rows that are not errors and not applied yet.",
+            ),
         ],
         responses=ImportRowSerializer(many=True),
     )
@@ -5700,26 +5718,43 @@ class ImportBatchViewSet(
         Returns:
             Response containing one page of rows.
         """
-        rows = self.get_object().rows.order_by("row_number")
+        batch = self.get_object()
+        rows = batch.rows.order_by("row_number")
         wanted = request.query_params.get("action")
         if wanted:
             rows = rows.filter(action=wanted)
-        page = self.paginate_queryset(rows)
-        return self.get_paginated_response(ImportRowSerializer(page, many=True).data)
+        if _flag_param(request.query_params, "remarks"):
+            rows = rows_with_remarks(rows)
+        if _flag_param(request.query_params, "waiting"):
+            rows = waiting_rows(rows)
+        page = cast(list[ImportRow], self.paginate_queryset(rows))
+        context = {"matches": matches_of(batch, page)}
+        return self.get_paginated_response(
+            ImportRowSerializer(page, many=True, context=context).data
+        )
 
-    @extend_schema(request=None, responses={status.HTTP_202_ACCEPTED: ImportBatchSerializer})
+    @extend_schema(
+        request=ImportApplySerializer,
+        responses={status.HTTP_202_ACCEPTED: ImportBatchSerializer},
+    )
     @action(detail=True, methods=["post"])
     def apply(self, request: Request, pk: str | None = None) -> Response:
         """Import the checked rows, or the rest of them after a failure, in a background job.
 
         Args:
-            request: The incoming HTTP request.
+            request: The incoming HTTP request; the body carries ``validated_at``.
             pk: The import.
 
         Returns:
             Response containing the import, with status 202.
         """
-        batch = apply_batch(cast(User, request.user), self.get_object())
+        serializer = ImportApplySerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        batch = apply_batch(
+            cast(User, request.user),
+            self.get_object(),
+            validated_at=serializer.validated_data["validated_at"],
+        )
         return self._respond(batch, status.HTTP_202_ACCEPTED)
 
     @extend_schema(request=None, responses=ImportBatchSerializer)
@@ -5780,6 +5815,7 @@ class ImportBatchViewSet(
                     "lti_registrations": LTIRegistration.objects.filter(enabled=True).order_by(
                         "issuer", "client_id"
                     ),
+                    "campus_time_zone": settings.TIME_ZONE,
                 }
             ).data
         )

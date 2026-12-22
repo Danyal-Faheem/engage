@@ -12,7 +12,6 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, TypeVar
 
-from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db.models import Model
 from django.utils import timezone
@@ -32,6 +31,11 @@ _KEPT = "This was changed in Engage, so the file does not change it."
 _NOT_FROM_A_FILE = (
     "Engage has a value here that did not come from a file, so the file does not change it."
 )
+# An event is wrong with a time from one place and a time or zone from another.
+_SCHEDULE = (*_EVENT_TIMES, "timezone")
+_SCHEDULE_KEPT = (
+    "The start, the end or the time zone was changed in Engage, so the file changes none of them."
+)
 
 
 @dataclass(frozen=True)
@@ -42,12 +46,14 @@ class Outcome:
         action: The action to store on the row.
         target: The record the row created or matched.
         notes: Entries for ``ImportRow.errors`` that do not stop the row.
+        changed: The names of the fields that an update writes.
         forget: Whether to empty the row, because Engage must not keep what the file says.
     """
 
     action: ImportRow.Action
     target: Model | None = None
     notes: list[dict[str, str]] = field(default_factory=list)
+    changed: list[str] = field(default_factory=list)
     forget: bool = False
 
     @property
@@ -109,9 +115,9 @@ def _compare(
     """Find what a file changes on a record that was imported before.
 
     A field changes only when the file has a new value and nobody edited the field since the last
-    import. A field that no import has written counts as edited unless it still has the default. A
-    null means that an erasure removed the value. No import writes over a stored one, and one in
-    the row is not written.
+    import. The start, end and time zone of an event count as one field. A field that no import has
+    written counts as edited unless it still has the default. A null means that an erasure removed
+    the value. No import writes over a stored one, and one in the row is not written.
 
     Args:
         record: What the last import wrote.
@@ -126,22 +132,31 @@ def _compare(
         return {}, Outcome(ImportRow.Action.SKIP, notes=[deleted])
     changes: dict[str, Any] = {}
     kept: list[dict[str, str]] = []
-    for name, value in fields.items():
+    previous, live = {}, {}
+    for name in fields:
         if name in record.imported_values:
-            previous = record.imported_values[name]
+            previous[name] = record.imported_values[name]
         else:
             model_field: Any = target._meta.get_field(name)
-            previous = stored_value(model_field.get_default())
-        live = stored_value(getattr(target, name))
-        if value is None or value in (previous, live):
+            previous[name] = stored_value(model_field.get_default())
+        live[name] = stored_value(getattr(target, name))
+    edited = {name for name in fields if live[name] != previous[name]}
+    if edited.intersection(_SCHEDULE):
+        edited.update(_SCHEDULE)
+    for name, value in fields.items():
+        if value is None or value in (previous[name], live[name]):
             continue
-        if live == previous:
+        if name not in edited:
             changes[name] = value
+        elif name in _SCHEDULE:
+            note = error("", "kept", _SCHEDULE_KEPT)
+            if note not in kept:
+                kept.append(note)
         else:
             was_imported = name in record.imported_values
             kept.append(error(name, "kept", _KEPT if was_imported else _NOT_FROM_A_FILE))
     action = ImportRow.Action.UPDATE if changes else ImportRow.Action.UNCHANGED
-    return changes, Outcome(action, target, kept)
+    return changes, Outcome(action, target, kept, changed=list(changes))
 
 
 def _remember(
@@ -303,17 +318,12 @@ def check_events(batch: ImportBatch, rows: Iterable[Mapping[str, Any]]) -> RowCh
 
 
 def _event_fields(values: Mapping[str, Any], imported: Mapping[str, Any]) -> dict[str, Any]:
-    """Return the event fields of a row, or refuse a row that moves an event to another club.
-
-    A row without a time zone has that of the campus, because its times were read in it. So a file
-    that is imported again after the campus zone was corrected corrects its events too.
-    """
+    """Return the event fields of a row, or refuse a row that moves an event to another club."""
     if imported and imported["club_source_id"] != values["club_source_id"]:
         raise refusal(
             "club_source_id", "changed", "This event was imported for another club before."
         )
-    fields = {k: v for k, v in values.items() if k not in {"source_id", "club_source_id"}}
-    return {"timezone": settings.TIME_ZONE, **fields}
+    return {k: v for k, v in values.items() if k not in {"source_id", "club_source_id"}}
 
 
 def apply_event(actor: User, batch: ImportBatch, values: Mapping[str, Any]) -> Outcome:

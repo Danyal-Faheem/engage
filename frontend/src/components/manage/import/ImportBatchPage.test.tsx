@@ -68,6 +68,8 @@ beforeEach(() => {
       action: "error",
       values: { source_id: "club-103" },
       errors: [{ field: "name", code: "required", message: "This field is required." }],
+      changed: [],
+      matches: {},
       applied_at: null,
     },
   ];
@@ -211,6 +213,9 @@ describe("the steps of an import", () => {
 
     expect(await screen.findByText("Importing")).toBeVisible();
     expect(writes()).toEqual(["POST batch-1/apply/"]);
+    expect(requests.find(({ method }) => method === "POST")?.body).toEqual({
+      validated_at: batch.validated_at,
+    });
     expect(screen.queryByRole("button", { name: "Cancel import" })).toBeNull();
   });
 
@@ -281,8 +286,24 @@ describe("a failed import", () => {
 
   it("goes on where the import stopped, without another question", async () => {
     rows = [
-      { row_number: 2, action: "create", values: { name: "Chess" }, errors: [], applied_at: "x" },
-      { row_number: 3, action: "create", values: { name: "Film" }, errors: [], applied_at: null },
+      {
+        row_number: 2,
+        action: "create",
+        values: { name: "Chess" },
+        errors: [],
+        changed: [],
+        matches: {},
+        applied_at: "x",
+      },
+      {
+        row_number: 3,
+        action: "create",
+        values: { name: "Film" },
+        errors: [],
+        changed: [],
+        matches: {},
+        applied_at: null,
+      },
     ];
     open({ status: "failed", counts: { create: 2 }, error_message: "The import stopped." });
 

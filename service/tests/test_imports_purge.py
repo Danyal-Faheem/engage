@@ -34,13 +34,13 @@ from engage.imports.models import (
     ImportUpload,
 )
 from engage.imports.purge import purge_unclaimed_accounts
-from engage.imports.services import apply_batch, create_batch, set_mapping
+from engage.imports.services import create_batch, set_mapping
 from engage.integrations.models import WebhookEndpoint, WebhookEventType
 from engage.jobs.models import Job
 from engage.jobs.services import run_pending_jobs
 from engage.lti.models import LTIIdentity, LTIRegistration
 from engage.organizations.models import Membership, Organization
-from imports_support import NOTHING, run, sent
+from imports_support import NOTHING, run, sent, start_apply
 
 STATUSES = ["reading", "uploaded", "validating", "validated", "failed", "applying", "applied"]
 
@@ -69,7 +69,7 @@ def batch_in(staff: User, status: str) -> ImportBatch:
         run_pending_jobs()
         batch.refresh_from_db()
     if status in {"applying", "applied"}:
-        batch = apply_batch(staff, batch)
+        batch = start_apply(staff, batch)
     if status == "applied":
         run_pending_jobs()
         batch.refresh_from_db()
@@ -141,7 +141,7 @@ def test_the_rows_go_after_the_retention_time_and_the_record_of_the_import_stays
         assert (batch.headers, batch.mapping) == ([], {})
         assert batch.counts["create"] == 1
         with pytest.raises(ValidationError):
-            apply_batch(staff, batch)
+            start_apply(staff, batch)
     assert (done.status, done.created_by) == ("applied", staff)
     assert Organization.objects.filter(name="applied club").exists()
     assert ImportedRecord.objects.exists()
@@ -184,7 +184,7 @@ def test_an_import_that_is_running_keeps_its_rows_however_old_its_file_is(staff:
     batch = batch_in(staff, "failed")
     age(batch, days=29)
     purge()
-    batch = apply_batch(staff, batch)
+    batch = start_apply(staff, batch)
     age(batch, days=40)
 
     purge()
@@ -204,7 +204,7 @@ def test_an_import_whose_job_is_gone_is_marked_as_failed_and_can_be_repeated(sta
     batch.refresh_from_db()
     assert batch.status == "failed"
     assert batch.rows.count() == 1
-    apply_batch(staff, batch)
+    start_apply(staff, batch)
     run_pending_jobs()
     batch.refresh_from_db()
     assert batch.status == "applied"

@@ -379,21 +379,10 @@ def test_first_sign_in_racing_an_erasure_never_reaches_the_erased_account(
     assert not User.objects.filter(unclaimed_since__isnull=False).exists()
 
 
-def _someone_waits_for_a_lock() -> bool:
-    with connection.cursor() as cursor:
-        # Within a transaction the view would show the same answer each time.
-        cursor.execute("SELECT pg_stat_clear_snapshot()")
-        cursor.execute(
-            "SELECT count(*) FROM pg_stat_activity"
-            " WHERE datname = current_database() AND wait_event_type = 'Lock'"
-        )
-        return bool(cursor.fetchone()[0])
-
-
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.skipif(connection.vendor != "postgresql", reason="needs row locks")
 def test_a_launch_waits_for_its_account_with_nothing_else_locked(
-    registration: LTIRegistration, race: Any
+    registration: LTIRegistration, race: Any, wait_for_a_lock: Any
 ) -> None:
     """An erasure and a join hold the account when they need the launch and the identity."""
     user = _imported(registration=registration)
@@ -405,10 +394,7 @@ def test_a_launch_waits_for_its_account_with_nothing_else_locked(
         with transaction.atomic():
             User.objects.select_for_update(no_key=True).get(pk=user.pk)
             held.set()
-            deadline = time.monotonic() + 10
-            while not _someone_waits_for_a_lock():
-                assert time.monotonic() < deadline
-                time.sleep(0.01)
+            wait_for_a_lock()
             PendingLaunch.objects.select_for_update(nowait=True).get(pk=launch.pk)
             LTIIdentity.objects.select_for_update(nowait=True).get(user=user)
 
