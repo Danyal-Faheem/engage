@@ -15,13 +15,15 @@ from rest_framework import status
 from rest_framework.test import APIClient
 
 from engage.accounts.models import User
-from engage.events.models import Event
+from engage.connectors.models import Connector, Course
+from engage.events.models import Attendance, Event, Registration
 from engage.events.services import (
     check_in_registration,
     create_event,
     publish_event,
     register_for_event,
 )
+from engage.feedback.models import EventFeedback
 from engage.organizations.models import Membership, Organization
 from engage.organizations.services import (
     appoint_officer,
@@ -581,3 +583,146 @@ def test_campus_report_query_count_does_not_grow_with_clubs(
     roll_up_day(DAY)
     large = run_report()
     assert small == large
+
+
+@pytest.fixture
+def course(db: Any) -> Course:
+    """A course with an empty course space."""
+    space = Organization.objects.create(
+        slug="lab",
+        name="Lab",
+        kind=Organization.Kind.COURSE_SPACE,
+        visibility=Organization.Visibility.UNLISTED,
+        membership_policy=Organization.MembershipPolicy.CLOSED,
+    )
+    connector = Connector.objects.create(
+        kind=Connector.Kind.OPENEDX, name="LMS", base_url="https://lms.example.edu"
+    )
+    return Course.objects.create(
+        connector=connector, external_id="course-v1:Campus+LAB+1", title="Lab", space=space
+    )
+
+
+def _fill_course_space(course: Course, *, people: list[User], events: int) -> None:
+    """Add people to a course space, and events on DAY that all of them checked in to.
+
+    Args:
+        course: The course whose space is filled.
+        people: The new members.
+        events: How many events to add.
+    """
+    space = course.space
+    Membership.objects.bulk_create(
+        Membership(
+            organization=space, user=person, state=Membership.State.ACTIVE, decision_at=_at(DAY)
+        )
+        for person in people
+    )
+    added = Event.objects.bulk_create(
+        Event(
+            organization=space,
+            creator=people[0],
+            title=f"Lab {number}",
+            status=Event.Status.PUBLISHED,
+            starts_at=_at(DAY),
+            ends_at=_at(DAY, 20),
+        )
+        for number in range(events)
+    )
+    registrations = Registration.objects.bulk_create(
+        Registration(event=event, user=person) for event in added for person in people
+    )
+    Attendance.objects.bulk_create(
+        Attendance(registration=registration, checked_in_at=_at(DAY))
+        for registration in registrations
+    )
+
+
+@pytest.mark.django_db
+def test_course_report_leaves_out_people_who_opted_out(
+    api_client: APIClient, staff: User, course: Course
+) -> None:
+    """Someone who turned off course signals is in none of the report's figures."""
+    opted_out = _user("private@campus.edu")
+    opted_out.share_course_signals = False
+    opted_out.save()
+    _fill_course_space(course, people=[_user("open@campus.edu"), opted_out], events=2)
+    roll_up_day(DAY)
+    api_client.force_authenticate(user=staff)
+
+    body = api_client.get(f"/api/v1/reports/organizations/{course.space_id}/", _window()).json()
+
+    assert body["totals"] == {
+        "events_held": 2,
+        "rsvps": 2,
+        "attendances": 2,
+        "no_shows": 0,
+        "no_show_rate": 0.0,
+        "unique_attendees": 1,
+        "repeat_attendees": 1,
+    }
+    assert body["series"][0]["active_members"] == body["series"][0]["new_members"] == 1
+    assert [(row["rsvps"], row["attendances"]) for row in body["events"]] == [(1, 1), (1, 1)]
+
+
+@pytest.mark.django_db
+def test_no_report_says_anything_about_event_feedback(
+    api_client: APIClient, staff: User, course: Course
+) -> None:
+    """Feedback has its own rules for who sees what and when, so no report carries any of it."""
+    urls = [
+        (CAMPUS_URL, _window()),
+        (CAMPUS_URL, _window(format="csv", table="clubs")),
+        (f"/api/v1/reports/organizations/{course.space_id}/", _window()),
+        (
+            f"/api/v1/reports/organizations/{course.space_id}/",
+            _window(format="csv", table="events"),
+        ),
+        (f"/api/v1/courses/{course.pk}/attendance-summary/", {}),
+    ]
+    people = [_user(f"p{number}@campus.edu") for number in range(6)]
+    _fill_course_space(course, people=people, events=1)
+    api_client.force_authenticate(user=staff)
+
+    def read() -> list[bytes]:
+        roll_up_day(DAY)
+        responses = [api_client.get(url, query) for url, query in urls]
+        assert {response.status_code for response in responses} == {status.HTTP_200_OK}
+        return [response.content for response in responses]
+
+    before = read()
+    EventFeedback.objects.bulk_create(
+        EventFeedback(event=Event.objects.get(), user=person, rating=1, comment="Too loud")
+        for person in people
+    )
+    assert read() == before
+
+
+@pytest.mark.django_db
+def test_course_report_query_counts_do_not_grow_with_the_course(
+    api_client: APIClient, staff: User, course: Course
+) -> None:
+    """The report, its events CSV and the attendance summary cost the same for a large course."""
+    api_client.force_authenticate(user=staff)
+    report = f"/api/v1/reports/organizations/{course.space_id}/"
+
+    def queries(url: str, query: dict[str, str]) -> int:
+        with CaptureQueriesContext(connection) as ctx:
+            assert api_client.get(url, query).status_code == status.HTTP_200_OK
+        return len(ctx.captured_queries)
+
+    def measure() -> tuple[int, int, int]:
+        roll_up_day(DAY)
+        return (
+            queries(report, _window()),
+            queries(report, _window(format="csv", table="events")),
+            queries(f"/api/v1/courses/{course.pk}/attendance-summary/", {}),
+        )
+
+    _fill_course_space(course, people=[_user("first@campus.edu")], events=1)
+    small = measure()
+    people = User.objects.bulk_create(
+        User(email=f"many{number}@campus.edu") for number in range(60)
+    )
+    _fill_course_space(course, people=people, events=30)
+    assert measure() == small

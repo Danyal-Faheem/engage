@@ -1246,6 +1246,53 @@ def test_course_space_and_its_event_open_under_the_course_context(
 
 
 @pytest.mark.django_db
+def test_only_the_course_s_own_teaching_staff_read_its_report(
+    connector: Connector, course: Course, staff_user: User
+) -> None:
+    """Teaching staff read the report, its CSV files and the summary until they leave the course."""
+    from rest_framework.test import APIClient
+
+    teacher, learner, _, _ = _synced_officer_and_learner(connector, course)
+    other = Course.objects.create(
+        connector=connector,
+        external_id="course-v1:Campus+CS102+2026_T1",
+        title="Data Structures",
+        tracked=True,
+    )
+    Enrollment.objects.create(
+        course=other,
+        external_user=ExternalUser.objects.get(user=learner),
+        role=Enrollment.Role.TEACHING_STAFF,
+        is_active=True,
+    )
+    reconcile_spaces(other)
+    assert course.space is not None
+    report = f"/api/v1/reports/organizations/{course.space.pk}/"
+    client = APIClient()
+
+    def statuses(user: User) -> set[int]:
+        client.force_authenticate(user=user)
+        return {
+            client.get(url).status_code
+            for url in (
+                report,
+                f"{report}?format=csv&table=series",
+                f"{report}?format=csv&table=events",
+                f"/api/v1/courses/{course.pk}/attendance-summary/",
+            )
+        }
+
+    assert statuses(teacher) == {200}
+    assert statuses(staff_user) == {200}
+    # A learner here, who teaches another course.
+    assert statuses(learner) == {403}
+
+    Enrollment.objects.filter(course=course, external_user__user=teacher).update(is_active=False)
+    reconcile_spaces(course)
+    assert statuses(teacher) == {403}
+
+
+@pytest.mark.django_db
 def test_auth_me_lists_only_active_officer_roles_in_active_organizations(
     staff_user: User,
 ) -> None:
