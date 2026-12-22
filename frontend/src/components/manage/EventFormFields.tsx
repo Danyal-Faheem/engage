@@ -370,7 +370,7 @@ export const EventAccessFields: React.FC<EventAccessFieldsProps> = ({
  * The capacity of an event, and, once it has one, what happens when it is full.
  *
  * @param props - The form's values, its update function and its messages.
- * @returns The fields, for the page's Capacity section.
+ * @returns The fields, for the page's Spots and waitlist section.
  */
 export const EventCapacityFields: React.FC<EventFieldGroupProps> = ({
   values,

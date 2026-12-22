@@ -711,7 +711,7 @@ export const CreateEventPage: React.FC = () => {
             )}
           </FormSection>
 
-          <FormSection legend="Capacity">
+          <FormSection legend="Spots and waitlist">
             <EventCapacityFields values={values} update={update} messageFor={messageFor} />
           </FormSection>
 

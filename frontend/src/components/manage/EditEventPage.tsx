@@ -288,7 +288,7 @@ const EditEventForm: React.FC<EditEventFormProps> = ({ event }) => {
             />
           </FormSection>
 
-          <FormSection legend="Capacity">
+          <FormSection legend="Spots and waitlist">
             <EventCapacityFields values={values} update={update} messageFor={messageFor} />
           </FormSection>
 
