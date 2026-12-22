@@ -2604,8 +2604,8 @@ def import_membership(
         raise ValidationError("Archived organizations cannot accept members.")
     joined_at = timezone.now()
     if joined_on is not None:
-        # Noon stays on the same day when the campus time zone is corrected later. A time in the
-        # future would say that the person joined in Engage after the import.
+        # Noon stays on the same day when the campus time zone is corrected later by less than 12
+        # hours. A time in the future would say that the person joined in Engage after the import.
         noon = timezone.make_aware(datetime.combine(joined_on, time(12)))
         joined_at = min(noon, joined_at)
     membership = Membership.objects.create(
