@@ -155,22 +155,34 @@ def _closed_outcome() -> Outcome:
     )
 
 
-def _erased_outcome() -> Outcome:
+def erased_outcome() -> Outcome:
     """Return the outcome for a person who was erased. It gives no reason."""
     note = error("", "refused", "This person can't be imported.")
     return Outcome(ImportRow.Action.ERROR, notes=[note], forget=True)
 
 
-def _erased_subjects(batch: ImportBatch, subjects: Iterable[str]) -> set[str]:
-    """Return which of these people were erased, by the identifier that their sign-in sends."""
+def rows_of_erased_people(batch: ImportBatch, rows: Iterable[ImportRow]) -> list[ImportRow]:
+    """Return the rows about people who were erased and have not signed in since.
+
+    Args:
+        batch: The import of a file of people.
+        rows: The rows of the file, also those with errors, because they hold personal data too.
+
+    Returns:
+        The rows that must not be kept as they are.
+    """
+    named = [(row, str(row.values.get("subject", ""))) for row in rows]
+    subjects = {subject for _, subject in named if subject}
+    subjects -= _identities(batch.login_provider_id, batch.lti_registration_id, subjects).keys()
     if batch.lti_registration is not None:
         issuer = batch.lti_registration.issuer
         keys = {lti_key(issuer, subject): subject for subject in subjects}
     elif batch.login_provider_id is not None:
         keys = {provider_key(batch.login_provider_id, subject): subject for subject in subjects}
     else:
-        return set()
-    return {keys[key] for key in kept_out(keys)}
+        keys = {}
+    erased = {keys[key] for key in kept_out(keys)}
+    return [row for row, subject in named if subject in erased]
 
 
 def _shared_subject() -> ValidationError:
@@ -203,9 +215,6 @@ def check_people(batch: ImportBatch, rows: Iterable[Mapping[str, Any]]) -> RowCh
     accounts = _identities(
         batch.login_provider_id, batch.lti_registration_id, (row["subject"] for row in rows)
     )
-    erased = _erased_subjects(
-        batch, (row["subject"] for row in rows if row["subject"] not in accounts)
-    )
     addresses = set(
         User.objects.annotate(address=Lower("email"))
         .filter(address__in={row["email_hint"].lower() for row in rows if "email_hint" in row})
@@ -215,8 +224,6 @@ def check_people(batch: ImportBatch, rows: Iterable[Mapping[str, Any]]) -> RowCh
     def check(values: Mapping[str, Any]) -> Outcome:
         """Decide what one row does."""
         source_id, subject = values["source_id"], values["subject"]
-        if subject in erased:
-            return _erased_outcome()
         person = known.get(source_id)
         _require_usable_subject(batch, subject, no_addresses=no_addresses)
         _require_same_identity(batch, person, subject)
@@ -272,7 +279,7 @@ def apply_person(actor: User, batch: ImportBatch, values: Mapping[str, Any]) -> 
             registration=batch.lti_registration,
         )
     except ErasedPersonError:
-        return _erased_outcome()
+        return erased_outcome()
     if not user.is_active:
         return _closed_outcome()
     if is_new:

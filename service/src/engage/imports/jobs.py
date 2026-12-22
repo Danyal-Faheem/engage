@@ -28,6 +28,7 @@ from engage.organizations.models import Membership
 from .files import ImportFileError, Sheet, read_sheet
 from .kinds import KINDS
 from .models import ImportBatch, ImportKind, ImportRow, ImportUpload
+from .people import erased_outcome, rows_of_erased_people
 from .records import Outcome, RowCheck
 from .rows import RowCleaner, error, errors_from, suggest_mapping
 from .services import is_import_staff, locked_batch, queue_step
@@ -212,6 +213,9 @@ def _checked_rows(batch: ImportBatch, sheet: Sheet) -> list[ImportRow]:
                 errors=errors,
             )
         )
+    if batch.kind == ImportKind.PEOPLE:
+        for row in rows_of_erased_people(batch, rows):
+            _store_outcome(row, erased_outcome())
     valid = [row for row in rows if not row.errors]
     check = KINDS[batch.kind].check(batch, [row.values for row in valid])
     for row in valid:

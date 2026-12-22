@@ -244,6 +244,27 @@ def test_an_erased_person_does_not_come_back_with_the_next_file(
     assert User.objects.filter(deleted_at=None).exclude(pk=staff.pk).count() == 1
 
 
+def test_no_row_about_an_erased_person_is_kept_whatever_else_is_wrong_with_it(
+    staff: User, provider: LoginProvider
+) -> None:
+    erase_user(resolve_provider_user(provider, SARA))
+    hint = {"email_hint": "sara@example.edu"}
+
+    batch = check(
+        staff,
+        "people",
+        {**ROW, **hint},
+        {**ROW, **hint},
+        {**ROW, **hint, "display_name": ""},
+        {**ROW, "source_id": "p-2", "subject": "sub-2", "display_name": ""},
+        login_provider=provider,
+    )
+
+    rows = {row.row_number: (row.source_id, bool(row.values)) for row in batch.rows.all()}
+    assert rows == {2: ("", False), 3: ("", False), 4: ("", False), 5: ("p-2", True)}
+    assert batch.counts["error"] == 4
+
+
 def test_an_erased_person_can_sign_in_again_and_later_files_work_for_them(
     staff: User, provider: LoginProvider
 ) -> None:
