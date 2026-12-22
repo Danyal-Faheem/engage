@@ -18,6 +18,7 @@ from django.utils import timezone
 
 from engage.accounts.models import User
 from engage.accounts.services import lock_user_for_write
+from engage.audit.services import record
 from engage.events.models import Attendance, Event, EventHost
 from engage.events.services import can_manage_event
 from engage.organizations.models import Membership, Organization
@@ -261,6 +262,23 @@ def save_feedback(user: User, event: Event, *, rating: int, comment: str) -> Eve
         },
     )
     return feedback
+
+
+@transaction.atomic
+def delete_feedback(actor: User, rows: QuerySet[EventFeedback]) -> None:
+    """Delete abusive or fraudulent answers for campus staff, with one audit event for each.
+
+    The audit event names the event only. The student, the rating and the comment are gone with
+    the row, and the log must not keep them.
+
+    Args:
+        actor: The staff member deleting the answers.
+        rows: The answers to delete.
+    """
+    for row in rows.select_related("event__organization"):
+        event = row.event
+        row.delete()
+        record("feedback.deleted", event, actor=actor, organization=event.organization)
 
 
 def feedback_summary(actor: User, event: Event) -> FeedbackSummary:

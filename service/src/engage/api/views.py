@@ -2716,9 +2716,10 @@ class OrganizationViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
         )
         if not user.is_staff:
             # Staff review of a report, and the hide it can cause, is campus staff business. The
-            # club's officers see neither, so no staff note reaches them.
+            # club's officers see neither, so no staff note reaches them. Nor do they see that an
+            # answer was removed, which would explain a change in an event's feedback results.
             events = events.exclude(action__startswith="content_report.").exclude(
-                action="announcement.hidden_pending_review"
+                action__in=("announcement.hidden_pending_review", "feedback.deleted")
             )
         page = self.paginate_queryset(events)
         target_events = page if page is not None else list(events)

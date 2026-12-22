@@ -9,13 +9,17 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from django.contrib.admin.models import LogEntry
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import connection
+from django.test import Client
+from django.urls import reverse
 from django.utils import timezone
 from rest_framework.test import APIClient
 
 from engage.accounts.models import User
 from engage.accounts.privacy import erase_user, export_user_data
+from engage.audit.models import AuditEvent
 from engage.events.models import Attendance, Event, EventHost, Registration
 from engage.events.services import (
     add_co_host,
@@ -673,6 +677,47 @@ def test_feedback_is_exported_and_erased_with_the_account(
 
     assert not EventFeedback.objects.filter(user=learner).exists()
     assert export_user_data(learner)["event_feedback"] == []
+
+
+@pytest.mark.parametrize("bulk", [False, True])
+def test_staff_deletes_are_audited_without_the_student_or_the_answer(
+    admin_client: Client, staff: User, club: Organization, president: User, bulk: bool
+) -> None:
+    event, _people = _rated_event(staff, club, "Abusive answers")
+    rows = list(EventFeedback.objects.filter(event=event)[: 2 if bulk else 1])
+    if bulk:
+        response = admin_client.post(
+            reverse("admin:feedback_eventfeedback_changelist"),
+            {
+                "action": "delete_selected",
+                "_selected_action": [str(row.pk) for row in rows],
+                "post": "yes",
+            },
+        )
+    else:
+        response = admin_client.post(
+            reverse("admin:feedback_eventfeedback_delete", args=[rows[0].pk]), {"post": "yes"}
+        )
+
+    assert response.status_code == 302
+    assert not EventFeedback.objects.filter(pk__in=[row.pk for row in rows]).exists()
+    audit = AuditEvent.objects.filter(action="feedback.deleted")
+    assert len(audit) == len(rows)
+    for entry in audit:
+        assert (entry.object_type, entry.object_id) == ("events.event", str(event.pk))
+        assert entry.changes == {}
+        assert entry.actor is not None and entry.actor.email == "admin@example.com"
+    # The admin's own history outlives the row too, so it must not keep the rating either.
+    assert {entry.object_repr for entry in LogEntry.objects.all()} == {
+        f"event feedback {row.pk}" for row in rows
+    }
+
+    # Club activity does not tell officers that an answer was removed.
+    activity = f"/api/v1/organizations/{club.pk}/audit-events/"
+    officer_view = APIClient().get(activity, **auth_header_for_user(president))
+    staff_view = APIClient().get(activity, **auth_header_for_user(staff))
+    assert "feedback.deleted" not in officer_view.content.decode()
+    assert "feedback.deleted" in staff_view.content.decode()
 
 
 @pytest.mark.django_db(transaction=True)
