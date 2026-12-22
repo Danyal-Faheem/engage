@@ -10,8 +10,10 @@ import traceback
 from collections.abc import Callable, Iterator
 from typing import Any
 from unittest import mock
+from urllib.parse import urlsplit
 
 import pytest
+import requests
 
 from engage import http_guard
 from engage.http_guard import (
@@ -29,6 +31,8 @@ from engage.http_guard import (
     resolve_pinned,
     url_is_under_site,
 )
+from engage.lti.services import _parse_url_origin
+from engage.lti.views import _safe_origin
 from local_server import RecordedRequest, StubResponse
 
 PUBLIC_V4 = "93.184.216.34"
@@ -342,6 +346,43 @@ def test_parse_target_accepts_ip_literals_and_idna_hosts() -> None:
     assert parse_target("https://[2001:db8::1]/c").host == "2001:db8::1"
     assert parse_target("https://203.0.113.9/c").host == "203.0.113.9"
     assert parse_target("https://bücher.example/c").host == "xn--bcher-kva.example"
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "straße.example",
+        "faß.edu",
+        "βόλος.example",
+        "ζνς.example",
+        "Bücher.example",
+        "İstanbul.example",
+        "xn--strae-oqa.example",
+        "my_lms.local",
+        "lms.example.edu",
+    ],
+)
+def test_every_parser_encodes_a_host_like_requests(host: str) -> None:
+    """A secret keeps going to the host that requests would send it to, whatever the alphabet."""
+    url = f"https://{host}/x"
+    sent_to = urlsplit(str(requests.Request("GET", url).prepare().url)).hostname
+    assert parse_target(url).host == sent_to
+    assert urlsplit(normalize_site_url(url)).hostname == sent_to
+    assert url_is_under_site(url, f"https://{sent_to}")
+    assert url_is_under_site(f"https://{sent_to}/x", url)
+    assert _parse_url_origin(url) == ("https", sent_to, 443)
+    assert _safe_origin(url) == f"https://{sent_to}"
+
+
+@pytest.mark.parametrize("host", ["a..example", "a" * 64 + ".example", "é_x.example", "-é.example"])
+def test_hosts_that_cannot_be_encoded_are_refused(host: str) -> None:
+    """A host with an empty, overlong or disallowed label has no DNS name."""
+    with pytest.raises(GuardError) as error:
+        parse_target(f"https://{host}/x")
+    assert error.value.reason == http_guard.REASON_URL
+    with pytest.raises(ValueError):
+        normalize_site_url(f"https://{host}")
+    assert not url_is_under_site(f"https://{host}/x", f"https://{host}")
 
 
 def test_parse_target_allows_http_only_when_asked() -> None:

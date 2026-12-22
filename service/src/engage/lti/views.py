@@ -32,7 +32,7 @@ from django.views.decorators.debug import sensitive_post_parameters, sensitive_v
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from engage.connectors.services import note_launch
-from engage.http_guard import _DEFAULT_PORTS, _HOST_PATTERN, _is_ip_literal
+from engage.http_guard import _DEFAULT_PORTS, _HOST_PATTERN, _is_ip_literal, ascii_host
 from engage.identity.flows import initiate_provider_login, render_identity_error
 from engage.identity.models import LoginProvider
 from engage.identity.services import InactiveUserError, resolve_lti_only_user
@@ -148,7 +148,7 @@ def _safe_origin(url: str) -> str | None:
     ):
         return None
     try:
-        host = parts.hostname.encode("idna").decode("ascii").lower()
+        host = ascii_host(parts.hostname)
     except UnicodeError:
         return None
     if not host or (not _HOST_PATTERN.fullmatch(host) and not _is_ip_literal(host)):

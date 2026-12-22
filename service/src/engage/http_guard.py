@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import certifi
+import idna
 import urllib3
 from django.conf import settings
 from urllib3 import exceptions as urllib3_exceptions
@@ -91,6 +92,27 @@ def origin_of(url: str) -> tuple[str, str, int | None]:
     return scheme, (parts.hostname or "").lower(), port
 
 
+def ascii_host(hostname: str) -> str:
+    """Encode a host name for DNS, the way ``requests`` does.
+
+    Every parser in this project uses this one function, so that two of them never read one URL as
+    two hosts. The codec built into Python follows an older standard and sends ``straße.example``
+    to ``strasse.example``, which is another domain. It is still right for names that are ASCII
+    already, where it only checks the length of each label.
+
+    Args:
+        hostname: Host name or IP literal without brackets.
+
+    Returns:
+        The lower-case ASCII form.
+
+    Raises:
+        UnicodeError: If the name has an empty, overlong or disallowed label.
+    """
+    encoded = hostname.encode("idna") if hostname.isascii() else idna.encode(hostname, uts46=True)
+    return encoded.decode("ascii").lower()
+
+
 def normalize_site_url(url: str) -> str:
     """Canonicalize an LMS site base URL and reject malformed or unsafe inputs.
 
@@ -128,7 +150,7 @@ def normalize_site_url(url: str) -> str:
     if any(seg == ".." for seg in urllib.parse.unquote(parts.path).split("/")):
         raise ValueError("Site URL must not contain path traversal.")
     try:
-        host = parts.hostname.encode("idna").decode("ascii").lower()
+        host = ascii_host(parts.hostname)
     except UnicodeError as exc:
         raise ValueError("Site URL contains an invalid hostname.") from exc
     formatted_host = f"[{host}]" if ":" in host else host
@@ -174,7 +196,7 @@ def url_is_under_site(url: str, site_url: str) -> bool:
             return False
         if not url_parts.hostname or url_port == 0:
             return False
-        url_host = url_parts.hostname.encode("idna").decode("ascii").lower()
+        url_host = ascii_host(url_parts.hostname)
         url_origin = (url_scheme, url_host, url_port or _DEFAULT_PORTS[url_scheme])
         if url_origin != origin_of(normalized_site):
             return False
@@ -373,7 +395,7 @@ def parse_target(url: str, *, allow_http: bool = False) -> Target:
     if "#" in url or parts.fragment or "@" in parts.netloc or not parts.hostname or port == 0:
         raise GuardError(REASON_URL)
     try:
-        host = parts.hostname.encode("idna").decode("ascii").lower()
+        host = ascii_host(parts.hostname)
     except UnicodeError:
         raise GuardError(REASON_URL) from None
     if not _HOST_PATTERN.fullmatch(host) and not _is_ip_literal(host):

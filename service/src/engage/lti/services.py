@@ -30,6 +30,7 @@ from engage.http_guard import (
     _DEFAULT_PORTS,
     _HOST_PATTERN,
     _is_ip_literal,
+    ascii_host,
     normalize_site_url,
     origin_of,
     url_is_under_site,
@@ -993,7 +994,7 @@ def _parse_url_origin(url: str) -> tuple[str, str, int] | None:
     ):
         return None
     try:
-        host = parsed.hostname.encode("idna").decode("ascii").lower()
+        host = ascii_host(parsed.hostname)
     except UnicodeError:
         return None
     if not host or (not _HOST_PATTERN.fullmatch(host) and not _is_ip_literal(host)):
@@ -1125,7 +1126,7 @@ def _validate_issuer_return_url(
     ):
         return "absolute"
     try:
-        ret_host = parsed.hostname.encode("idna").decode("ascii").lower()
+        ret_host = ascii_host(parsed.hostname)
     except UnicodeError:
         return "absolute"
     if not ret_host or (not _HOST_PATTERN.fullmatch(ret_host) and not _is_ip_literal(ret_host)):

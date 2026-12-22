@@ -25,6 +25,7 @@ from engage.http_guard import (
     GuardError,
     ResponseTooLarge,
     _is_ip_literal,
+    ascii_host,
     check_declared_length,
     guarded_request,
     normalize_site_url,
@@ -234,7 +235,7 @@ def is_allowed_service_url(url: str, registration: LTIRegistration) -> bool:
         return False
 
     try:
-        host = parsed.hostname.encode("idna").decode("ascii").lower()
+        host = ascii_host(parsed.hostname)
     except UnicodeError:
         return False
     if not host or (not _HOST_PATTERN.fullmatch(host) and not _is_ip_literal(host)):
