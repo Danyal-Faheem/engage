@@ -33,6 +33,7 @@ from engage.connectors.models import (
     SyncJob,
 )
 from engage.identity.models import LoginProvider
+from engage.secret_store import generate_key
 
 
 @pytest.fixture
@@ -588,7 +589,7 @@ def test_engage_doctor_lti_nrps_health_and_missing_tool_key(
         auth_token_url="https://nrps-doc.example.edu/token",
         platform_jwks_url="https://nrps-doc.example.edu/jwks",
     )
-    Connector.objects.create(
+    connector = Connector.objects.create(
         kind=Connector.Kind.LTI_NRPS,
         name="Doc NRPS",
         registration=reg,
@@ -604,6 +605,14 @@ def test_engage_doctor_lti_nrps_health_and_missing_tool_key(
         "[OK]   Connector 'Doc NRPS': LTI Advantage signing key and token URL configured." in output
     )
     assert "missing or empty environment secret" not in output
+
+    settings.ENGAGE_SECRETS_KEYS = (generate_key(),)
+    out_unreadable = io.StringIO()
+    with pytest.raises(CommandError):
+        call_command("engage_doctor", skip_network=True, no_color=True, stdout=out_unreadable)
+    unreadable = out_unreadable.getvalue()
+    assert f"[FAIL] Connector 'Doc NRPS' ({connector.pk}): LTI tool key" in unreadable
+    assert "LTI Advantage signing key and token URL configured" not in unreadable
 
     ToolKey.objects.all().delete()
     out_fail = io.StringIO()

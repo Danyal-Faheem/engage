@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import traceback
 from collections.abc import Callable, Iterator
 from datetime import timedelta
@@ -488,3 +490,56 @@ def test_migration_of_an_empty_table_needs_no_secrets_key(
     migrate_lti(BEFORE_ENCRYPTION)
     migrate_lti(ENCRYPTED)
     assert not ToolKey.objects.exists()
+
+
+def _doctor_output() -> str:
+    """Run the doctor offline and return its report, whether or not it finds failures.
+
+    Returns:
+        Everything the command printed.
+    """
+    out = io.StringIO()
+    with contextlib.suppress(CommandError):
+        call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
+    assert "Doctor diagnostics complete:" in out.getvalue()
+    return out.getvalue()
+
+
+@pytest.mark.django_db
+def test_doctor_fails_on_a_signing_key_it_cannot_decrypt(settings: Any) -> None:
+    """A wrong ENGAGE_SECRETS_KEY is itself valid, so only decrypting the key finds it."""
+    key = rotate_tool_key()
+    assert key is not None
+    settings.ENGAGE_SECRETS_KEYS = (secret_store.generate_key(),)
+    output = _doctor_output()
+    assert f"[FAIL] LTI signing: LTI tool key {key.kid} cannot be decrypted" in output
+    assert key.private_key_encrypted not in output
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("is_active", [True, False], ids=["active", "retired"])
+def test_doctor_fails_on_a_plain_signing_key_until_it_is_rotated(is_active: bool) -> None:
+    """A PEM left in the column is reported without printing it, and rotation clears it."""
+    if not is_active:
+        rotate_tool_key()
+    pem, jwk = generate_tool_key_pair(kid="plain")
+    ToolKey.objects.create(
+        kid="plain", private_key_encrypted=pem, public_jwk=jwk, is_active=is_active
+    )
+    output = _doctor_output()
+    assert "[FAIL] LTI signing: an LTI tool key is stored without encryption" in output
+    assert pem.splitlines()[1] not in output
+
+    rotate_tool_key()
+    assert not ToolKey.objects.filter(private_key_encrypted__contains="PRIVATE KEY").exists()
+    assert "[OK]   An active LTI tool key exists and can sign." in _doctor_output()
+
+
+def test_doctor_reports_a_stopped_encryption_migration_instead_of_crashing(
+    migrate_lti: Callable[[list[tuple[str, str]]], Any],
+) -> None:
+    """An operator runs the doctor after the migration stops, when the new column is missing."""
+    _add_plain_keys(migrate_lti(BEFORE_ENCRYPTION))
+    output = _doctor_output()
+    assert "lti.0018_encrypt_tool_keys" in output
+    assert "[FAIL] LTI signing: the LTI tool key cannot be read. Apply the database" in output

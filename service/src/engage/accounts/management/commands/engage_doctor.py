@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist
 from django.core.management.base import BaseCommand, CommandError, CommandParser
-from django.db import connection
+from django.db import DatabaseError, connection
 from django.db.migrations.executor import MigrationExecutor
 from django.db.models import OuterRef, Q, Subquery
 from django.utils import timezone
@@ -28,7 +28,12 @@ from engage.identity.models import LoginProvider, is_loopback_host
 from engage.identity.saml import build_sp_urls
 from engage.lti.models import LTIRegistration, ToolKey
 from engage.lti.services import PublicUrlNotConfiguredError, public_base_url
-from engage.lti.tool_keys import MissingToolKeyError, get_active_tool_key
+from engage.lti.tool_keys import (
+    MissingToolKeyError,
+    UnreadableToolKeyError,
+    get_active_tool_key,
+    signing_key,
+)
 from engage.project.cache_health import DATABASE_CACHE_BACKEND, database_cache_status
 from engage.secret_store import SecretStoreError, decrypt, key_problem
 
@@ -332,7 +337,7 @@ class Command(BaseCommand):
             self._ok(f"{label}: secret found in the database (encrypted).")
 
     def check_secrets_key(self) -> None:
-        """Validate ENGAGE_SECRETS_KEY, which event check-in and the Moodle connect wizard need.
+        """Validate ENGAGE_SECRETS_KEY, which check-in, LTI signing and the Moodle wizard need.
 
         A missing key fails rather than warns: each new event stores its check-in PIN under the key,
         so check-in stops working until it is set. The check reads no database.
@@ -342,7 +347,8 @@ class Command(BaseCommand):
             self._ok("ENGAGE_SECRETS_KEY is valid.")
             return
         self._fail(
-            f"{problem.detail} Event check-in and the Moodle connect wizard need a valid key. "
+            f"{problem.detail} Event check-in, LTI signing and the Moodle connect wizard need a "
+            "valid key. "
             "Generate one with: python -c 'from cryptography.fernet import Fernet; "
             "print(Fernet.generate_key().decode())'"
         )
@@ -614,12 +620,10 @@ class Command(BaseCommand):
                         "LTI registration has no auth_token_url."
                     )
                 else:
-                    try:
-                        get_active_tool_key()
-                    except MissingToolKeyError:
+                    tool_key_problem = self._tool_key_problem()
+                    if tool_key_problem:
                         self._fail(
-                            f"Connector '{connector.name}' ({connector.pk}): "
-                            "no active LTI tool signing key is configured."
+                            f"Connector '{connector.name}' ({connector.pk}): {tool_key_problem}"
                         )
                     else:
                         self._ok(
@@ -873,18 +877,43 @@ class Command(BaseCommand):
         else:
             self._ok(f"LTI Dynamic Registration will register {base_url}/lti/ URLs.")
 
+    def _tool_key_problem(self) -> str:
+        """Say why Engage cannot sign with its LTI tool key, without printing the key.
+
+        Returns:
+            The problem and what to do about it, or an empty string when signing works.
+        """
+        try:
+            # A space never occurs in a Fernet token, so this matches PEM text only.
+            if ToolKey.objects.filter(private_key_encrypted__contains="PRIVATE KEY").exists():
+                return (
+                    "an LTI tool key is stored without encryption. Run 'engage_rotate_tool_key' "
+                    "to replace it."
+                )
+            signing_key(get_active_tool_key())
+        except UnreadableToolKeyError as exc:
+            return str(exc)
+        except MissingToolKeyError:
+            return "no active LTI tool signing key is configured."
+        except DatabaseError:
+            return "the LTI tool key cannot be read. Apply the database migrations first."
+        return ""
+
     def check_tool_key(self) -> None:
-        """Verify that an active LTI tool key exists.
+        """Verify that an active LTI tool key exists, is encrypted and can be decrypted.
 
         Without one, /lti/jwks/ publishes no keys and Deep Linking cannot sign its responses.
         """
-        if ToolKey.objects.filter(is_active=True).exists():
-            self._ok("An active LTI tool key exists.")
-        else:
+        problem = self._tool_key_problem()
+        if not problem:
+            self._ok("An active LTI tool key exists and can sign.")
+        elif not ToolKey.objects.filter(is_active=True).exists():
             self._fail(
                 "No active LTI tool key: /lti/jwks/ publishes no keys and Deep Linking cannot "
                 "sign responses. Run 'engage_rotate_tool_key --if-missing'."
             )
+        else:
+            self._fail(f"LTI signing: {problem}")
 
     def check_proxy_ssl(self) -> None:
         """Verify reverse proxy SSL header configuration.
