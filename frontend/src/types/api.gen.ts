@@ -331,7 +331,7 @@ export interface paths {
       cookie?: never;
     };
     /**
-     * @description Retrieve registered and attended counts for all events in the course space.
+     * @description Retrieve registered and attended counts for the published events in the course space.
      *
      *     Args:
      *         request: The incoming HTTP request.

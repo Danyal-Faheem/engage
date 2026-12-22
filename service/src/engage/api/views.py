@@ -221,6 +221,7 @@ from engage.reports.services import (
     ReportWindow,
     campus_csv_table,
     campus_report,
+    course_attendance_summary,
     organization_csv_table,
     organization_report,
     report_window,
@@ -1318,7 +1319,7 @@ class CourseAttendanceSummaryView(APIView):
         responses={status.HTTP_200_OK: CourseAttendanceSummarySerializer(many=True)},
     )
     def get(self, request: Request, id: str | None = None, pk: str | None = None) -> Response:
-        """Retrieve registered and attended counts for all events in the course space.
+        """Retrieve registered and attended counts for the published events in the course space.
 
         Args:
             request: The incoming HTTP request.
@@ -1341,30 +1342,7 @@ class CourseAttendanceSummaryView(APIView):
                     "You do not have permission to view attendance summary for this course."
                 )
 
-        # The course space's own events only: group spaces are separate organizations.
-        space_ids: list[Any] = [course.space_id] if course.space_id else []
-
-        events = (
-            Event.objects.filter(organization_id__in=space_ids)
-            .annotate(
-                registered_count=Count(
-                    "registrations",
-                    filter=Q(registrations__status=Registration.Status.REGISTERED),
-                    distinct=True,
-                ),
-                attended_count=Count(
-                    "registrations__attendance",
-                    filter=Q(
-                        registrations__status=Registration.Status.REGISTERED,
-                        registrations__attendance__checked_in_at__isnull=False,
-                        registrations__attendance__voided_at__isnull=True,
-                    ),
-                    distinct=True,
-                ),
-            )
-            .order_by("starts_at", "title", "id")
-        )
-
+        events = course_attendance_summary(course)
         serializer = CourseAttendanceSummarySerializer(events, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
 

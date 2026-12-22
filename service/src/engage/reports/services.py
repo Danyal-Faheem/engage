@@ -29,6 +29,7 @@ from django.db import transaction
 from django.db.models import Count, Q, QuerySet, Sum
 from django.utils import timezone
 
+from engage.connectors.models import Course
 from engage.events.models import Event, Registration
 from engage.organizations.models import Membership, Organization
 
@@ -781,6 +782,41 @@ def organization_report(
         "series": _series(window, {row["date"]: row for row in rows}, ("active_members",)),
         "events": event_rows,
     }
+
+
+def course_attendance_summary(course: Course) -> QuerySet[Event]:
+    """Count registrations and check-ins for each published event in a course space.
+
+    These are the numbers on the event rosters, so learners who opted out of course signals count
+    here. ``organization_report`` leaves them out. Group spaces are separate organizations, so
+    their events are not listed.
+
+    Args:
+        course: The course. One without a space has no events.
+
+    Returns:
+        The events, soonest first, with ``registered_count`` and ``attended_count``.
+    """
+    return (
+        Event.objects.filter(organization__course=course, status=Event.Status.PUBLISHED)
+        .annotate(
+            registered_count=Count(
+                "registrations",
+                filter=Q(registrations__status=Registration.Status.REGISTERED),
+                distinct=True,
+            ),
+            attended_count=Count(
+                "registrations__attendance",
+                filter=Q(
+                    registrations__status=Registration.Status.REGISTERED,
+                    registrations__attendance__checked_in_at__isnull=False,
+                    registrations__attendance__voided_at__isnull=True,
+                ),
+                distinct=True,
+            ),
+        )
+        .order_by("starts_at", "title", "id")
+    )
 
 
 CAMPUS_CSV_TABLES = ("series", "clubs", "categories")

@@ -24,6 +24,7 @@ from engage.connectors.models import (
 )
 from engage.events.models import Event
 from engage.events.services import (
+    cancel_event,
     check_in_registration,
     create_event,
     publish_event,
@@ -505,6 +506,36 @@ def test_course_attendance_summary(
     api_client.force_authenticate(user=staff_user)
     resp_staff = api_client.get(url)
     assert resp_staff.status_code == status.HTTP_200_OK
+
+
+@pytest.mark.django_db
+def test_course_attendance_summary_counts_published_events_only(
+    api_client: APIClient,
+    course_space_and_event: tuple[Course, Organization, Event],
+    officer_user: User,
+    staff_user: User,
+) -> None:
+    """A draft, an event waiting for review and a cancelled event are not in the summary."""
+    course, space, published = course_space_and_event
+    now = timezone.now()
+    draft, pending, cancelled = (
+        create_event(
+            staff_user,
+            space,
+            title=title,
+            starts_at=now + datetime.timedelta(days=2),
+            ends_at=now + datetime.timedelta(days=2, hours=2),
+        )
+        for title in ("Draft", "Waiting", "Cancelled")
+    )
+    assert draft.status == Event.Status.DRAFT
+    Event.objects.filter(pk=pending.pk).update(status=Event.Status.PENDING_REVIEW)
+    cancel_event(staff_user, publish_event(staff_user, cancelled))
+    api_client.force_authenticate(user=officer_user)
+
+    resp = api_client.get(f"/api/v1/courses/{course.id}/attendance-summary/")
+
+    assert [row["event_id"] for row in resp.json()] == [str(published.id)]
 
 
 @pytest.mark.django_db
