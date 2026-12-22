@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 from collections import Counter
 from collections.abc import Iterable, Mapping
+from datetime import datetime
 from pathlib import PurePath
 from typing import Any, Protocol
 from uuid import UUID
@@ -84,7 +85,9 @@ def job_key(status: ImportBatch.Status, batch_id: UUID, attempt: int) -> str:
     return f"{_JOBS[status]}:{batch_id}:{attempt}"
 
 
-def queue_step(batch: ImportBatch, status: ImportBatch.Status) -> ImportBatch:
+def queue_step(
+    batch: ImportBatch, status: ImportBatch.Status, *, not_before: datetime | None = None
+) -> ImportBatch:
     """Move a locked batch to a working status and queue the job that does the work.
 
     The attempt number goes up each time. A job that was queued before then finds another number
@@ -93,6 +96,7 @@ def queue_step(batch: ImportBatch, status: ImportBatch.Status) -> ImportBatch:
     Args:
         batch: The locked batch.
         status: ``reading``, ``validating`` or ``applying``.
+        not_before: When the job may start. At once when omitted.
 
     Returns:
         The saved batch.
@@ -106,6 +110,7 @@ def queue_step(batch: ImportBatch, status: ImportBatch.Status) -> ImportBatch:
         _JOBS[status],
         {"batch_id": str(batch.pk), "attempt": batch.attempt},
         dedupe_key=job_key(status, batch.pk, batch.attempt),
+        not_before=not_before,
     )
     return batch
 

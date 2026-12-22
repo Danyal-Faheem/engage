@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Callable
+from datetime import timedelta
 from itertools import chain, repeat
 from types import SimpleNamespace
 from typing import Any
@@ -28,6 +29,8 @@ from engage.imports.services import (
 )
 from engage.jobs.models import Job
 from engage.jobs.services import run_pending_jobs
+from engage.jobs.worker import drain_all_queues
+from engage.notifications.services import queue_email
 from engage.organizations.models import Organization
 
 CLUBS = "source_id,name,about\nc-1,Chess,Old\nc-2,Go,New\nc-3,Bridge,Newest\n"
@@ -427,10 +430,30 @@ def test_a_long_import_continues_in_the_next_job(
     assert (batch.status, batch.attempt) == ("applying", first + 1)
     assert Organization.objects.count() == 1
 
+    Job.objects.filter(status=Job.Status.QUEUED).update(not_before=timezone.now())
     batch = advance(batch)
     assert batch.status == "applied"
     assert batch.counts["create"] == 3
     assert Organization.objects.count() == 3
+
+
+def test_a_waiting_email_is_sent_between_two_pieces_of_a_long_import(
+    staff: User, monkeypatch: pytest.MonkeyPatch, mailoutbox: list[Any]
+) -> None:
+    batch = apply_batch(staff, validated(staff))
+    assert Job.objects.get(status=Job.Status.QUEUED).not_before <= timezone.now()
+    queue_email(recipient="student@example.edu", subject="Your event is tomorrow", body="See you.")
+    clock = chain([0.0, 0.0, 61.0], repeat(100.0))
+    monkeypatch.setattr(jobs, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+
+    drain_all_queues("worker")
+
+    assert len(mailoutbox) == 1
+    assert Organization.objects.count() == 1
+    batch.refresh_from_db()
+    assert batch.status == "applying"
+    waits = Job.objects.get(status=Job.Status.QUEUED).not_before - timezone.now()
+    assert timedelta(0) < waits <= timedelta(seconds=10)
 
 
 def test_a_lost_connection_makes_the_job_try_again_and_never_marks_the_row(

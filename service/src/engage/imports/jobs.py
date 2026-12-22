@@ -12,6 +12,7 @@ import time
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import replace
+from datetime import timedelta
 from itertools import groupby
 from operator import itemgetter
 from typing import Any
@@ -36,8 +37,11 @@ from .services import is_import_staff, locked_batch, queue_step
 logger = logging.getLogger("engage.imports")
 
 _Status = ImportBatch.Status
-# How long one apply job works before it queues the next, so that other jobs get their turn.
+# How long one apply job works before it queues the next.
 APPLY_SECONDS = 60.0
+# The next one waits this long. The worker takes several due jobs before it turns to email and
+# grades, and it sends reminders only when nothing is due, so without a wait they would come last.
+_PAUSE = timedelta(seconds=5)
 _ROWS_PER_INSERT = 1000
 # Their accounts stay locked until the group is done, so it must be short.
 _ROWS_PER_GROUP = 200
@@ -422,7 +426,7 @@ def run_apply(payload: dict[str, Any]) -> None:
             with transaction.atomic():
                 batch = _owned(batch_id, attempt, _Status.APPLYING)
                 if batch is not None:
-                    queue_step(batch, _Status.APPLYING)
+                    queue_step(batch, _Status.APPLYING, not_before=timezone.now() + _PAUSE)
             return
         try:
             try:
