@@ -957,12 +957,6 @@ print(json.dumps({name: repr(getattr(s, name)) for name in names}))
 """
 
 
-# Settings that .env.example offers and compose.yml does not use, each with the reason.
-_ENV_EXAMPLE_NOT_IN_COMPOSE = {
-    "ENGAGE_EVENT_APPROVAL": "added to Compose together with the officer appointment settings",
-}
-
-
 def test_compose_uses_every_setting_that_env_example_offers() -> None:
     """A setting in .env that compose.yml does not name is ignored without a word."""
     example = (_REPO_ROOT / ".env.example").read_text("utf-8")
@@ -971,7 +965,7 @@ def test_compose_uses_every_setting_that_env_example_offers() -> None:
     used = set(re.findall(r"\$\{(\w+)", compose))
 
     assert "ENGAGE_AUDIT_RETENTION_DAYS" in offered
-    assert offered - used - _ENV_EXAMPLE_NOT_IN_COMPOSE.keys() == set()
+    assert offered - used == set()
 
 
 _COMPOSE_ENGAGE_SERVICES = {"engage-init", "engage", "engage-worker"}

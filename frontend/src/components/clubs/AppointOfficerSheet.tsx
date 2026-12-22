@@ -5,12 +5,13 @@
 import type React from "react";
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { useBrand } from "../../hooks/useBrand";
 import { useDebouncedValue } from "../../hooks/useDebouncedValue";
 import { useAppointOfficer, useOfficerPositions } from "../../hooks/useOfficerPositions";
 import { useOrganizationMembers } from "../../hooks/useOrganizations";
 import { useTerms } from "../../hooks/useTerms";
 import { requestErrorMessage } from "../../lib/api";
-import { localToday } from "../../lib/reportRanges";
+import { campusToday } from "../../lib/reportRanges";
 import { pluralize } from "../../lib/utils";
 import type { OfficerPosition, Organization, PublicMember } from "../../types";
 import { Alert } from "../common/Alert";
@@ -95,7 +96,7 @@ export const AppointOfficerSheet: React.FC<AppointOfficerSheetProps> = ({
   const isReady = Boolean(positionsQuery.data && termsQuery.data);
   const hasFailed = !isReady && (positionsQuery.isError || termsQuery.isError);
   const positions = positionsQuery.data ?? [];
-  const today = localToday();
+  const today = campusToday(useBrand().campus_timezone, new Date());
   const openPositions = positions.filter((position) => position.can_appoint);
   // The server refuses to move someone out of a seat the viewer may not fill, so leave them out.
   const lockedIds = new Set(

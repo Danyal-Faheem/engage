@@ -2,7 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, api } from "../../lib/api";
-import { localToday } from "../../lib/reportRanges";
+import { campusToday } from "../../lib/reportRanges";
 import { renderWithProviders } from "../../test/render";
 import type {
   Membership,
@@ -18,7 +18,7 @@ import { AppointOfficerSheet, type AppointTarget } from "./AppointOfficerSheet";
 function dayFromToday(days: number): string {
   const date = new Date();
   date.setDate(date.getDate() + days);
-  return localToday(date);
+  return campusToday(null, date);
 }
 
 const CLUB = { id: "club-1", slug: "robotics", name: "Robotics Society" } as Organization;
