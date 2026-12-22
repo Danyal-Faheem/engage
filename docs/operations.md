@@ -211,15 +211,17 @@ docker compose build engage engage-init
 # Or, when using published registry images (for example ENGAGE_IMAGE=ghcr.io/danyal-faheem/engage:<version>):
 # docker compose pull engage engage-init
 
-# 3. Stop the worker, so the old release does not run jobs against the new schema
-docker compose stop engage-worker
+# 3. Stop the web service and the worker. The site is down from here until step 5 is done.
+#    First set ENGAGE_PUBLIC_BASE_URL and ENGAGE_SECRETS_KEY in .env (see Environment Setup),
+#    because step 4 fails in engage_doctor until both are set.
+#    Do not leave either one running: the old release would run jobs against the new schema, and
+#    could save personal data again that a migration has just removed.
+docker compose stop engage engage-worker
 
 # 4. Apply schema migrations via the idempotent init runner
-#    Before this step, set ENGAGE_PUBLIC_BASE_URL and ENGAGE_SECRETS_KEY in .env (see Environment
-#    Setup). engage-init fails in engage_doctor until both are set.
 docker compose run --rm engage-init
 
-# 5. Recreate the web service and the worker. Expect a short restart while they come back.
+# 5. Start the new web service and worker. The site is back once the web service is healthy.
 docker compose up -d engage engage-worker
 
 # 6. Verify system health
