@@ -9,6 +9,7 @@ import pytest
 from django.contrib import admin
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection, transaction
+from django.forms import ModelForm, model_to_dict
 from django.test import RequestFactory
 from django.utils import timezone
 
@@ -32,6 +33,8 @@ from engage.connectors.models import (
     Program,
     SyncJob,
 )
+from engage.connectors.services import save_connector
+from engage.http_guard import egress_policy_for
 from engage.identity.models import LoginProvider
 from engage.secret_store import generate_key
 
@@ -619,3 +622,69 @@ def test_engage_doctor_lti_nrps_health_and_missing_tool_key(
     with pytest.raises(CommandError):
         call_command("engage_doctor", skip_network=True, no_color=True, stdout=out_fail)
     assert "no active LTI tool signing key is configured" in out_fail.getvalue()
+
+
+def _admin_form(connector: Connector, internal_base_url: str) -> ModelForm[Connector]:
+    """Submit the connector's admin form with another internal URL."""
+    request = RequestFactory().get("/")
+    request.user = User(is_active=True, is_staff=True, is_superuser=True)
+    form_class = admin.site._registry[Connector].get_form(request, connector)
+    data = {key: value for key, value in model_to_dict(connector).items() if value is not None}
+    return form_class({**data, "internal_base_url": internal_base_url}, instance=connector)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://lms:8000",
+        "http://LMS:8000/",
+        "http://lms",
+        "http://my_lms:8000/base",
+        "http://localhost:8000",
+        "http://10.0.0.5",
+        "http://[fd12::5]:8000",
+        "https://lms.internal",
+        "",
+    ],
+)
+def test_admin_form_accepts_every_internal_url_the_guard_accepts(
+    connector: Connector, url: str
+) -> None:
+    """A container name has no dot, and the error messages tell operators to enter one here."""
+    form = _admin_form(connector, url)
+    assert form.is_valid(), form.errors
+    save_connector(form.save(commit=False))
+    connector.refresh_from_db()
+    assert connector.internal_base_url == url.rstrip("/")
+    if url:
+        policy = egress_policy_for(f"{url.rstrip('/')}/x", internal_base_url=url)
+        assert policy.allow_private
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://user:pass@lms:8000",
+        "http://lms.:8000",
+        "http://lms:8000/?a=b",
+        "http://lms:8000/#a",
+        "http://lms:0",
+        "http://lms:99999",
+        "http://l ms:8000",
+        "ftp://lms:8000",
+        "lms:8000",
+        "http://",
+        "http://lms/" + "a" * 500,
+    ],
+)
+def test_admin_form_refuses_an_internal_url_the_guard_refuses(
+    connector: Connector, url: str
+) -> None:
+    """A URL that no request could use is refused in the form, not by a failed sync."""
+    form = _admin_form(connector, url)
+    assert list(form.errors) == ["internal_base_url"]
+    connector.internal_base_url = url
+    with pytest.raises(ValidationError):
+        save_connector(connector)
