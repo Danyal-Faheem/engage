@@ -24,6 +24,7 @@ from engage.accounts.models import ErasureRequest, User
 from engage.accounts.privacy import (
     ERASED_OR_ANONYMIZED_USER_RELATIONS,
     EXPORTED_USER_RELATIONS,
+    INDIRECT_PERSONAL_DATA,
     erase_user,
     export_user_data,
 )
@@ -58,6 +59,7 @@ from engage.lti.models import (
 from engage.notifications.models import OutboundEmail
 from engage.organizations.models import Membership, Organization, RecordShare
 from engage.organizations.services import create_record_share, live_record_share_for_token
+from tenancy_classes import TENANCY
 
 UserModel = get_user_model()
 
@@ -286,6 +288,38 @@ def test_every_user_model_relation_is_categorized_in_privacy_registries() -> Non
     assert discovered
     assert discovered.issubset(set(EXPORTED_USER_RELATIONS.keys()))
     assert discovered.issubset(set(ERASED_OR_ANONYMIZED_USER_RELATIONS.keys()))
+
+
+@pytest.mark.django_db
+def test_every_model_with_personal_data_is_in_a_privacy_registry() -> None:
+    """A model about a person needs an entry even when no relation to User shows whose row it is.
+
+    A relation to whoever created or handled the row does not count, because the row can be about
+    someone else.
+    """
+    export = export_user_data(User.objects.create_user(email="sections@example.edu"))
+    own_sections = export.keys() - {"acted_references"}
+    linked = {
+        model
+        for (model, _field), section in EXPORTED_USER_RELATIONS.items()
+        if section.split(".")[0] in own_sections
+    }
+    personal = {label for label, entry in TENANCY.items() if entry.personal_data}
+
+    missing = sorted(personal - linked - INDIRECT_PERSONAL_DATA.keys())
+    assert not missing, (
+        f"{', '.join(missing)}: marked as personal data, but not in a privacy registry. Cover it "
+        "in the data export and in erasure, then add it to INDIRECT_PERSONAL_DATA in "
+        "engage/accounts/privacy.py."
+    )
+    unmarked = sorted((linked | INDIRECT_PERSONAL_DATA.keys()) - personal)
+    assert not unmarked, f"{', '.join(unmarked)}: set personal_data in tenancy_classes.py."
+
+    for section, _erasure in INDIRECT_PERSONAL_DATA.values():
+        found: Any = export
+        for key in section.split("."):
+            assert key in found, f"the data export has no section {section}"
+            found = found[key]
 
 
 @pytest.mark.django_db

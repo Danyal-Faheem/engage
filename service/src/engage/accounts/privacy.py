@@ -208,6 +208,24 @@ ERASED_OR_ANONYMIZED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("integrations.WebhookEndpoint", "created_by"): "kept_anonymized_actor",
 }
 
+# Models about a person that no relation above links to that person's account. The row is theirs
+# through another row, an email address or a stored id. Each value is the export section, then what
+# erasure does. A test checks that every model with personal data is here or above.
+INDIRECT_PERSONAL_DATA: dict[str, tuple[str, str]] = {
+    "accounts.User": ("profile", "anonymized_tombstone"),
+    "identity.OAuthAttempt": ("oauth_attempts", "deleted"),
+    "identity.SAMLAttempt": ("saml_attempts", "deleted"),
+    "lti.PendingLaunch": ("pending_launches", "deleted"),
+    "events.Attendance": ("attendances", "kept_anonymized_tombstone"),
+    "events.RegistrationAnswer": ("registration_answers", "deleted"),
+    # Copies of LMS data. The rows stay, but nothing links them to the account.
+    "connectors.Enrollment": ("course_data.enrollments", "kept_unlinked"),
+    "connectors.CourseGroupMembership": ("course_data.course_group_memberships", "kept_unlinked"),
+    "connectors.SiteGroupMembership": ("course_data.site_group_memberships", "kept_unlinked"),
+    "jobs.Job": ("push_notices", "push_notices_deleted_other_jobs_name_ids_only"),
+    "notifications.ReminderDispatch": ("reminder_dispatches", "deleted"),
+}
+
 
 def _iso(value: datetime | None) -> str | None:
     """Serialize an optional datetime to ISO 8601 format."""
