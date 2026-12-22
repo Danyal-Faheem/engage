@@ -253,7 +253,7 @@ def _store_outcome(row: ImportRow, outcome: Outcome) -> None:
 def _counts(batch: ImportBatch) -> dict[str, int]:
     """Count the stored rows of a batch by action, and the officer seats that wait for staff.
 
-    What was written so far is carried over, because a new check replaces the rows that say it.
+    What was written so far is carried over.
     """
     rows = ImportRow.objects.filter(batch=batch)
     found = Counter(rows.order_by().values_list("action", flat=True))

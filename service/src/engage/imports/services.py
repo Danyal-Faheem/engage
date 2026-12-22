@@ -45,6 +45,10 @@ _JOBS: dict[str, str] = {
     _Status.APPLYING: IMPORT_APPLY_JOB,
 }
 _DATA_GONE = "The data of this import was deleted. Upload the file again."
+_PARTLY_IMPORTED = (
+    "Some rows are imported already, so the columns cannot change. Import the rest, or upload the "
+    "file again."
+)
 _CHECKED_AGAIN = "This import was checked again. Review it first."
 _TIMED_OUT = "Nobody finished this import in time, so Engage cancelled it."
 
@@ -279,12 +283,15 @@ def set_mapping(actor: User, batch: ImportBatch, mapping: Mapping[str, str]) -> 
 
     Raises:
         PermissionDenied: If the actor is not campus staff.
-        ValidationError: If the batch is not waiting for this, or the mapping cannot be used.
+        ValidationError: If the batch is not waiting for this, has rows that are imported already,
+            or the mapping cannot be used.
     """
     _require_staff(actor)
     locked = locked_batch(batch.pk)
     if locked.status not in (_Status.UPLOADED, _Status.VALIDATED, _Status.FAILED):
         raise ValidationError("The columns of this import cannot be changed now.")
+    if locked.counts.get("written", 0):
+        raise ValidationError(_PARTLY_IMPORTED)
     _require_upload(locked)
     if not locked.headers:
         raise ValidationError("This file has not been read yet.")

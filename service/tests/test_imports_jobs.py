@@ -360,7 +360,7 @@ def test_cancelling_deletes_the_file_and_stops_the_queued_job(staff: User) -> No
         start_apply(staff, batch)
 
 
-@pytest.mark.parametrize("then", ["cancel", "resume", "check again"])
+@pytest.mark.parametrize("then", ["cancel", "resume"])
 def test_an_import_that_fails_half_way_says_how_much_it_wrote(
     staff: User, monkeypatch: pytest.MonkeyPatch, then: str
 ) -> None:
@@ -379,6 +379,9 @@ def test_an_import_that_fails_half_way_says_how_much_it_wrote(
     fail_every_job(monkeypatch, records, "import_organization", lose_the_database)
     batch.refresh_from_db()
     assert (batch.status, batch.counts["create"], batch.counts["written"]) == ("failed", 2, 1)
+    # With other columns the rest of the file would mean something else than what is there.
+    with pytest.raises(ValidationError, match="Some rows are imported already"):
+        set_mapping(staff, batch, batch.mapping)
 
     if then == "cancel":
         batch = cancel_batch(staff, batch)
@@ -388,11 +391,6 @@ def test_an_import_that_fails_half_way_says_how_much_it_wrote(
         # The message asked staff to apply it again, and that is not possible any more.
         assert batch.error_message == ""
         return
-    if then == "check again":
-        batch = advance(set_mapping(staff, batch, batch.mapping))
-        # The club that is there already is not written twice, and it still came from this import.
-        assert (batch.counts["create"], batch.counts["unchanged"]) == (1, 1)
-        assert batch.counts["written"] == 1
     batch = advance(start_apply(staff, batch))
     assert (batch.status, batch.counts["written"]) == ("applied", 2)
     assert Organization.objects.count() == 3
