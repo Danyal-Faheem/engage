@@ -4840,9 +4840,9 @@ export interface components {
       readonly term_ends_on: string | null;
       /**
        * Format: date
-       * @description The day the person joined. For a pending request, the day they asked.
+       * @description The day the person joined. Null for a request that waits.
        */
-      readonly joined_on: string;
+      readonly joined_on: string | null;
       /** @description False for a member whose account came from an import and is not used yet. */
       readonly has_signed_in: boolean;
       /** Format: date-time */

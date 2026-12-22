@@ -141,6 +141,21 @@ def test_a_member_sees_when_they_joined_and_not_when_the_file_came(
     assert membership["joined_on"] == "2023-09-01"
 
 
+def test_a_request_that_waits_has_no_join_date(
+    staff: User, campus: Organization, client: Client
+) -> None:
+    """The row can be older than the request, for example when an import made it."""
+    run(staff, "memberships", {**MEMBER, "joined_on": "2023-09-01", "left_on": "2024-05-01"})
+    Organization.objects.update(membership_policy=Organization.MembershipPolicy.APPROVAL)
+    Membership.objects.update(created_at=timezone.now() - timedelta(days=60))
+    request_membership(campus, person())
+    client.force_login(person())
+
+    (membership,) = client.get("/api/v1/me/involvement/").json()["memberships"]
+
+    assert (membership["state"], membership["joined_on"]) == ("pending", None)
+
+
 def test_a_member_without_a_date_joined_today_and_one_with_an_end_has_left(
     staff: User, campus: Organization
 ) -> None:

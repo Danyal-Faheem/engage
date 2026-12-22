@@ -576,7 +576,7 @@ class MembershipSerializer(serializers.ModelSerializer):
     user = UserMeSerializer(read_only=True)
     term_ends_on = serializers.DateField(read_only=True, allow_null=True)
     joined_on = serializers.SerializerMethodField(
-        help_text="The day the person joined. For a pending request, the day they asked."
+        help_text="The day the person joined. Null for a request that waits."
     )
     has_signed_in = serializers.SerializerMethodField(
         help_text="False for a member whose account came from an import and is not used yet."
@@ -598,9 +598,11 @@ class MembershipSerializer(serializers.ModelSerializer):
         )
         read_only_fields = fields
 
-    @extend_schema_field(serializers.DateField())
-    def get_joined_on(self, obj: Membership) -> str:
+    @extend_schema_field(serializers.DateField(allow_null=True))
+    def get_joined_on(self, obj: Membership) -> str | None:
         """Return the join date on the campus calendar, as the involvement record shows it."""
+        if obj.state == Membership.State.PENDING:
+            return None
         return timezone.localdate(obj.decision_at or obj.created_at).isoformat()
 
     def get_has_signed_in(self, obj: Membership) -> bool:
