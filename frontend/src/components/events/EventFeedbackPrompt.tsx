@@ -213,8 +213,8 @@ function FeedbackForm({
         </p>
       </div>
       <p className="text-small text-muted">
-        Club officers see your answer without your name, but campus staff can see who sent it. If
-        only a few people answer, officers may be able to guess.
+        Club officers don't see your name, but they may be able to work out which answer is yours.
+        Campus staff can see who sent it.
       </p>
       {save.isError && (
         <p role="alert" className="text-small text-danger">

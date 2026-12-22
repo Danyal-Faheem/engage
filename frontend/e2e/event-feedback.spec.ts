@@ -98,7 +98,7 @@ test.describe("event feedback", () => {
     // The form says who can see the answer before it is sent.
     await expect(
       page.getByText(
-        "Club officers see your answer without your name, but campus staff can see who sent it. If only a few people answer, officers may be able to guess.",
+        "Club officers don't see your name, but they may be able to work out which answer is yours. Campus staff can see who sent it.",
       ),
     ).toBeVisible();
     await page
