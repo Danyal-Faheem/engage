@@ -2451,7 +2451,9 @@ class OrganizationViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
         self.check_object_permissions(self.request, org)
         if not roster_is_visible_to(user, org):
             raise PermissionDenied("Only managers can see this course space's roster.")
-        memberships = Membership.objects.filter(organization=org).select_related("user", "term")
+        memberships = Membership.objects.filter(organization=org).select_related(
+            "organization__logo", "user", "term"
+        )
         manages = can_manage_organization(user, org)
         memberships = search_roster(
             memberships, request.query_params.get("search", ""), match_email=manages

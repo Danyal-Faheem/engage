@@ -2562,3 +2562,24 @@ def test_a_roster_search_with_a_nul_character_is_a_bad_request(
     response = _roster(client, large_club, staff_user, "ab\x00")
 
     assert response.status_code == 400
+
+
+@pytest.mark.django_db
+def test_the_manager_roster_takes_the_same_queries_for_any_club_size(
+    client: Any,
+    django_assert_num_queries: Any,
+    staff_user: User,
+    learner_user: User,
+    large_club: Organization,
+) -> None:
+    small_club = create_organization(staff_user, slug="small-club", name="Small Club")
+    create_membership_for_staff(staff_user, small_club, learner_user)
+    headers = auth_header_for_user(staff_user)
+
+    def roster_size(club: Organization) -> int:
+        return len(client.get(f"/api/v1/organizations/{club.pk}/members/", **headers).json())
+
+    with CaptureQueriesContext(connection) as baseline:
+        assert roster_size(small_club) == 1
+    with django_assert_num_queries(len(baseline.captured_queries)):
+        assert roster_size(large_club) == 200
