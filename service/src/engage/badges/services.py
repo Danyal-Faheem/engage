@@ -14,7 +14,7 @@ import logging
 import uuid
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
-from datetime import date
+from datetime import UTC, date
 from typing import Any, TypedDict
 
 from django.conf import settings
@@ -645,9 +645,14 @@ def _shown_items_earn(award: BadgeAward) -> bool:
             checked_in_at__lte=award.awarded_at,
         )
         return shown.count() >= badge.rule_count
+    # The daily check runs just after midnight. On a site that ran on UTC before it set a campus
+    # zone, that can be the day before on campus, so the later of the two days counts.
+    award_day = max(
+        timezone.localdate(award.awarded_at), timezone.localdate(award.awarded_at, timezone=UTC)
+    )
     return award.user_id in _term_evidence(
         badge,
-        today=timezone.localdate(award.awarded_at),
+        today=award_day,
         only=Q(user=award.user_id, organization__visibility=listed),
     )
 
