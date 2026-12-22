@@ -35,7 +35,7 @@ The worker ends a seat by itself once its last day has passed.
 
 With `primary_contact`, some changes still need campus staff:
 
-- The primary contact cannot change, extend or end their own seat.
+- The primary contact cannot change, extend or end their own seat. They can still leave the club, which gives up the seat and only reduces their own access.
 - Only staff can appoint someone to the primary contact position, or end the seat of someone who holds it.
 - Only staff can add, rename or delete positions, or choose which one is the primary contact.
 - Only staff can appoint someone under a term that has ended.
