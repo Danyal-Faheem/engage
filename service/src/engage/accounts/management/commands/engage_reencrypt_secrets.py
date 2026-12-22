@@ -1,4 +1,4 @@
-"""Management command to re-encrypt stored client secrets under the first secrets key."""
+"""Management command to re-encrypt stored secrets under the first secrets key."""
 
 from __future__ import annotations
 
@@ -10,16 +10,17 @@ from django.db import transaction
 from engage.connectors.models import Connector
 from engage.events.models import CalendarFeedToken, Event
 from engage.identity.models import LoginProvider, SAMLProviderConfig
+from engage.lti.models import ToolKey
 from engage.secret_store import SecretStoreError, key_problem, reencrypt
 
 
 class Command(BaseCommand):
-    """Re-encrypt every stored secret, including event check-in PINs, under the first key."""
+    """Re-encrypt stored secrets, check-in PINs and the LTI signing key under the first key."""
 
     help = (
-        "Re-encrypt stored connector and login-provider secrets under the first key of "
-        "ENGAGE_SECRETS_KEY. Put the new key first and keep the old one in the list while this "
-        "runs, then drop the old key."
+        "Re-encrypt stored connector and login-provider secrets, check-in PINs and the LTI "
+        "signing key under the first key of ENGAGE_SECRETS_KEY. Put the new key first and keep "
+        "the old one in the list while this runs, then drop the old key."
     )
 
     def add_arguments(self, parser: CommandParser) -> None:
@@ -67,6 +68,13 @@ class Command(BaseCommand):
                     saml_row.sp_private_key_encrypted = reencrypt(saml_row.sp_private_key_encrypted)
                     if not dry_run:
                         saml_row.save(update_fields=["sp_private_key_encrypted", "updated_at"])
+                    count += 1
+                for tool_key in ToolKey.objects.exclude(
+                    private_key_encrypted=""
+                ).select_for_update():
+                    tool_key.private_key_encrypted = reencrypt(tool_key.private_key_encrypted)
+                    if not dry_run:
+                        tool_key.save(update_fields=["private_key_encrypted"])
                     count += 1
                 event_rows = Event.objects.exclude(checkin_pin="", checkin_secret="")
                 for event in event_rows.select_for_update():

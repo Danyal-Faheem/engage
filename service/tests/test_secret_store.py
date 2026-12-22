@@ -5,14 +5,22 @@ from __future__ import annotations
 from io import StringIO
 from typing import Any
 
+import jwt
 import pytest
 from django.core.exceptions import ValidationError
 from django.core.management import CommandError, call_command
 from django.test import override_settings
+from jwt.algorithms import RSAAlgorithm
 
 from engage import secret_store
 from engage.connectors.models import Connector
 from engage.identity.models import LoginProvider
+from engage.lti.tool_keys import (
+    active_and_recent_public_jwks,
+    get_active_tool_key,
+    rotate_tool_key,
+    signing_key,
+)
 
 KEY_A = secret_store.generate_key()
 KEY_B = secret_store.generate_key()
@@ -131,6 +139,28 @@ def test_reencrypt_command_moves_rows_to_new_key() -> None:
     assert provider.client_secret_encrypted != before
     with override_settings(ENGAGE_SECRETS_KEYS=(KEY_B,)):
         assert provider.client_secret == "v"
+
+
+@pytest.mark.django_db
+def test_reencrypt_command_keeps_lti_signing_working_without_the_old_key() -> None:
+    """After a secrets key rotation, a signature still verifies against the published JWKS."""
+    with override_settings(ENGAGE_SECRETS_KEYS=(KEY_A,)):
+        rotate_tool_key()
+        tool_key = rotate_tool_key()
+    assert tool_key is not None
+    before = tool_key.private_key_encrypted
+    out = StringIO()
+    with override_settings(ENGAGE_SECRETS_KEYS=(KEY_B, KEY_A)):
+        call_command("engage_reencrypt_secrets", "--dry-run", stdout=out)
+        tool_key.refresh_from_db()
+        assert tool_key.private_key_encrypted == before
+        call_command("engage_reencrypt_secrets", stdout=out)
+    # The retired key has nothing left to re-encrypt.
+    assert "re-encrypted 1 stored secret(s)" in out.getvalue()
+    with override_settings(ENGAGE_SECRETS_KEYS=(KEY_B,)):
+        token = jwt.encode({"sub": "s"}, signing_key(get_active_tool_key()), algorithm="RS256")
+    published = next(jwk for jwk in active_and_recent_public_jwks() if jwk["kid"] == tool_key.kid)
+    assert jwt.decode(token, RSAAlgorithm.from_jwk(published), algorithms=["RS256"]) == {"sub": "s"}
 
 
 @pytest.mark.django_db
