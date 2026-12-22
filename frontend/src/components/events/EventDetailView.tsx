@@ -364,9 +364,10 @@ export const EventDetailView: React.FC = () => {
     );
   }
 
-  const checkedIn = (involvement?.attendances ?? []).some(
-    (attendance) => !attendance.is_voided && attendance.registration.event.id === event.id,
+  const checkIns = (involvement?.attendances ?? []).filter(
+    (attendance) => attendance.registration.event.id === event.id,
   );
+  const checkedIn = checkIns.some((attendance) => !attendance.is_voided);
   const state = deriveEventRowState(event, checkedIn, now);
   const waitlist = waitlistAction(event, now);
   const isOfficerOrAdmin = Boolean(user?.is_staff || event.can_manage);
@@ -579,7 +580,9 @@ export const EventDetailView: React.FC = () => {
             </Alert>
           )}
           <EventAccessibility notes={event.accessibility_notes} />
-          {hasEnded && checkedIn && (
+          {/* Shown for a voided check-in too: the server decides who may rate, and one voided after
+              the event ended still counts. The prompt renders nothing for anyone else. */}
+          {hasEnded && checkIns.length > 0 && (
             <EventFeedbackPrompt eventId={event.id} timeZone={event.timezone} />
           )}
         </section>

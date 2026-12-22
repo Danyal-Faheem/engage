@@ -13,7 +13,7 @@ from typing import Any, TypedDict
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Avg, Count, Q, QuerySet
+from django.db.models import Avg, Count, F, Q, QuerySet
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -74,19 +74,28 @@ def _closes_at(event: Event) -> datetime:
     return event.ends_at + FEEDBACK_WINDOW
 
 
-def _checked_in(event: Event) -> QuerySet[Attendance]:
-    """Return the check-ins that count for an event: made, and not voided since.
+def _rateable_events(user: User) -> QuerySet[Event]:
+    """Return the events a person attended, as far as feedback is concerned.
+
+    A check-in counts unless it was voided before the event ended. That is the end the event has
+    now: an officer who moves it past an earlier void takes the check-in away. Someone who has
+    already answered keeps the event even then. Their answer stays in the results, so they can
+    still read it, and change it while feedback is open.
 
     Args:
-        event: The event.
+        user: The student.
 
     Returns:
-        QuerySet of Attendance rows for the event.
+        QuerySet of the events with a counting check-in or an answer of the person.
     """
-    return Attendance.objects.filter(
-        registration__event=event,
+    check_ins = Attendance.objects.filter(
+        Q(voided_at__isnull=True) | Q(voided_at__gte=F("registration__event__ends_at")),
+        registration__user=user,
         checked_in_at__isnull=False,
-        voided_at__isnull=True,
+    )
+    answers = EventFeedback.objects.filter(user=user)
+    return Event.objects.filter(
+        Q(pk__in=check_ins.values("registration__event_id")) | Q(pk__in=answers.values("event_id"))
     )
 
 
@@ -126,8 +135,8 @@ def _eligible(user: User, event: Event, now: datetime) -> bool:
 
     Returns:
         True when the event is published, the window is open, the account is open, the student
-        checked in to the event and does not run it as an officer. Staff who are not officers of
-        the event may give feedback.
+        attended the event and does not run it as an officer. Staff who are not officers of the
+        event may give feedback.
     """
     if event.status != Event.Status.PUBLISHED:
         return False
@@ -137,7 +146,7 @@ def _eligible(user: User, event: Event, now: datetime) -> bool:
         return False
     if _officer_user_ids(event).filter(user_id=user.pk).exists():
         return False
-    return _checked_in(event).filter(registration__user=user).exists()
+    return _rateable_events(user).filter(pk=event.pk).exists()
 
 
 def feedback_status(user: User, event: Event) -> FeedbackStatus:

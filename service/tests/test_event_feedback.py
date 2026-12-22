@@ -23,6 +23,7 @@ from engage.events.services import (
     publish_event,
     remove_co_host,
     restore_attendance,
+    update_event,
     void_attendance,
 )
 from engage.feedback.models import EventFeedback
@@ -92,18 +93,15 @@ def _ended_event(
     return publish_event(staff, draft)
 
 
-def _attend(staff: User, event: Event, user: User, *, voided: bool = False) -> Registration:
-    """Give a person a registration and a check-in on the event, optionally voided."""
+def _attend(staff: User, event: Event, user: User) -> Registration:
+    """Give a person a registration and a check-in on the event."""
     registration = Registration.objects.create(
         event=event, user=user, status=Registration.Status.REGISTERED
     )
-    now = timezone.now()
     Attendance.objects.create(
         registration=registration,
-        checked_in_at=now,
+        checked_in_at=timezone.now(),
         checked_in_by=staff,
-        voided_at=now if voided else None,
-        voided_by=staff if voided else None,
     )
     return registration
 
@@ -175,15 +173,56 @@ def test_a_student_who_did_not_check_in_cannot_give_feedback(
     assert excinfo.value.messages == [WINDOW_REFUSAL]
 
 
-def test_a_voided_check_in_cannot_give_feedback(
+def test_a_check_in_voided_during_the_event_cannot_give_feedback(
     staff: User, club: Organization, learner: User
 ) -> None:
     event = _ended_event(staff, club, "Voided check-in")
-    _attend(staff, event, learner, voided=True)
+    _attend(staff, event, learner)
+    Attendance.objects.update(voided_at=event.ends_at - timedelta(minutes=1))
 
     assert feedback_status(learner, event).can_give is False
     with pytest.raises(ValidationError):
         save_feedback(learner, event, rating=4, comment="")
+
+
+def test_a_check_in_voided_after_the_event_can_still_give_feedback(
+    staff: User, club: Organization, president: User, learner: User
+) -> None:
+    event = _ended_event(staff, club, "Voided afterwards")
+    _attend(staff, event, learner)
+
+    void_attendance(president, Attendance.objects.get(registration__user=learner))
+
+    assert feedback_status(learner, event).can_give is True
+    save_feedback(learner, event, rating=4, comment="")
+    assert feedback_summary(president, event)["response_count"] == 1
+
+
+def test_moving_the_end_past_a_void_stops_only_those_who_have_not_answered(
+    staff: User,
+    club: Organization,
+    president: User,
+    learner: User,
+    clock: Callable[[datetime], None],
+) -> None:
+    event, people = _rated_event(staff, club, "Ended later")
+    _attend(staff, event, learner)
+    for person in (people[0], learner):
+        void_attendance(president, Attendance.objects.get(registration__user=person))
+    now = timezone.now() + timedelta(hours=2)
+    clock(now)
+
+    _move_end(president, event, now - timedelta(hours=1))
+
+    assert feedback_status(learner, event).can_give is False
+    with pytest.raises(ValidationError):
+        save_feedback(learner, event, rating=1, comment="")
+    # An answer that is in the results stays in its author's hands.
+    assert feedback_status(people[0], event).can_give is True
+    save_feedback(people[0], event, rating=5, comment="Changed after the move")
+    summary = feedback_summary(president, event)
+    assert summary["response_count"] == len(people)
+    assert summary["comments"] is not None and "Changed after the move" in summary["comments"]
 
 
 def test_feedback_waits_until_the_event_has_ended(
@@ -636,6 +675,53 @@ def test_concurrent_saves_leave_one_row(
 
     assert outcomes == [None, None]
     assert EventFeedback.objects.filter(event=event, user=learner).count() == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_void_at_the_same_moment_does_not_lose_the_rating(
+    staff: User, club: Organization, president: User, learner: User, race: Any
+) -> None:
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    event = _ended_event(staff, club, "Raced void")
+    _attend(staff, event, learner)
+    attendance = Attendance.objects.get(registration__user=learner)
+
+    outcomes = race(
+        lambda: save_feedback(learner, event, rating=3, comment=""),
+        lambda: void_attendance(president, attendance),
+    )
+
+    assert outcomes == [None, None]
+    assert feedback_summary(president, event)["response_count"] == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_moving_the_end_at_the_same_moment_keeps_or_refuses_the_whole_rating(
+    staff: User,
+    club: Organization,
+    president: User,
+    learner: User,
+    clock: Callable[[datetime], None],
+    race: Any,
+) -> None:
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    event = _ended_event(staff, club, "Raced move")
+    _attend(staff, event, learner)
+    new_end = timezone.now() + timedelta(hours=1)
+
+    saved, moved = race(
+        lambda: save_feedback(learner, event, rating=3, comment=""),
+        lambda: update_event(president, event, ends_at=new_end),
+    )
+
+    assert moved is None
+    # The event row is locked for both, so the rating came before the move or was too early.
+    assert saved is None or isinstance(saved, ValidationError)
+    event.refresh_from_db()
+    clock(new_end)
+    assert feedback_summary(president, event)["response_count"] == (1 if saved is None else 0)
 
 
 def _feedback_url(event: Event) -> str:

@@ -3,7 +3,7 @@ import { Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../../lib/api";
 import { renderWithProviders } from "../../test/render";
-import type { CampusEvent, UserMe } from "../../types";
+import type { Attendance, CampusEvent, EventFeedbackState, UserMe } from "../../types";
 import { EventDetailView } from "./EventDetailView";
 
 /** An event that ended in March 2025, as a student who attended sees it. */
@@ -49,6 +49,42 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe("EventDetailView feedback form", () => {
+  /** Opens the event page for a student whose check-in was voided. */
+  function openWithVoidedCheckIn(feedback: Partial<EventFeedbackState>): void {
+    vi.spyOn(api.auth, "getMe").mockResolvedValue({ is_staff: false } as UserMe);
+    vi.spyOn(api.events, "getDetail").mockResolvedValue(ENDED_EVENT);
+    vi.spyOn(api.involvement, "get").mockResolvedValue({
+      memberships: [],
+      registrations: [],
+      attendances: [{ is_voided: true, registration: { event: ENDED_EVENT } } as Attendance],
+    });
+    vi.spyOn(api.events, "feedback").mockResolvedValue({
+      can_give: false,
+      closes_at: "2025-03-18T15:00:00Z",
+      rating: null,
+      comment: "",
+      ...feedback,
+    });
+    openEventPage();
+  }
+
+  it("asks for a rating when the server still accepts one after the check-in was voided", async () => {
+    openWithVoidedCheckIn({ can_give: true });
+
+    expect(await screen.findByRole("heading", { name: "How was it?" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Send feedback" })).toBeVisible();
+  });
+
+  it("asks for nothing when the server does not accept a rating", async () => {
+    openWithVoidedCheckIn({ can_give: false });
+
+    expect(await screen.findByRole("heading", { name: "Rover lab" })).toBeVisible();
+    await vi.waitFor(() => expect(api.events.feedback).toHaveBeenCalled());
+    expect(screen.queryByRole("heading", { name: "How was it?" })).toBeNull();
+  });
 });
 
 describe("EventDetailView feedback results", () => {
