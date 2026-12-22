@@ -227,8 +227,9 @@ export function useDecideImportedSeats() {
     ...AT_ONCE,
     mutationFn: (decision) => api.imports.decideSeats(decision),
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: SEATS_KEY });
       queryClient.invalidateQueries({ queryKey: ["organizations"] });
+      // Also after a failure, because each seat is saved on its own. The answer waits for the list.
+      return queryClient.invalidateQueries({ queryKey: SEATS_KEY });
     },
   });
 }

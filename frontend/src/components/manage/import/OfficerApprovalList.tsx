@@ -58,7 +58,8 @@ export const OfficerApprovalList: React.FC<OfficerApprovalListProps> = ({ headin
   // A colleague can decide a seat that is chosen here, so only those that still wait count.
   const chosenIds = seats.flatMap((seat) => (chosen.has(seat.id) ? [seat.id] : []));
   const isEmpty = waiting.data !== undefined && count === 0;
-  if (headingLevel === 2 && !decision && (waiting.isPending || isEmpty)) return null;
+  const hasNews = decision !== null || decide.isError;
+  if (headingLevel === 2 && !hasNews && (waiting.isPending || isEmpty)) return null;
 
   const send = (approve: boolean) => {
     setDecision(null);
@@ -96,8 +97,9 @@ export const OfficerApprovalList: React.FC<OfficerApprovalListProps> = ({ headin
         </div>
       )}
       {decide.isError && (
-        <Alert variant="danger" title="The decision was not saved">
-          {failureAdvice(decide.error)}
+        <Alert variant="danger" title="The decision may be incomplete">
+          <p>{failureAdvice(decide.error)}</p>
+          <p>Some seats may be decided already. Check the list.</p>
         </Alert>
       )}
       {waiting.isPending && (

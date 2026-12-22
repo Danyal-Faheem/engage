@@ -108,16 +108,38 @@ describe("OfficerApprovalList", () => {
     expect(await screen.findByRole("checkbox", { name: "Choose all 10" })).not.toBeChecked();
   });
 
-  it("keeps the choice when a decision was not saved", async () => {
+  it("loads the list again after a failed decision, and says that a part can be done", async () => {
+    const decide = stubSeats([makeSeat(1), makeSeat(2)]);
+    decide.mockImplementationOnce(async () => {
+      stubSeats([makeSeat(2)]);
+      throw new ApiError(503, undefined, undefined, "Down.");
+    });
+    renderWithProviders(<OfficerApprovalList headingLevel={2} />);
+
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Choose all 2" }));
+    await userEvent.click(screen.getByRole("button", { name: "Approve 2 officers" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The server cannot answer right now.");
+    expect(alert).toHaveTextContent("Some seats may be decided already. Check the list.");
+    expect(alert).not.toHaveTextContent("not saved");
+    expect(screen.queryByRole("checkbox", { name: /Person 1/ })).toBeNull();
+    expect(screen.getByRole("checkbox", { name: /Person 2/ })).toBeChecked();
+  });
+
+  it("still says so in a section whose list is empty afterwards", async () => {
     const decide = stubSeats([makeSeat(1)]);
-    decide.mockRejectedValueOnce(new ApiError(503, undefined, undefined, "Down."));
+    decide.mockImplementationOnce(async () => {
+      stubSeats([]);
+      throw new ApiError(503, undefined, undefined, "Down.");
+    });
     renderWithProviders(<OfficerApprovalList headingLevel={2} />);
 
     await userEvent.click(await screen.findByRole("checkbox", { name: /Person 1/ }));
     await userEvent.click(screen.getByRole("button", { name: "Approve 1 officer" }));
 
-    expect(await screen.findByText("The decision was not saved")).toBeVisible();
-    expect(screen.getByRole("checkbox", { name: /Person 1/ })).toBeChecked();
+    expect(await screen.findByText(/^Some seats may be decided already/)).toBeVisible();
+    expect(screen.getByText("No officer seats wait")).toBeVisible();
   });
 
   it("does not keep a decision for later when there is no connection", async () => {
