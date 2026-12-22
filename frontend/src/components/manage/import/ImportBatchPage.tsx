@@ -112,6 +112,9 @@ interface Refusal {
   stage: ImportStage;
 }
 
+/** What a colleague did while the page was open: chose the columns, or had the rows checked. */
+type ForeignChange = "columns" | "check";
+
 /** Props for {@link Batch}. */
 interface BatchProps {
   batch: ImportBatch;
@@ -127,27 +130,31 @@ interface BatchProps {
  */
 const Batch: React.FC<BatchProps> = ({ batch, isUpToDate }) => {
   const step = useImportStep(batch.id);
-  const [dialog, setDialog] = useState<"apply" | "cancel" | null>(null);
+  // The step that waits for a confirmation. It keeps which check the numbers in it come from.
+  const [dialog, setDialog] = useState<ImportStep | null>(null);
   const [isChangingColumns, setIsChangingColumns] = useState(false);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
-  const [hasLostForm, setHasLostForm] = useState(false);
+  const [change, setChange] = useState<ForeignChange | null>(null);
   const stage = importStage(batch);
+  const validatedAt = batch.validated_at;
   const isEditingReview = isChangingColumns && stage === "review";
   const isMapping = stage === "mapping" || stage === "check_failed" || isEditingReview;
   const statusRef = useRef<HTMLDivElement>(null);
-  const shown = useRef({ stage, isMapping });
-  // Whether the next stage comes from a step that was started here, and not from a colleague.
+  const shown = useRef({ stage, validatedAt, isMapping });
+  // Whether the next change comes from a step that was started here, and not from a colleague.
   const isOwnStep = useRef(false);
 
   useEffect(() => {
     const before = shown.current;
-    shown.current = { stage, isMapping };
-    if (before.stage === stage) return;
+    shown.current = { stage, validatedAt, isMapping };
+    if (before.stage === stage && before.validatedAt === validatedAt) return;
     setIsChangingColumns(false);
     setDialog(null);
     // What the page said during a check still explains the numbers after it.
     if (before.stage !== "checking" || stage !== "review") {
-      setHasLostForm(before.isMapping && !isOwnStep.current);
+      const hasNewCheck = before.stage === "review" && (stage === "review" || stage === "checking");
+      if (isOwnStep.current) setChange(null);
+      else setChange(before.isMapping ? "columns" : hasNewCheck ? "check" : null);
       // A refusal is over when the import goes on, unless it came together with this stage.
       setRefusal((last) => (last?.stage === stage ? last : null));
     }
@@ -158,7 +165,7 @@ const Batch: React.FC<BatchProps> = ({ batch, isUpToDate }) => {
     if (!focused || focused === document.body || focused.closest("[role=dialog]")) {
       statusRef.current?.focus();
     }
-  }, [stage, isMapping]);
+  }, [stage, validatedAt, isMapping]);
 
   const run = (next: ImportStep) => {
     isOwnStep.current = true;
@@ -166,9 +173,24 @@ const Batch: React.FC<BatchProps> = ({ batch, isUpToDate }) => {
     step.mutate(next, {
       onError: (error, _next, _result, { client }) => {
         // The import was loaded again, but the page may not show it yet.
-        const now = importStage(client.getQueryData<ImportBatch>(importKey(batch.id)) ?? batch);
-        isOwnStep.current = now !== shown.current.stage;
-        setRefusal({ reason: failureAdvice(error), action: next.action, stage: now });
+        const latest = client.getQueryData<ImportBatch>(importKey(batch.id)) ?? batch;
+        const now = importStage(latest);
+        isOwnStep.current =
+          now !== shown.current.stage || latest.validated_at !== shown.current.validatedAt;
+        // The server names only a new check, but a colleague can also have applied the import.
+        const isTaken =
+          next.action === "apply" &&
+          error instanceof ApiError &&
+          error.fields?.validated_at !== undefined &&
+          now !== "review" &&
+          now !== "checking";
+        setRefusal({
+          reason: isTaken
+            ? "Somebody else was faster. This is where the import stands now."
+            : failureAdvice(error),
+          action: next.action,
+          stage: now,
+        });
       },
       onSettled: () => setDialog(null),
     });
@@ -177,7 +199,7 @@ const Batch: React.FC<BatchProps> = ({ batch, isUpToDate }) => {
   const isAboutForm = isMapping && refusal?.action === "mapping";
 
   const cancelButton = (
-    <Button type="button" variant="outline" onClick={() => setDialog("cancel")}>
+    <Button type="button" variant="outline" onClick={() => setDialog({ action: "cancel" })}>
       Cancel import
     </Button>
   );
@@ -215,9 +237,11 @@ const Batch: React.FC<BatchProps> = ({ batch, isUpToDate }) => {
           {refusal.reason}
         </Alert>
       )}
-      {hasLostForm && (
+      {change && (
         <Alert role="status" variant="warning" title="This import changed in the meantime">
-          The columns you chose here were not saved.
+          {change === "columns"
+            ? "The columns you chose here were not saved."
+            : "The rows were checked again. Review the new numbers before you apply them."}
         </Alert>
       )}
 
@@ -245,8 +269,8 @@ const Batch: React.FC<BatchProps> = ({ batch, isUpToDate }) => {
           // A refusal here means that the file is gone, so trying again cannot help.
           canReread={!(step.error instanceof ApiError && step.error.status === 400)}
           onReread={() => run({ action: "reread" })}
-          onApply={() => setDialog("apply")}
-          onContinue={() => run({ action: "apply", validatedAt: batch.validated_at })}
+          onApply={() => setDialog({ action: "apply", validatedAt })}
+          onContinue={() => run({ action: "apply", validatedAt })}
           onChangeColumns={() => {
             setRefusal(null);
             setIsChangingColumns(true);
@@ -256,7 +280,7 @@ const Batch: React.FC<BatchProps> = ({ batch, isUpToDate }) => {
       )}
 
       <Modal
-        isOpen={dialog === "apply"}
+        isOpen={dialog?.action === "apply"}
         onClose={() => setDialog(null)}
         title={`Import ${KIND_INFO[batch.kind].label.toLowerCase()}?`}
       >
@@ -270,17 +294,14 @@ const Batch: React.FC<BatchProps> = ({ batch, isUpToDate }) => {
             <Button variant="outline" onClick={() => setDialog(null)}>
               Back
             </Button>
-            <Button
-              isLoading={step.isPending}
-              onClick={() => run({ action: "apply", validatedAt: batch.validated_at })}
-            >
+            <Button isLoading={step.isPending} onClick={() => dialog && run(dialog)}>
               Apply import
             </Button>
           </div>
         </div>
       </Modal>
       <Modal
-        isOpen={dialog === "cancel"}
+        isOpen={dialog?.action === "cancel"}
         onClose={() => setDialog(null)}
         title="Cancel this import?"
       >
@@ -297,7 +318,7 @@ const Batch: React.FC<BatchProps> = ({ batch, isUpToDate }) => {
             <Button
               variant="danger"
               isLoading={step.isPending}
-              onClick={() => run({ action: "cancel" })}
+              onClick={() => dialog && run(dialog)}
             >
               Cancel import
             </Button>
@@ -496,7 +517,8 @@ const StageBody: React.FC<StageBodyProps> = ({
               {cancelButton}
             </div>
           </section>
-          <ImportRowList batch={batch} />
+          {/* A new check has other rows, so the list starts again. */}
+          <ImportRowList key={batch.validated_at} batch={batch} />
         </>
       );
     }

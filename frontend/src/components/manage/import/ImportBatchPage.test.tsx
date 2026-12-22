@@ -340,6 +340,58 @@ describe("the steps of an import", () => {
 });
 
 describe("a colleague who was faster", () => {
+  /** What a colleague's check with other columns leads to. */
+  const CHECKED_AGAIN = {
+    validated_at: "2026-10-05T14:00:00Z",
+    counts: { create: 500, error: 0, written: 0, remarks: 0 },
+  };
+  const REFUSED = {
+    status: 400,
+    body: { validated_at: ["This import was checked again. Review it first."] },
+  };
+
+  it("shows the new numbers and the reason when another check was made since", async () => {
+    open({});
+    await userEvent.click(await screen.findByRole("button", { name: "Apply import" }));
+    batch = { ...batch, ...CHECKED_AGAIN };
+    refusal = REFUSED;
+    const dialog = screen.getByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Apply import" }));
+
+    expect(await screen.findByText(REFUSED.body.validated_at[0] ?? "")).toBeVisible();
+    expect(await screen.findByText(/^500 to create/)).toBeVisible();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText("This import changed in the meantime")).toBeNull();
+    expect(requests.find(({ method }) => method === "POST")?.body).toEqual({
+      validated_at: "2026-10-05T10:30:00Z",
+    });
+  });
+
+  it("closes the question when the numbers change under it", async () => {
+    open({});
+    await userEvent.click(await screen.findByRole("button", { name: "Apply import" }));
+    batch = { ...batch, ...CHECKED_AGAIN };
+    fireEvent.focus(window);
+
+    expect(await screen.findByText(/^500 to create/)).toBeVisible();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByText("This import changed in the meantime")).toBeVisible();
+    expect(screen.getByText(/^The rows were checked again/)).toBeVisible();
+  });
+
+  it("does not ask for a review when the import is applied already", async () => {
+    open({});
+    await userEvent.click(await screen.findByRole("button", { name: "Apply import" }));
+    batch = { ...batch, status: "applying" };
+    refusal = REFUSED;
+    const dialog = screen.getByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Apply import" }));
+
+    expect(await screen.findByText("Importing")).toBeVisible();
+    expect(await screen.findByText(/^Somebody else was faster/)).toBeVisible();
+    expect(screen.queryByText(/Review it first/)).toBeNull();
+  });
+
   it("says why a step was refused, until the import goes on", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });

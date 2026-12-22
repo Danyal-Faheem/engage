@@ -51,6 +51,7 @@ export function makeBatch(extra: Partial<ImportBatch> = {}): ImportBatch {
       error: 1,
       officer_pending: 0,
       written: 0,
+      remarks: 0,
     },
     error_message: "",
     created_by_name: "Dana Petrova",
