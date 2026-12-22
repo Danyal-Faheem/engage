@@ -74,6 +74,9 @@ from .models import (
     Term,
 )
 
+# Shorter roster searches match nearly everyone, so they return the whole roster.
+ROSTER_SEARCH_MIN_LENGTH = 2
+
 # Refusal for a membership write that would give a closed account a club seat or role. An account
 # is closed once it is erased or deactivated, and the write reads that from the locked user row.
 logger = logging.getLogger(__name__)
@@ -272,6 +275,34 @@ def roster_is_visible_to(user: User | AnonymousUser | object, organization: Orga
     if organization.kind == Organization.Kind.COURSE_SPACE:
         return can_manage_organization(user, organization)
     return True
+
+
+def search_roster(
+    memberships: QuerySet[Membership], text: str, *, match_email: bool
+) -> QuerySet[Membership]:
+    """Keep the memberships whose member's name contains the text, ignoring case.
+
+    Args:
+        memberships: The memberships to search.
+        text: What the viewer typed. Text shorter than ``ROSTER_SEARCH_MIN_LENGTH`` is ignored.
+        match_email: Also match email addresses. Pass True only for a viewer who can manage the
+            club. Anyone else could use it to test whether an address belongs to the club.
+
+    Returns:
+        The matching memberships, or all of them when the text is too short.
+
+    Raises:
+        ValidationError: If the text contains a NUL character, which PostgreSQL cannot take.
+    """
+    if "\x00" in text:
+        raise ValidationError({"search": "Search text cannot contain a NUL character."})
+    term = text.strip()
+    if len(term) < ROSTER_SEARCH_MIN_LENGTH:
+        return memberships
+    matches = Q(user__display_name__icontains=term)
+    if match_email:
+        matches |= Q(user__email__icontains=term)
+    return memberships.filter(matches)
 
 
 def _inactive_clubs_managed_by(user: User | AnonymousUser | object) -> QuerySet[Organization]:

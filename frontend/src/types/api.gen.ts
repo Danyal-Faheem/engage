@@ -2467,6 +2467,9 @@ export interface paths {
      *     public roster of active members, except in a course, group or program space, where
      *     only managers may read the roster and everyone else gets 403.
      *
+     *     `?search=` narrows the list by display name. It matches email addresses for managers only,
+     *     so nobody else can test whether an address belongs to the club.
+     *
      *     Args:
      *         request: The incoming HTTP request.
      *         pk: Organization primary key.
@@ -2476,6 +2479,7 @@ export interface paths {
      *
      *     Raises:
      *         PermissionDenied: If the organization is a course space and the caller is not a manager.
+     *         ValidationError: If the search text contains a NUL character.
      */
     get: operations["organizations_members_retrieve"];
     put?: never;
@@ -7944,7 +7948,10 @@ export interface operations {
   };
   organizations_members_retrieve: {
     parameters: {
-      query?: never;
+      query?: {
+        /** @description Keep members whose display name contains this text, ignoring case. Managers also match email addresses. Text shorter than 2 characters is ignored. */
+        search?: string;
+      };
       header?: never;
       path: {
         /** @description A UUID string identifying this organization. */

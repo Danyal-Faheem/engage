@@ -2498,3 +2498,67 @@ def test_my_involvement_query_count_does_not_grow_with_terms(
     with django_assert_num_queries(len(baseline.captured_queries)):
         res = client.get("/api/v1/me/involvement/", **headers)
     assert res.status_code == 200
+
+
+@pytest.fixture
+def large_club(staff_user: User) -> Organization:
+    """A club with 200 active members, named Member 000 to Member 199."""
+    club = create_organization(staff_user, slug="large-club", name="Large Club")
+    people = User.objects.bulk_create(
+        User(email=f"person{n:03}@campus.example.edu", display_name=f"Member {n:03}")
+        for n in range(200)
+    )
+    Membership.objects.bulk_create(
+        Membership(organization=club, user=person, state=Membership.State.ACTIVE)
+        for person in people
+    )
+    return club
+
+
+def _roster(client: Any, club: Organization, viewer: User, search: str | None = None) -> Any:
+    """Read a club's roster as a viewer, with an optional search."""
+    params = {} if search is None else {"search": search}
+    return client.get(
+        f"/api/v1/organizations/{club.pk}/members/", params, **auth_header_for_user(viewer)
+    )
+
+
+@pytest.mark.django_db
+def test_managers_search_the_roster_by_name_or_email_ignoring_case(
+    client: Any, staff_user: User, large_club: Organization
+) -> None:
+    def found(search: str) -> list[str]:
+        response = _roster(client, large_club, staff_user, search)
+        assert response.status_code == 200
+        return [row["user"]["display_name"] for row in response.json()]
+
+    assert found("mEMBER 04") == [f"Member {n:03}" for n in range(40, 50)]
+    assert found(" PERSON117@Campus ") == ["Member 117"]
+    assert found("nobody") == []
+    # One character matches nearly everyone, so it is ignored. LIKE wildcards are plain text.
+    assert len(found("7")) == 200
+    assert found("%%") == []
+
+
+@pytest.mark.django_db
+def test_a_plain_member_cannot_use_search_to_test_an_email_address(
+    client: Any, staff_user: User, learner_user: User, large_club: Organization
+) -> None:
+    create_membership_for_staff(staff_user, large_club, learner_user)
+
+    in_club = _roster(client, large_club, learner_user, "person117@campus.example.edu")
+    not_in_club = _roster(client, large_club, learner_user, "stranger@campus.example.edu")
+
+    assert in_club.status_code == not_in_club.status_code == 200
+    assert in_club.json() == not_in_club.json() == []
+    by_name = _roster(client, large_club, learner_user, "member 117").json()
+    assert [row["display_name"] for row in by_name] == ["Member 117"]
+
+
+@pytest.mark.django_db
+def test_a_roster_search_with_a_nul_character_is_a_bad_request(
+    client: Any, staff_user: User, large_club: Organization
+) -> None:
+    response = _roster(client, large_club, staff_user, "ab\x00")
+
+    assert response.status_code == 400

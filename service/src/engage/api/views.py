@@ -204,6 +204,7 @@ from engage.organizations.services import (
     review_club_renewal,
     revoke_record_share,
     roster_is_visible_to,
+    search_roster,
     submit_club_application,
     submit_club_renewal,
     unfollow_organization,
@@ -2407,6 +2408,20 @@ class OrganizationViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
         follow_organization(user, self.get_object())
         return Response({"is_following": True})
 
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                name="search",
+                type=str,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description=(
+                    "Keep members whose display name contains this text, ignoring case. Managers "
+                    "also match email addresses. Text shorter than 2 characters is ignored."
+                ),
+            ),
+        ]
+    )
     @action(detail=True, methods=["get"])
     def members(self, request: Request, pk: str | None = None) -> Response:
         """List members with role-dependent detail.
@@ -2415,6 +2430,9 @@ class OrganizationViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
         `?status=` (default active; `pending` is the approval queue). Everyone else sees the
         public roster of active members, except in a course, group or program space, where
         only managers may read the roster and everyone else gets 403.
+
+        `?search=` narrows the list by display name. It matches email addresses for managers only,
+        so nobody else can test whether an address belongs to the club.
 
         Args:
             request: The incoming HTTP request.
@@ -2425,6 +2443,7 @@ class OrganizationViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
 
         Raises:
             PermissionDenied: If the organization is a course space and the caller is not a manager.
+            ValidationError: If the search text contains a NUL character.
         """
         user = cast(User, request.user)
         # Skip filter backends: `status` here is a membership state, not the organization filter.
@@ -2433,7 +2452,11 @@ class OrganizationViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
         if not roster_is_visible_to(user, org):
             raise PermissionDenied("Only managers can see this course space's roster.")
         memberships = Membership.objects.filter(organization=org).select_related("user", "term")
-        if can_manage_organization(user, org):
+        manages = can_manage_organization(user, org)
+        memberships = search_roster(
+            memberships, request.query_params.get("search", ""), match_email=manages
+        )
+        if manages:
             state = request.query_params.get("status", Membership.State.ACTIVE)
             queue = memberships.filter(state=state).order_by("user__display_name")
             return Response(
