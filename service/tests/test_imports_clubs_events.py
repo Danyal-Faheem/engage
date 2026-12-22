@@ -2,28 +2,22 @@
 
 from __future__ import annotations
 
-import csv
-import io
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from django.core import mail
 from django.core.exceptions import PermissionDenied
-from django.core.files.uploadedfile import SimpleUploadedFile
 from django.utils import timezone
 
 from engage.accounts.models import User
 from engage.accounts.privacy import erase_user
 from engage.events.models import Event
 from engage.events.services import create_event, import_past_event, publish_event
-from engage.imports.models import ImportBatch, ImportedRecord, ImportRow
-from engage.imports.services import apply_batch, create_batch, set_mapping
+from engage.imports.models import ImportedRecord, ImportRow
 from engage.integrations.models import WebhookEndpoint, WebhookEventType
+from engage.integrations.services import WEBHOOK_DELIVER_JOB
 from engage.jobs.models import Job
 from engage.jobs.services import run_pending_jobs
-from engage.lti.models import AgsScoreJob
-from engage.notifications.models import Notification, OutboundEmail
 from engage.organizations.models import (
     Follow,
     Membership,
@@ -31,6 +25,7 @@ from engage.organizations.models import (
     OrganizationApplication,
 )
 from engage.organizations.services import create_organization, import_organization
+from imports_support import NOTHING, apply, check, outcome, run, sent
 
 CLUB = {"source_id": "c-1", "name": "Chess Club", "description": "We play."}
 EVENT = {
@@ -47,52 +42,6 @@ EVENT = {
 def staff(db: None) -> User:
     """The staff member who runs the import."""
     return User.objects.create_user(email="imp-staff@example.edu", is_staff=True)
-
-
-def check(staff: User, kind: str, *rows: dict[str, str], source: str = "old") -> ImportBatch:
-    """Upload rows and take them as far as staff can review them."""
-    text = io.StringIO()
-    names = list(dict.fromkeys(name for row in rows for name in row))
-    writer = csv.DictWriter(text, names)
-    writer.writeheader()
-    writer.writerows(rows)
-    batch = create_batch(
-        staff,
-        kind=kind,
-        upload=SimpleUploadedFile("file.csv", text.getvalue().encode()),
-        source_key=source,
-        source_label=source.title(),
-    )
-    run_pending_jobs()
-    batch.refresh_from_db()
-    set_mapping(staff, batch, batch.mapping)
-    run_pending_jobs()
-    batch.refresh_from_db()
-    assert batch.status == "validated", batch.error_message
-    return batch
-
-
-def apply(staff: User, batch: ImportBatch) -> ImportBatch:
-    """Apply a checked import and return it finished."""
-    apply_batch(staff, batch)
-    run_pending_jobs()
-    batch.refresh_from_db()
-    assert batch.status == "applied", batch.error_message
-    return batch
-
-
-def run(staff: User, kind: str, *rows: dict[str, str], source: str = "old") -> ImportBatch:
-    """Import rows. The check must have said what then happened."""
-    batch = check(staff, kind, *rows, source=source)
-    expected = batch.counts
-    assert apply(staff, batch).counts == expected
-    return batch
-
-
-def outcome(batch: ImportBatch, number: int = 2) -> tuple[str, list[tuple[str, str]]]:
-    """Return the action of a row, and the field and code of each entry on it."""
-    row = batch.rows.get(row_number=number)
-    return row.action, [(entry["field"], entry["code"]) for entry in row.errors]
 
 
 # Clubs
@@ -189,7 +138,14 @@ def test_the_same_file_again_changes_nothing(staff: User) -> None:
 
     batch = run(staff, "clubs", *rows)
 
-    assert batch.counts == {"create": 0, "update": 0, "unchanged": 2, "skip": 0, "error": 0}
+    assert batch.counts == {
+        "create": 0,
+        "update": 0,
+        "unchanged": 2,
+        "skip": 0,
+        "error": 0,
+        "officer_pending": 0,
+    }
     assert list(Organization.objects.order_by("pk").values()) == before
     assert set(ImportedRecord.objects.values_list("last_batch", flat=True)) == {batch.pk}
 
@@ -379,18 +335,12 @@ def test_only_staff_can_call_the_import_services(staff: User) -> None:
 # Nobody is told
 
 
-def _sent() -> dict[str, int]:
-    """Count everything that leaves Engage or tells a person something."""
-    return {
-        "jobs": Job.objects.exclude(kind__startswith="imports.").count(),
-        "notices": Notification.objects.count(),
-        "emails": OutboundEmail.objects.count() + len(mail.outbox),
-        "grades": AgsScoreJob.objects.count(),
-    }
-
-
+@pytest.mark.django_db(transaction=True)
 def test_an_import_sends_nothing_to_people_or_other_systems(staff: User) -> None:
-    """Everything that could be told is in place, and an ordinary event shows that it works."""
+    """Everything that could be told is in place, and an ordinary event shows that it works.
+
+    Webhooks are queued after a commit, so this needs real transactions.
+    """
     WebhookEndpoint.objects.create(
         name="Campus", url="https://hooks.example.edu/engage", events=list(WebhookEventType.values)
     )
@@ -403,8 +353,7 @@ def test_an_import_sends_nothing_to_people_or_other_systems(staff: User) -> None
         )
         follower = User.objects.create_user(email=f"follower{number}@example.edu")
         Follow.objects.create(user=follower, organization=club)
-    nothing = dict.fromkeys(("jobs", "notices", "emails", "grades"), 0)
-    assert _sent() == nothing
+    assert sent() == NOTHING
 
     run(
         staff,
@@ -416,7 +365,7 @@ def test_an_import_sends_nothing_to_people_or_other_systems(staff: User) -> None
     run(staff, "events", {**EVENT, "ends_at": recent.isoformat()}, {**EVENT, "source_id": "e-2"})
     run(staff, "events", {**EVENT, "title": "New title", "starts_at": "2024-04-01 19:00"})
     assert Event.objects.filter(title="New title").exists()
-    assert _sent() == nothing
+    assert sent() == NOTHING
 
     club.refresh_from_db()
     club.status = Organization.Status.ACTIVE
@@ -431,8 +380,8 @@ def test_an_import_sends_nothing_to_people_or_other_systems(staff: User) -> None
     )
     publish_event(staff, event)
     run_pending_jobs()
-    assert _sent()["jobs"] > 0
-    assert _sent()["notices"] > 0
+    assert Job.objects.filter(kind=WEBHOOK_DELIVER_JOB).exists()
+    assert sent()["notices"] > 0
 
 
 def test_rows_never_reach_the_review_with_a_value_that_was_not_mapped(staff: User) -> None:

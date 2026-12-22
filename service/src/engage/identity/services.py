@@ -7,6 +7,7 @@ import uuid
 
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import IntegrityError, transaction
+from django.db.models import QuerySet
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -23,7 +24,13 @@ from engage.events.models import RecordSource
 from engage.events.services import join_registrations, lock_shared_events
 from engage.identity.adapters.base import Profile
 from engage.identity.models import LoginProvider, ProviderAccount
-from engage.lti.models import AgsScoreJob, LaunchGrant, LTIIdentity, PendingLaunch
+from engage.lti.models import (
+    AgsScoreJob,
+    LaunchGrant,
+    LTIIdentity,
+    LTIRegistration,
+    PendingLaunch,
+)
 from engage.organizations.services import MembershipConflictError, join_memberships
 
 logger = logging.getLogger(__name__)
@@ -98,6 +105,81 @@ def _complete_first_sign_in(
                 # Another account took the address after the check, so this one goes without.
                 logger.info("No address stored for user=%s: another account has it", user.pk)
         record("identity.claimed", user, actor=user, changes={"user_id": user.pk})
+
+
+def _locked_owner(
+    identities: QuerySet[ProviderAccount] | QuerySet[LTIIdentity],
+) -> User | None:
+    """Lock the account that owns an identity and return it, if it still owns it then.
+
+    Args:
+        identities: A query that matches at most one identity.
+
+    Returns:
+        The locked account, or None when nobody has the identity.
+    """
+    user_id = identities.values_list("user_id", flat=True).first()
+    if user_id is None:
+        return None
+    user = User.objects.select_for_update(no_key=True).get(pk=user_id)
+    return user if identities.filter(user=user).exists() else None
+
+
+@transaction.atomic
+def create_imported_account(
+    *,
+    display_name: str,
+    subject: str,
+    provider: LoginProvider | None = None,
+    registration: LTIRegistration | None = None,
+) -> tuple[User, bool]:
+    """Find the account that signs in with an identity, or create it before anyone has.
+
+    The new account has no address, no password and no rights. It is marked as unclaimed until the
+    first sign-in with this identity. An account that exists is not changed, apart from the date on
+    one that nobody has signed in to yet, which counts from the last import.
+
+    Args:
+        display_name: The person's name in the file, for a new account.
+        subject: The identifier that the sign-in sends for this person.
+        provider: The login provider that sends it. Exactly one of this and the next is given.
+        registration: The LTI platform that sends it.
+
+    Returns:
+        The account, locked when it existed, and whether it was created. It can be closed.
+
+    Raises:
+        ValueError: If neither a login provider nor an LTI platform is given.
+    """
+    identity: ProviderAccount | LTIIdentity
+    identities: QuerySet[ProviderAccount] | QuerySet[LTIIdentity]
+    if provider is not None:
+        identity = ProviderAccount(provider=provider, external_user_id=subject)
+        identities = ProviderAccount.objects.filter(provider=provider, external_user_id=subject)
+    elif registration is not None:
+        identity = LTIIdentity(registration=registration, subject=subject)
+        identities = LTIIdentity.objects.filter(registration=registration, subject=subject)
+    else:
+        raise ValueError("An imported account needs a login provider or an LTI platform.")
+    user = _locked_owner(identities)
+    if user is None:
+        try:
+            with transaction.atomic():
+                user = User.objects.create_user(
+                    display_name=display_name, unclaimed_since=timezone.now()
+                )
+                identity.user = user
+                identity.save()
+                return user, True
+        except IntegrityError:
+            # The person signed in, or another import added them, since the first look.
+            user = _locked_owner(identities)
+            if user is None:
+                raise
+    if user.is_active and user.unclaimed_since is not None:
+        user.unclaimed_since = timezone.now()
+        user.save(update_fields=["unclaimed_since"])
+    return user, False
 
 
 def is_adoptable_lti_orphan(identity: LTIIdentity, *, user: User | None = None) -> bool:

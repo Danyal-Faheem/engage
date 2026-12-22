@@ -9,7 +9,7 @@ import unicodedata
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any, TypedDict
 
 from django.conf import settings
@@ -2545,6 +2545,75 @@ def create_membership_for_staff(
     )
     _announce_membership(membership)
     return membership
+
+
+@transaction.atomic
+def import_membership(
+    actor: User,
+    organization: Organization,
+    user: User,
+    *,
+    batch_id: uuid.UUID,
+    joined_on: date | None = None,
+    has_left: bool = False,
+) -> tuple[Membership, bool]:
+    """Record a club membership that another system kept. No one is told.
+
+    A person who already has a membership in the club, in any state, keeps it as it is. So a file
+    never brings back a member who left or was removed.
+
+    Args:
+        actor: Campus staff member who runs the import.
+        organization: The club.
+        user: The member.
+        batch_id: The import, for the audit log.
+        joined_on: The day they joined. Today when it is not known.
+        has_left: True for a person who is no longer a member.
+
+    Returns:
+        The membership, and whether it was created.
+
+    Raises:
+        PermissionDenied: If the actor is not campus staff, or the member's account is closed.
+        ValidationError: If the club is archived, or is not a club but a course space.
+    """
+    if not _is_staff(actor):
+        raise PermissionDenied("Only campus staff can import memberships.")
+    lock_user_for_write(user, _CLOSED_ACCOUNT_REFUSAL)
+    organization = Organization.objects.select_for_update().get(pk=organization.pk)
+    if organization.kind != Organization.Kind.CLUB:
+        raise ValidationError("The members of a course space come from the course.")
+    existing = _membership_for_update(organization, user)
+    if existing is not None:
+        return existing, False
+    if organization.status == Organization.Status.ARCHIVED:
+        raise ValidationError("Archived organizations cannot accept members.")
+    joined_at = (
+        timezone.make_aware(datetime.combine(joined_on, time.min))
+        if joined_on is not None
+        else timezone.now()
+    )
+    membership = Membership.objects.create(
+        organization=organization,
+        user=user,
+        state=Membership.State.LEFT if has_left else Membership.State.ACTIVE,
+        origin=Membership.Origin.IMPORTED,
+        decision_at=joined_at,
+    )
+    record(
+        "membership.created",
+        membership,
+        actor=actor,
+        organization=organization,
+        changes={
+            "user_id": user.pk,
+            "role": membership.role,
+            "state": membership.state,
+            "source": "import",
+            "batch_id": str(batch_id),
+        },
+    )
+    return membership, True
 
 
 @transaction.atomic

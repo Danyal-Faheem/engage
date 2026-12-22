@@ -56,12 +56,12 @@ RowCheck = Callable[[Mapping[str, Any]], Outcome]
 _Target = TypeVar("_Target", bound=Model)
 
 
-def _refusal(field_name: str, code: str, message: str) -> ValidationError:
+def refusal(field_name: str, code: str, message: str) -> ValidationError:
     """Build the error that turns a row into an error row."""
     return ValidationError({field_name: ValidationError(message, code=code)})
 
 
-def _records(source_key: str, kind: str) -> dict[str, ImportedRecord]:
+def records_of(source_key: str, kind: str) -> dict[str, ImportedRecord]:
     """Return everything one source has imported of a kind, by source id."""
     return {
         record.source_id: record
@@ -69,10 +69,32 @@ def _records(source_key: str, kind: str) -> dict[str, ImportedRecord]:
     }
 
 
-def _targets(model: type[_Target], records: Iterable[ImportedRecord]) -> dict[str, _Target]:
+def record_targets(model: type[_Target], records: Iterable[ImportedRecord]) -> dict[str, _Target]:
     """Return the records' targets that still exist, by primary key as text."""
     found = model._default_manager.in_bulk([record.target_pk for record in records])
     return {str(pk): target for pk, target in found.items()}
+
+
+def imported_target(
+    model: type[_Target], batch: ImportBatch, kind: str, source_id: str
+) -> _Target | None:
+    """Return the club or event that a source id became, or None when there is none.
+
+    Args:
+        model: The model of the kind.
+        batch: The import, which names the source.
+        kind: The kind of file that brought the record.
+        source_id: The id in the other system.
+
+    Returns:
+        The record, not locked.
+    """
+    record = ImportedRecord.objects.filter(
+        source_key=batch.source_key, kind=kind, source_id=source_id
+    ).first()
+    if record is None:
+        return None
+    return model._default_manager.filter(pk=record.target_pk).first()
 
 
 def _compare(
@@ -156,9 +178,11 @@ def check_clubs(batch: ImportBatch, rows: Iterable[Mapping[str, Any]]) -> RowChe
     Returns:
         The check for one row.
     """
-    records = _records(batch.source_key, ImportKind.CLUBS)
+    records = records_of(batch.source_key, ImportKind.CLUBS)
     in_file = {row["source_id"] for row in rows}
-    clubs = _targets(Organization, (record for key, record in records.items() if key in in_file))
+    clubs = record_targets(
+        Organization, (record for key, record in records.items() if key in in_file)
+    )
     taken: dict[tuple[str, str], str] = {}
     for pk, name, slug in Organization.objects.values_list("pk", "name", "slug"):
         taken[("name", name.lower())] = taken[("slug", slug.lower())] = str(pk)
@@ -172,7 +196,7 @@ def check_clubs(batch: ImportBatch, rows: Iterable[Mapping[str, Any]]) -> RowChe
         """Reserve a name or web address for a row, or refuse one that is in use."""
         holder = taken.setdefault((name, value.lower()), owner)
         if holder != owner:
-            raise _refusal(
+            raise refusal(
                 name,
                 "taken",
                 "Another club, application or row already has this "
@@ -187,7 +211,7 @@ def check_clubs(batch: ImportBatch, rows: Iterable[Mapping[str, Any]]) -> RowChe
         if record is None:
             slug = values.get("slug") or slug_for_club_name(values["name"])
             if not slug:
-                raise _refusal(
+                raise refusal(
                     "slug", "required", "Give this club a web address, such as chess-club."
                 )
             claim("name", values["name"], source_id)
@@ -244,22 +268,22 @@ def check_events(batch: ImportBatch, rows: Iterable[Mapping[str, Any]]) -> RowCh
     Returns:
         The check for one row.
     """
-    records = _records(batch.source_key, ImportKind.EVENTS)
+    records = records_of(batch.source_key, ImportKind.EVENTS)
     in_file = {row["source_id"] for row in rows}
-    events = _targets(Event, (record for key, record in records.items() if key in in_file))
-    clubs = _records(batch.source_key, ImportKind.CLUBS)
-    live_clubs = _targets(Organization, clubs.values())
+    events = record_targets(Event, (record for key, record in records.items() if key in in_file))
+    clubs = records_of(batch.source_key, ImportKind.CLUBS)
+    live_clubs = record_targets(Organization, clubs.values())
     now = timezone.now()
 
     def check(values: Mapping[str, Any]) -> Outcome:
         """Decide what one row does."""
         club = clubs.get(values["club_source_id"])
         if club is None:
-            raise _refusal("club_source_id", "unknown", "Import clubs first.")
+            raise refusal("club_source_id", "unknown", "Import clubs first.")
         if club.target_pk not in live_clubs:
-            raise _refusal("club_source_id", "deleted", "This club was deleted in Engage.")
+            raise refusal("club_source_id", "deleted", "This club was deleted in Engage.")
         if datetime.fromisoformat(values["ends_at"]) > now:
-            raise _refusal("ends_at", "upcoming", UPCOMING_EVENT_REFUSAL)
+            raise refusal("ends_at", "upcoming", UPCOMING_EVENT_REFUSAL)
         record = records.get(values["source_id"])
         if record is None:
             return Outcome(ImportRow.Action.CREATE)
@@ -274,7 +298,7 @@ def check_events(batch: ImportBatch, rows: Iterable[Mapping[str, Any]]) -> RowCh
 def _event_fields(values: Mapping[str, Any], imported: Mapping[str, Any]) -> dict[str, Any]:
     """Return the event fields of a row, or refuse a row that moves an event to another club."""
     if imported and imported["club_source_id"] != values["club_source_id"]:
-        raise _refusal(
+        raise refusal(
             "club_source_id", "changed", "This event was imported for another club before."
         )
     return {k: v for k, v in values.items() if k not in {"source_id", "club_source_id"}}
@@ -292,12 +316,9 @@ def apply_event(actor: User, batch: ImportBatch, values: Mapping[str, Any]) -> O
         What happened.
     """
     source_id = values["source_id"]
-    club_record = ImportedRecord.objects.filter(
-        source_key=batch.source_key, kind=ImportKind.CLUBS, source_id=values["club_source_id"]
-    ).first()
-    club = Organization.objects.filter(pk=club_record.target_pk).first() if club_record else None
+    club = imported_target(Organization, batch, ImportKind.CLUBS, values["club_source_id"])
     if club is None:
-        raise _refusal("club_source_id", "unknown", "Import clubs first.")
+        raise refusal("club_source_id", "unknown", "Import clubs first.")
 
     def write(event: Event | None, fields: Mapping[str, Any]) -> Event:
         """Save the event, with its stored times read back as dates."""
@@ -320,18 +341,3 @@ def apply_event(actor: User, batch: ImportBatch, values: Mapping[str, Any]) -> O
         write(target, changes)
     _update_record(batch, record, changes)
     return outcome
-
-
-@dataclass(frozen=True)
-class KindRules:
-    """How the rows of one kind of file are checked and applied."""
-
-    check: Callable[[ImportBatch, Iterable[Mapping[str, Any]]], RowCheck]
-    apply: Callable[[User, ImportBatch, Mapping[str, Any]], Outcome]
-
-
-# The kinds that can be imported. A kind that is not here is refused at upload.
-KINDS: dict[str, KindRules] = {
-    ImportKind.CLUBS: KindRules(check=check_clubs, apply=apply_club),
-    ImportKind.EVENTS: KindRules(check=check_events, apply=apply_event),
-}

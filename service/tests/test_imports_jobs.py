@@ -99,7 +99,14 @@ def test_a_file_goes_from_upload_to_applied(staff: User) -> None:
 
     batch = advance(set_mapping(staff, batch, {**batch.mapping, "about": "description"}))
     assert batch.status == "validated"
-    assert batch.counts == {"create": 3, "update": 0, "unchanged": 0, "skip": 0, "error": 0}
+    assert batch.counts == {
+        "create": 3,
+        "update": 0,
+        "unchanged": 0,
+        "skip": 0,
+        "error": 0,
+        "officer_pending": 0,
+    }
     assert not Organization.objects.exists()
     assert ImportUpload.objects.filter(pk=batch.pk).exists()
 
@@ -387,15 +394,15 @@ def test_a_job_that_was_taken_over_leaves_the_rows_that_are_done(
     """The one that takes over has the same attempt number, so that number does not stop it."""
     batch = apply_batch(staff, validated(staff))
     payload = {"batch_id": str(batch.pk), "attempt": batch.attempt}
-    real = jobs._apply_row
-    calls: list[int] = []
+    real = jobs._apply_rows
+    calls: list[list[int]] = []
 
-    def with_takeover(batch_id: uuid.UUID, attempt: int, row_id: int) -> bool:
+    def with_takeover(batch_id: uuid.UUID, attempt: int, row_ids: list[int]) -> bool:
         """Let a second job do each row just before the first job does."""
-        calls.append(row_id)
-        return real(batch_id, attempt, row_id) and real(batch_id, attempt, row_id)
+        calls.append(row_ids)
+        return real(batch_id, attempt, row_ids) and real(batch_id, attempt, row_ids)
 
-    monkeypatch.setattr(jobs, "_apply_row", with_takeover)
+    monkeypatch.setattr(jobs, "_apply_rows", with_takeover)
     jobs.run_apply(payload)
 
     batch.refresh_from_db()
@@ -471,7 +478,14 @@ def test_a_row_that_cannot_be_written_does_not_stop_the_others(
         batch = advance(batch)
 
     assert batch.status == "applied"
-    assert batch.counts == {"create": 2, "update": 0, "unchanged": 0, "skip": 0, "error": 1}
+    assert batch.counts == {
+        "create": 2,
+        "update": 0,
+        "unchanged": 0,
+        "skip": 0,
+        "error": 1,
+        "officer_pending": 0,
+    }
     failed = batch.rows.get(action="error")
     assert (failed.row_number, failed.errors[0]["code"]) == (3, "failed")
     assert failed.applied_at is not None
@@ -521,7 +535,14 @@ def test_two_apply_jobs_at_once_create_each_club_once(
     assert outcomes == [None, None]
     batch.refresh_from_db()
     assert batch.status == "applied"
-    assert batch.counts == {"create": 40, "update": 0, "unchanged": 0, "skip": 0, "error": 0}
+    assert batch.counts == {
+        "create": 40,
+        "update": 0,
+        "unchanged": 0,
+        "skip": 0,
+        "error": 0,
+        "officer_pending": 0,
+    }
     assert Organization.objects.count() == 40
     assert AuditEvent.objects.filter(action="import.applied").count() == 1
 

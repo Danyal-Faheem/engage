@@ -24,6 +24,8 @@ from engage.organizations.models import Membership, Organization
 from .files import CellError
 from .models import ImportKind
 
+# Some systems write year 1 for "no date".
+_EARLIEST_DAY = date(1900, 1, 1)
 _CELL_ERROR = "This cell shows a spreadsheet error. Correct it and upload the file again."
 
 
@@ -167,10 +169,24 @@ class MembershipRowSerializer(serializers.Serializer[Any]):
     left_on = DateCell(required=False)
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        """Refuse a member who left before they joined."""
+        """Refuse impossible dates, and officer columns that say two different things."""
         joined_on, left_on = attrs.get("joined_on"), attrs.get("left_on")
+        for field, day in (("joined_on", joined_on), ("left_on", left_on)):
+            if day and not _EARLIEST_DAY <= day <= timezone.localdate():
+                raise serializers.ValidationError(
+                    {field: "This date is in the future or before 1900."}
+                )
         if joined_on and left_on and left_on < joined_on:
             raise serializers.ValidationError({"left_on": "This is before the join date."})
+        title, position = attrs.get("officer_title"), attrs.get("position")
+        if (title or position) and attrs.get("role") != Membership.Role.OFFICER:
+            raise serializers.ValidationError(
+                {"role": "Write officer here, or leave the officer title and position empty."}
+            )
+        if title and position and title.casefold() != position.casefold():
+            raise serializers.ValidationError(
+                {"officer_title": "The position already gives the title. Leave this empty."}
+            )
         return attrs
 
 

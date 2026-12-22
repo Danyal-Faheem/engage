@@ -1179,6 +1179,76 @@ def import_past_event(
     return locked
 
 
+@transaction.atomic
+def import_attendance(
+    actor: User, event: Event, arrivals: Mapping[UUID, datetime | None]
+) -> dict[UUID, tuple[Attendance | None, bool]]:
+    """Record that people were at an imported event. No one is told, and no grade is sent.
+
+    A check-in that is there already stays as it is, also when it was voided.
+
+    Args:
+        actor: Campus staff member who runs the import.
+        event: The imported event.
+        arrivals: When each person arrived, by the primary key of their account. None means the
+            start of the event.
+
+    Returns:
+        For each person the attendance, and whether it was created. The attendance is None when
+        the person's registration was cancelled in Engage.
+
+    Raises:
+        PermissionDenied: If the actor is not campus staff, or an account is closed.
+        ValidationError: If the event was not imported, or is not published any more.
+    """
+    if not _is_staff(actor):
+        raise PermissionDenied("Only campus staff can import attendance.")
+    users = User.objects.select_for_update(no_key=True).filter(pk__in=arrivals).order_by("pk")
+    if sum(user.is_active and user.deleted_at is None for user in users) != len(arrivals):
+        raise PermissionDenied("This account is closed.")
+    event = Event.objects.select_for_update().get(pk=event.pk)
+    if event.source != RecordSource.IMPORTED:
+        raise ValidationError("Only an imported event can get imported attendance.")
+    if event.status != Event.Status.PUBLISHED:
+        raise ValidationError("This event was cancelled in Engage.")
+    registrations = {
+        registration.user_id: registration
+        for registration in Registration.objects.select_for_update()
+        .filter(event=event, user__in=arrivals)
+        .order_by("pk")
+    }
+    for registration in Registration.objects.bulk_create(
+        Registration(event=event, user_id=user_id)
+        for user_id in arrivals
+        if user_id not in registrations
+    ):
+        registrations[registration.user_id] = registration
+    existing = {
+        attendance.registration_id: attendance
+        for attendance in Attendance.objects.filter(registration__in=registrations.values())
+    }
+    created = {
+        attendance.registration_id: attendance
+        for attendance in Attendance.objects.bulk_create(
+            Attendance(
+                registration=registration,
+                source=RecordSource.IMPORTED,
+                checked_in_at=arrivals[user_id] or event.starts_at,
+            )
+            for user_id, registration in registrations.items()
+            if registration.pk not in existing
+            and registration.status == Registration.Status.REGISTERED
+        )
+    }
+    return {
+        user_id: (
+            existing.get(registration.pk) or created.get(registration.pk),
+            registration.pk in created,
+        )
+        for user_id, registration in registrations.items()
+    }
+
+
 def _transition_status(locked: Event, actor: User, requested: str, *, audience: str) -> None:
     """Move an event through its lifecycle: draft, waiting for review, published, cancelled.
 

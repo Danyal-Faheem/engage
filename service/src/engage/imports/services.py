@@ -23,8 +23,9 @@ from engage.jobs.services import enqueue
 from engage.lti.models import LTIRegistration
 
 from .files import MAX_UPLOAD_BYTES, ImportFileError, sniff_format
+from .kinds import KINDS
 from .models import ImportBatch, ImportUpload
-from .records import KINDS
+from .people import identifies_by_address
 from .rows import import_fields
 
 IMPORT_PARSE_JOB = "imports.parse"
@@ -139,6 +140,15 @@ def create_batch(
     _require_staff(actor)
     if kind not in KINDS:
         raise ValidationError({"kind": "This kind of file cannot be imported."})
+    if identifies_by_address(login_provider):
+        raise ValidationError(
+            {
+                "login_provider": (
+                    "This sign-in identifies people by email address, which can be given to "
+                    "someone else later. Set a subject attribute for it first."
+                )
+            }
+        )
     if upload.size is None or upload.size > MAX_UPLOAD_BYTES:
         raise ValidationError(
             {"file": "This file is over 5 MB. Split it into smaller files."}, code="too_large"

@@ -10,7 +10,10 @@ from __future__ import annotations
 import logging
 import time
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import replace
+from itertools import groupby
+from operator import itemgetter
 from typing import Any
 from uuid import UUID
 
@@ -18,11 +21,14 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, InterfaceError, OperationalError, transaction
 from django.utils import timezone
 
+from engage.accounts.models import User
 from engage.audit.services import record
+from engage.organizations.models import Membership
 
 from .files import ImportFileError, Sheet, read_sheet
-from .models import ImportBatch, ImportRow, ImportUpload
-from .records import KINDS, Outcome, RowCheck
+from .kinds import KINDS
+from .models import ImportBatch, ImportKind, ImportRow, ImportUpload
+from .records import Outcome, RowCheck
 from .rows import RowCleaner, error, errors_from, suggest_mapping
 from .services import is_import_staff, locked_batch, queue_step
 
@@ -32,6 +38,8 @@ _Status = ImportBatch.Status
 # How long one apply job works before it queues the next, so that other jobs get their turn.
 APPLY_SECONDS = 60.0
 _ROWS_PER_INSERT = 1000
+# Their accounts stay locked until the group is done, so it must be short.
+_ROWS_PER_GROUP = 200
 
 _NOT_STAFF = "The person who started this is no longer campus staff. Ask a colleague to start it."
 _FAILURES: dict[str, str] = {
@@ -182,7 +190,9 @@ def _checked_rows(batch: ImportBatch, sheet: Sheet) -> list[ImportRow]:
                     "This row has more cells than columns. Check its quotation marks.",
                 )
             )
-        person = values.get("person_source_id", "")
+        person = values.get(
+            "source_id" if batch.kind == ImportKind.PEOPLE else "person_source_id", ""
+        )
         source_id = next(
             (values[f] for f in ("source_id", "club_source_id", "event_source_id") if f in values),
             "",
@@ -224,9 +234,17 @@ def _store_outcome(row: ImportRow, outcome: Outcome) -> None:
     row.target_ref = outcome.target_ref
 
 
-def _counts(actions: Mapping[str, int]) -> dict[str, int]:
-    """Return the number of rows for every action, zeros included."""
-    return {action.value: actions.get(action.value, 0) for action in ImportRow.Action}
+def _counts(batch: ImportBatch) -> dict[str, int]:
+    """Count the stored rows of a batch by action, and the officer seats that wait for staff."""
+    rows = ImportRow.objects.filter(batch=batch)
+    found = Counter(rows.order_by().values_list("action", flat=True))
+    counts = {action.value: found[action.value] for action in ImportRow.Action}
+    counts["officer_pending"] = rows.filter(
+        action=ImportRow.Action.CREATE,
+        values__role=Membership.Role.OFFICER,
+        values__left_on__isnull=True,
+    ).count()
+    return counts
 
 
 def validate_batch(payload: dict[str, Any]) -> None:
@@ -257,7 +275,7 @@ def validate_batch(payload: dict[str, Any]) -> None:
             return
         ImportRow.objects.filter(batch=owned).delete()
         ImportRow.objects.bulk_create(rows, batch_size=_ROWS_PER_INSERT)
-        owned.counts = _counts(Counter(row.action for row in rows))
+        owned.counts = _counts(owned)
         owned.status = _Status.VALIDATED
         owned.validated_at = timezone.now()
         owned.save(update_fields=["counts", "status", "validated_at"])
@@ -269,63 +287,116 @@ def _audited(batch: ImportBatch) -> dict[str, Any]:
     return {"kind": batch.kind, "source": batch.source_key, "counts": batch.counts}
 
 
-def _apply_row(batch_id: UUID, attempt: int, row_id: int) -> bool:
-    """Apply one row in its own transaction.
+class _GroupFailedError(Exception):
+    """Raised when rows that are applied together must be applied one at a time instead."""
 
-    The batch is locked first, and the row is read after that. A job that was taken over has the
+
+def _outcome(actor: User, batch: ImportBatch, row: ImportRow) -> Outcome:
+    """Apply one row and return what happened. A problem with the row makes it an error row.
+
+    A deadlock or a lost connection says nothing about the row, so it is raised.
+    """
+    try:
+        with transaction.atomic():
+            return KINDS[batch.kind].apply(actor, batch, row.values)
+    except (OperationalError, InterfaceError):
+        raise
+    except ValidationError as exc:
+        return Outcome(ImportRow.Action.ERROR, notes=errors_from(exc))
+    except IntegrityError:
+        clash = "This clashes with a record that was added at the same time. Import it again."
+        return Outcome(ImportRow.Action.ERROR, notes=[error("", "conflict", clash)])
+    except Exception as exc:
+        logger.error(
+            "Row %s of import %s failed (%s)", row.row_number, batch.pk, type(exc).__name__
+        )
+        failed = "This row could not be imported because of a technical problem."
+        return Outcome(ImportRow.Action.ERROR, notes=[error("", "failed", failed)])
+
+
+def _group_outcomes(actor: User, batch: ImportBatch, rows: Sequence[ImportRow]) -> list[Outcome]:
+    """Apply rows that belong together.
+
+    Raises:
+        _GroupFailedError: If one of them failed. Nothing of the group is kept then.
+    """
+    apply_group = KINDS[batch.kind].apply_group
+    if apply_group is None:
+        raise _GroupFailedError
+    try:
+        return apply_group(actor, batch, [row.values for row in rows])
+    except (OperationalError, InterfaceError):
+        raise
+    except Exception as exc:
+        raise _GroupFailedError from exc
+
+
+def _apply_rows(batch_id: UUID, attempt: int, row_ids: Sequence[int]) -> bool:
+    """Apply one row, or some rows that belong together, in one transaction.
+
+    The batch is locked first, and the rows are read after that. A job that was taken over has the
     same attempt number as the one that took over, so ``applied_at`` tells whether the other one
-    has already done this row.
-
-    A problem with the row makes it an error row. A deadlock or a lost connection says nothing
-    about the row, so it is raised and the whole job tries again.
+    has already done a row.
 
     Args:
         batch_id: The batch.
         attempt: The attempt number the job was queued with.
-        row_id: The row.
+        row_ids: The rows.
 
     Returns:
         False when the job no longer owns the batch and must stop.
+
+    Raises:
+        PermissionDenied: If the person who started the import is not campus staff any more.
+        _GroupFailedError: If several rows were given and one of them failed.
     """
     with transaction.atomic():
         batch = _owned(batch_id, attempt, _Status.APPLYING)
         if batch is None:
             return False
-        row = ImportRow.objects.filter(pk=row_id, applied_at__isnull=True).first()
-        if row is None:
-            return True
+        rows = list(
+            ImportRow.objects.filter(pk__in=row_ids, applied_at__isnull=True).order_by("row_number")
+        )
         actor = batch.applied_by
         if actor is None or not is_import_staff(actor):
             raise PermissionDenied(_NOT_STAFF)
-        try:
-            with transaction.atomic():
-                outcome = KINDS[batch.kind].apply(actor, batch, row.values)
-        except (OperationalError, InterfaceError):
-            raise
-        except ValidationError as exc:
-            outcome = Outcome(ImportRow.Action.ERROR, notes=errors_from(exc))
-        except IntegrityError:
-            clash = "This clashes with a record that was added at the same time. Import it again."
-            outcome = Outcome(ImportRow.Action.ERROR, notes=[error("", "conflict", clash)])
-        except Exception as exc:
-            logger.error("Row %s of import %s failed (%s)", row_id, batch_id, type(exc).__name__)
-            failed = "This row could not be imported because of a technical problem."
-            outcome = Outcome(ImportRow.Action.ERROR, notes=[error("", "failed", failed)])
-        _store_outcome(row, outcome)
-        row.applied_at = timezone.now()
-        row.save(update_fields=["action", "errors", "target_ref", "applied_at"])
+        outcomes = (
+            _group_outcomes(actor, batch, rows)
+            if len(rows) > 1
+            else [_outcome(actor, batch, row) for row in rows]
+        )
+        for row, outcome in zip(rows, outcomes, strict=True):
+            if row.action == outcome.action == ImportRow.Action.CREATE:
+                # What the check told staff about this new record is still true.
+                outcome = replace(outcome, notes=row.errors)
+            _store_outcome(row, outcome)
+            row.applied_at = timezone.now()
+        ImportRow.objects.bulk_update(rows, ["action", "errors", "target_ref", "applied_at"])
     return True
 
 
-def _rows_to_apply(batch_id: UUID) -> list[int]:
-    """Return the rows that are not done yet, in the order of the file."""
-    waiting = ImportRow.objects.filter(batch_id=batch_id, applied_at__isnull=True)
-    waiting = waiting.exclude(action=ImportRow.Action.ERROR).order_by("row_number")
-    return list(waiting.values_list("pk", flat=True))
+def _rows_to_apply(batch: ImportBatch) -> Iterator[list[int]]:
+    """Return the rows that are not done yet, in the lists that are applied together.
+
+    Each row is on its own, in the order of the file, unless the kind can apply several. Then the
+    rows with the same source id, such as the people at one event, go together.
+    """
+    waiting = ImportRow.objects.filter(batch=batch, applied_at__isnull=True).exclude(
+        action=ImportRow.Action.ERROR
+    )
+    if KINDS[batch.kind].apply_group is None:
+        for pk in list(waiting.order_by("row_number").values_list("pk", flat=True)):
+            yield [pk]
+        return
+    ordered = list(waiting.order_by("source_id", "row_number").values_list("source_id", "pk"))
+    for _source_id, group in groupby(ordered, key=itemgetter(0)):
+        pks = [pk for _source_id, pk in group]
+        for start in range(0, len(pks), _ROWS_PER_GROUP):
+            yield pks[start : start + _ROWS_PER_GROUP]
 
 
 def run_apply(payload: dict[str, Any]) -> None:
-    """Apply the checked rows, one transaction each, and queue the rest after about a minute.
+    """Apply the checked rows in short transactions, and queue the rest after about a minute.
 
     A job that is interrupted goes on with the rows that have no ``applied_at``.
 
@@ -334,7 +405,7 @@ def run_apply(payload: dict[str, Any]) -> None:
     """
     batch_id, attempt = _job(payload)
     stop_at = time.monotonic() + APPLY_SECONDS
-    for row_id in _rows_to_apply(batch_id):
+    for row_ids in _rows_to_apply(ImportBatch.objects.get(pk=batch_id)):
         if time.monotonic() >= stop_at:
             with transaction.atomic():
                 batch = _owned(batch_id, attempt, _Status.APPLYING)
@@ -342,7 +413,11 @@ def run_apply(payload: dict[str, Any]) -> None:
                     queue_step(batch, _Status.APPLYING)
             return
         try:
-            if not _apply_row(batch_id, attempt, row_id):
+            try:
+                still_owned = _apply_rows(batch_id, attempt, row_ids)
+            except _GroupFailedError:
+                still_owned = all(_apply_rows(batch_id, attempt, [row_id]) for row_id in row_ids)
+            if not still_owned:
                 return
         except PermissionDenied:
             _fail(batch_id, attempt, _Status.APPLYING, _NOT_STAFF)
@@ -351,8 +426,7 @@ def run_apply(payload: dict[str, Any]) -> None:
         batch = _owned(batch_id, attempt, _Status.APPLYING)
         if batch is None:
             return
-        actions = ImportRow.objects.filter(batch=batch).values_list("action", flat=True)
-        batch.counts = _counts(Counter(actions.order_by()))
+        batch.counts = _counts(batch)
         batch.status = _Status.APPLIED
         batch.applied_at = batch.finished_at = timezone.now()
         batch.save(update_fields=["counts", "status", "applied_at", "finished_at"])

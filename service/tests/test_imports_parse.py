@@ -418,7 +418,7 @@ def _sample(kind: str) -> dict[str, Any]:
         "status": "active",
         "contact_email": "chess@example.edu",
         "website_url": "https://example.edu",
-        "role": "member",
+        "role": "officer",
         "timezone": "America/New_York",
         "starts_at": "2024-09-01 18:00",
         "ends_at": "2024-09-01 20:00",
