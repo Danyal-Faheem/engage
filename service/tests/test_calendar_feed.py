@@ -211,3 +211,50 @@ def test_key_rotation_clears_a_copy_it_cannot_open_instead_of_failing(
     row = CalendarFeedToken.objects.get(user=learner, revoked_at__isnull=True)
     assert row.token_encrypted == ""
     assert "re-encrypted 0 stored secret(s)." in out.getvalue()
+
+
+# Rate limits for bad links.
+
+
+@pytest.mark.django_db
+def test_bad_links_share_one_budget_per_address(learner: User, settings: Any) -> None:
+    """Made-up, revoked and missing tokens from one address are counted together.
+
+    IPv6 addresses in one /64 count as one address. Another address has its own budget.
+    """
+    settings.ENGAGE_THROTTLE_CALENDAR_FEED_ADDRESS = "3/min"
+    revoked, _ = rotate_calendar_feed_token(learner)
+    rotate_calendar_feed_token(learner)
+    client = APIClient(REMOTE_ADDR="2001:db8:0:1::a")
+    assert client.get(f"{FEED_PATH}?token=made-up").status_code == 401
+    assert client.get(f"{FEED_PATH}?token={revoked}").status_code == 401
+    assert client.get(FEED_PATH).status_code == 401
+
+    neighbour = APIClient(REMOTE_ADDR="2001:db8:0:1::b")
+    refused = neighbour.get(f"{FEED_PATH}?token=another-made-up")
+
+    assert refused.status_code == 429
+    assert 1 <= int(refused["Retry-After"]) <= 60
+    elsewhere = APIClient(REMOTE_ADDR="2001:db8:0:2::a")
+    assert elsewhere.get(f"{FEED_PATH}?token=made-up").status_code == 401
+
+
+@pytest.mark.django_db
+def test_bad_links_never_stop_working_ones_from_the_same_address(
+    learner: User, settings: Any
+) -> None:
+    """A campus behind one address keeps its calendars when someone there sends bad links.
+
+    Working links use nothing from the address budget, and the public feeds keep their own.
+    """
+    settings.ENGAGE_PUBLIC_CALENDAR = True
+    settings.ENGAGE_THROTTLE_CALENDAR_FEED_ADDRESS = "1/min"
+    working, _ = rotate_calendar_feed_token(learner)
+    client = APIClient()
+    for _ in range(3):
+        assert client.get(f"{FEED_PATH}?token={working}").status_code == 200
+    assert client.get(f"{FEED_PATH}?token=made-up").status_code == 401
+    assert client.get(f"{FEED_PATH}?token=made-up").status_code == 429
+
+    assert client.get(f"{FEED_PATH}?token={working}").status_code == 200
+    assert client.get("/api/v1/calendar/campus.ics").status_code == 200

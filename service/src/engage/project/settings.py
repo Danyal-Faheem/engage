@@ -437,6 +437,11 @@ ENGAGE_THROTTLE_AUTH_LOGIN: str = _validated_rate("ENGAGE_THROTTLE_AUTH_LOGIN", 
 ENGAGE_THROTTLE_AUTH_CALLBACK: str = _validated_rate("ENGAGE_THROTTLE_AUTH_CALLBACK", "60/min")
 ENGAGE_THROTTLE_SAML_ACS: str = _validated_rate("ENGAGE_THROTTLE_SAML_ACS", "60/min")
 ENGAGE_THROTTLE_CALENDAR_FEED: str = _validated_rate("ENGAGE_THROTTLE_CALENDAR_FEED", "60/min")
+# Counts only personal feed requests refused for their token, so working links behind a shared
+# campus address never use it up.
+ENGAGE_THROTTLE_CALENDAR_FEED_ADDRESS: str = _validated_rate(
+    "ENGAGE_THROTTLE_CALENDAR_FEED_ADDRESS", "600/min"
+)
 ENGAGE_THROTTLE_EXPORT: str = _validated_rate("ENGAGE_THROTTLE_EXPORT", "5/hour")
 # Writes a signed-in person makes, counted per account. Attendance corrections are high on
 # purpose: an officer fixing a roster at the door must not be stopped.

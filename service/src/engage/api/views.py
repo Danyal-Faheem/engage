@@ -214,6 +214,7 @@ from engage.organizations.services import (
     visible_applications_for,
     visible_organizations_for,
 )
+from engage.project.ratelimit import check_rate_limit, rate_limit_client_key
 from engage.reports.services import (
     CAMPUS_CSV_TABLES,
     ORGANIZATION_CSV_TABLES,
@@ -652,7 +653,10 @@ class CalendarTokenRevokeView(APIView):
 
 
 class CalendarFeedTokenThrottle(FailOpenThrottleMixin, SimpleRateThrottle):
-    """Throttle external calendar feed requests per token hash (or IP when token is absent).
+    """Throttle external calendar feed requests per token hash.
+
+    ``UserCalendarFeedView`` runs it only for a token it knows, so a made-up token never gets a
+    budget, or a cache row, of its own.
 
     Fails open when the cache is unavailable (see ``FailOpenThrottleMixin``).
     """
@@ -665,12 +669,9 @@ class CalendarFeedTokenThrottle(FailOpenThrottleMixin, SimpleRateThrottle):
         return configured or super().get_rate()
 
     def get_cache_key(self, request: Request, view: Any) -> str | None:
-        """Build a stable cache key from the SHA-256 of ``?token=`` or the client IP."""
-        raw_token = request.query_params.get("token", "").strip()
-        if raw_token:
-            ident = f"token:{hashlib.sha256(raw_token.encode('utf-8')).hexdigest()}"
-        else:
-            ident = f"ip:{self.get_ident(request)}"
+        """Build a stable cache key from the SHA-256 of ``?token=``."""
+        raw_token = request.query_params.get("token", "")
+        ident = f"token:{hashlib.sha256(raw_token.encode('utf-8')).hexdigest()}"
         return self.cache_format % {"scope": self.scope, "ident": ident}
 
 
@@ -883,7 +884,8 @@ class UserCalendarFeedView(APIView):
     # Calendar clients send no session; the per-user feed token is the only credential.
     authentication_classes = []
     permission_classes = [AllowAny]
-    throttle_classes = [CalendarFeedTokenThrottle]
+    # ``get`` applies the limits, because which one counts depends on whether the token is known.
+    throttle_classes = []
     renderer_classes = [CalendarRenderer, JSONRenderer]
 
     @extend_schema(
@@ -906,13 +908,13 @@ class UserCalendarFeedView(APIView):
 
         Returns:
             HttpResponse with text/calendar content type or 401 error response.
+
+        Raises:
+            Throttled: When this link, or this address's budget for bad links, is used up.
         """
         raw_token = request.query_params.get("token")
         if not raw_token:
-            return Response(
-                {"detail": "Missing calendar feed token."},
-                status=status.HTTP_401_UNAUTHORIZED,
-            )
+            return self._refuse_token(request, "Missing calendar feed token.")
 
         token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
         feed_token = (
@@ -923,11 +925,11 @@ class UserCalendarFeedView(APIView):
             or not feed_token.is_active
             or not secrets.compare_digest(feed_token.token_hash, token_hash)
         ):
-            return Response(
-                {"detail": "Invalid or revoked calendar feed token."},
-                status=status.HTTP_401_UNAUTHORIZED,
-            )
+            return self._refuse_token(request, "Invalid or revoked calendar feed token.")
 
+        throttle = CalendarFeedTokenThrottle()
+        if not throttle.allow_request(request, self):
+            self.throttled(request, throttle.wait() or 0.0)
         user = feed_token.user
         if not user.is_active:
             return Response(
@@ -956,6 +958,31 @@ class UserCalendarFeedView(APIView):
         response = HttpResponse(feed_bytes, content_type="text/calendar; charset=utf-8")
         response["Cache-Control"] = "private, no-cache, no-store, must-revalidate"
         return response
+
+    def _refuse_token(self, request: Request, detail: str) -> Response:
+        """Answer 401 for a missing, unknown or revoked token, counted per client address.
+
+        Requests with a working link never count here and are never refused for it. So nobody can
+        stop the other calendars behind a shared campus address by sending bad links.
+
+        Args:
+            request: The incoming HTTP request.
+            detail: Why the token was refused.
+
+        Returns:
+            The 401 response.
+
+        Raises:
+            Throttled: When this address has used up its budget for bad links.
+        """
+        allowed, retry_after = check_rate_limit(
+            "calendar_feed_address",
+            rate_limit_client_key(request._request),
+            settings.ENGAGE_THROTTLE_CALENDAR_FEED_ADDRESS,
+        )
+        if not allowed:
+            self.throttled(request, retry_after)
+        return Response({"detail": detail}, status=status.HTTP_401_UNAUTHORIZED)
 
 
 def _require_public_calendar() -> None:

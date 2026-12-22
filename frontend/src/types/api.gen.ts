@@ -1491,6 +1491,9 @@ export interface paths {
      *
      *     Returns:
      *         HttpResponse with text/calendar content type or 401 error response.
+     *
+     *     Raises:
+     *         Throttled: When this link, or this address's budget for bad links, is used up.
      */
     get: operations["me_calendar.ics_retrieve"];
     put?: never;
