@@ -12,6 +12,8 @@ import { ImportBatchPage } from "./ImportBatchPage";
 let batch: ImportBatch;
 let rows: ImportRow[];
 let refusal: { status: number; body: unknown } | null;
+/** Whether a step reaches the server but its answer does not come back. */
+let isAnswerLost: boolean;
 let requests: { method: string; path: string; body: unknown }[];
 
 /** The status that a step leads to. */
@@ -47,6 +49,7 @@ function stubApi(): void {
     if (method !== "GET") {
       const step = path.split("/")[1] ?? "";
       batch = { ...batch, ...AFTER_STEP[step] };
+      if (isAnswerLost) throw new TypeError("Failed to fetch");
       return Response.json(batch, { status: 202 });
     }
     return Response.json(batch);
@@ -71,6 +74,7 @@ function polls(): number {
 beforeEach(() => {
   requests = [];
   refusal = null;
+  isAnswerLost = false;
   rows = [
     {
       row_number: 4,
@@ -303,6 +307,20 @@ describe("the steps of an import", () => {
       "Name (column: Club name) Changes",
       "Category (category)",
     ]);
+  });
+
+  it("does not say that it failed when only the answer was lost", async () => {
+    open({});
+    await userEvent.click(await screen.findByRole("button", { name: "Apply import" }));
+    isAnswerLost = true;
+    await userEvent.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Apply import" }),
+    );
+
+    expect(await screen.findByText("Importing")).toBeVisible();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.queryByText("That did not work")).toBeNull();
+    expect(screen.queryByText("This import changed in the meantime")).toBeNull();
   });
 
   it("names the system, the file and the sign-in before it creates accounts", async () => {

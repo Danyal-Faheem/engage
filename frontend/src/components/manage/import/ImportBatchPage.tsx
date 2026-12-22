@@ -177,6 +177,9 @@ const Batch: React.FC<BatchProps> = ({ batch, isUpToDate }) => {
         const now = importStage(latest);
         isOwnStep.current =
           now !== shown.current.stage || latest.validated_at !== shown.current.validatedAt;
+        // The step can be done when only its answer was lost. The new stage then says enough.
+        const isRefused = error instanceof ApiError && error.status < 500;
+        if (!isRefused && now !== stage) return;
         // The server names only a new check, but a colleague can also have applied the import.
         const isTaken =
           next.action === "apply" &&
