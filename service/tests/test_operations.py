@@ -33,6 +33,7 @@ from engage.connectors.models import (
     SyncJob,
 )
 from engage.events.models import CheckInAttempt, Event
+from engage.health.install_checks import check_proxy_ssl
 from engage.identity.models import LoginProvider, OAuthAttempt
 from engage.lti.models import (
     DeepLinkSession,
@@ -266,8 +267,8 @@ def test_doctor_postgres_superuser_warns(monkeypatch: pytest.MonkeyPatch) -> Non
     """Test doctor issues warning if PostgreSQL user is superuser."""
     monkeypatch.setattr(connection, "vendor", "postgresql")
     monkeypatch.setattr(
-        "engage.accounts.management.commands.engage_doctor.Command._is_postgres_superuser",
-        lambda self: True,
+        "engage.health.install_checks.is_postgres_superuser",
+        lambda: True,
     )
 
     out = io.StringIO()
@@ -362,23 +363,18 @@ def test_doctor_proxy_warning_skips_only_debug_plain_http(
     A DEBUG install on plain http has no proxy in front (the dev stack publishes the runserver
     port directly), so a missing header is expected there. Every other install still warns.
     """
-    from engage.accounts.management.commands.engage_doctor import Command
-
     monkeypatch.setattr(settings, "DEBUG", debug)
     monkeypatch.setattr(settings, "ENGAGE_PUBLIC_BASE_URL", base_url)
     monkeypatch.setattr(settings, "SECURE_PROXY_SSL_HEADER", None)
-    out = io.StringIO()
-    command = Command(stdout=out, no_color=True)
 
-    command.check_proxy_ssl()
+    [result] = check_proxy_ssl()
 
     if expect_warning:
-        assert command.warn_count == 1
-        assert "[WARN] SECURE_PROXY_SSL_HEADER is None" in out.getvalue()
+        assert result.level == "warn"
+        assert result.command.startswith("SECURE_PROXY_SSL_HEADER is None")
     else:
-        assert command.warn_count == 0
-        assert command.ok_count == 1
-        assert "SECURE_PROXY_SSL_HEADER is unset" in out.getvalue()
+        assert result.level == "ok"
+        assert "SECURE_PROXY_SSL_HEADER is unset" in result.command
 
 
 @pytest.mark.django_db
@@ -1722,8 +1718,8 @@ def test_doctor_strict_fails_on_insecure_local_alone(
     monkeypatch.setattr(settings, "ENGAGE_PUBLIC_BASE_URL", "https://engage.example.edu")
     monkeypatch.setattr(settings, "ENGAGE_INSECURE_LOCAL", True)
     monkeypatch.setattr(
-        "engage.accounts.management.commands.engage_doctor.Command._is_postgres_superuser",
-        lambda self: False,
+        "engage.health.install_checks.is_postgres_superuser",
+        lambda: False,
     )
 
     out = io.StringIO()
@@ -1888,15 +1884,15 @@ def test_doctor_notes_production_rate_limits_on_a_non_atomic_cache(
     """
     monkeypatch.setattr(settings, "DEBUG", debug)
     monkeypatch.setattr(
-        "engage.accounts.management.commands.engage_doctor.Command._is_postgres_superuser",
-        lambda self: False,
+        "engage.health.install_checks.is_postgres_superuser",
+        lambda: False,
     )
     monkeypatch.setattr(
         settings, "SECRET_KEY", "a-very-long-and-secure-random-secret-key-123456789"
     )
     monkeypatch.setattr(settings, "SECURE_PROXY_SSL_HEADER", ("HTTP_X_FORWARDED_PROTO", "https"))
     monkeypatch.setattr(
-        "engage.accounts.management.commands.engage_doctor.database_cache_status",
+        "engage.health.install_checks.database_cache_status",
         lambda: {"table": "engage_cache", "present": True},
     )
     if debug:  # Debug mode on a public address warns on its own.

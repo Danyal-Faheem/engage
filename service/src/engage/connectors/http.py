@@ -122,6 +122,20 @@ NO_SECRET_HINT = (
 )
 
 
+def operator_hint(message: str) -> str:
+    """Return the fixed advice that a failure message repeats, such as "The LMS address is private".
+
+    The rest of a message can hold a word that the LMS sent, so a browser gets only this advice.
+
+    Args:
+        message: Message of a ConnectorHttpError, or a text that contains one.
+
+    Returns:
+        The advice, or an empty string when the message has none.
+    """
+    return next((hint for _code, hint in _GUARD_FAILURES.values() if hint in message), "")
+
+
 def endpoint_template(method: str, path_or_url: str) -> str:
     """Return "METHOD /path" with the query string dropped and identifiers masked.
 
