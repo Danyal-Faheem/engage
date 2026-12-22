@@ -270,6 +270,22 @@ def test_a_past_event_is_published_history_without_a_check_in_code(staff: User) 
     assert not event.series_id
 
 
+def test_an_event_keeps_the_time_zone_that_its_check_used(staff: User, settings: Any) -> None:
+    """Staff reviewed the times in that zone, so a correction since then needs a new check."""
+    settings.TIME_ZONE = "Asia/Dubai"
+    run(staff, "clubs", CLUB)
+    batch = check(staff, "events", EVENT, {**EVENT, "source_id": "e-2", "timezone": ""})
+    zones = [row.values["timezone"] for row in batch.rows.order_by("row_number")]
+    assert zones == ["America/New_York", "Asia/Dubai"]
+    settings.TIME_ZONE = "UTC"
+
+    apply(staff, batch)
+
+    event = Event.objects.get(timezone="Asia/Dubai")
+    assert event.starts_at == datetime(2024, 4, 1, 14, tzinfo=UTC)
+    assert Event.objects.count() == 2
+
+
 def test_event_rows_that_cannot_be_imported_say_why(staff: User) -> None:
     run(staff, "clubs", CLUB, {"source_id": "c-2", "name": "Gone"})
     Organization.objects.filter(name="Gone").delete()

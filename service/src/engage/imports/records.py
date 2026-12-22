@@ -12,7 +12,6 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, TypeVar
 
-from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db.models import Model
 from django.utils import timezone
@@ -303,17 +302,12 @@ def check_events(batch: ImportBatch, rows: Iterable[Mapping[str, Any]]) -> RowCh
 
 
 def _event_fields(values: Mapping[str, Any], imported: Mapping[str, Any]) -> dict[str, Any]:
-    """Return the event fields of a row, or refuse a row that moves an event to another club.
-
-    A row without a time zone has that of the campus, because its times were read in it. So a file
-    that is imported again after the campus zone was corrected corrects its events too.
-    """
+    """Return the event fields of a row, or refuse a row that moves an event to another club."""
     if imported and imported["club_source_id"] != values["club_source_id"]:
         raise refusal(
             "club_source_id", "changed", "This event was imported for another club before."
         )
-    fields = {k: v for k, v in values.items() if k not in {"source_id", "club_source_id"}}
-    return {"timezone": settings.TIME_ZONE, **fields}
+    return {k: v for k, v in values.items() if k not in {"source_id", "club_source_id"}}
 
 
 def apply_event(actor: User, batch: ImportBatch, values: Mapping[str, Any]) -> Outcome:

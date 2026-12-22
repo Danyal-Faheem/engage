@@ -12,6 +12,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, time
 from typing import Any
 
+from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime
@@ -230,9 +231,13 @@ class EventRowSerializer(serializers.Serializer[Any]):
     category = ChoiceCell(Event.Category.choices, required=False)
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        """Place the times in the row's zone, or in the campus zone when it has none."""
-        name = attrs.get("timezone")
-        zone = _zone_for(name) if name else timezone.get_default_timezone()
+        """Place the times in the row's zone, or in the campus zone when it has none.
+
+        The zone is always stored with the times. So the event gets the one that the check used,
+        and a file that is imported again after the campus zone was corrected corrects it.
+        """
+        attrs["timezone"] = attrs.get("timezone") or settings.TIME_ZONE
+        zone = _zone_for(attrs["timezone"])
         for field in ("starts_at", "ends_at"):
             moment: datetime = attrs[field]
             if timezone.is_naive(moment):
