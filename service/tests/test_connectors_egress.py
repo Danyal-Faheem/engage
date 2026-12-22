@@ -122,6 +122,22 @@ def test_public_url_with_a_private_address_is_refused(
     assert resolver.call_count == 1
 
 
+def test_internal_url_with_a_link_local_address_is_refused_with_its_own_reason(
+    make_connector: MakeConnector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An internal URL cannot reach a cloud metadata service, and the hint does not suggest one."""
+    _resolve_to(monkeypatch, "169.254.169.254")
+    connector = make_connector(Connector.Kind.OPENEDX, "https://lms.example.edu", "http://lms:8000")
+    with (
+        mock.patch("engage.http_guard._connection_pool") as pool,
+        pytest.raises(ConnectorHttpError) as error,
+    ):
+        get_adapter(connector).get_course("2")
+    assert error.value.error_code == "forbidden"
+    assert error.value.detail().startswith("The internal URL has a link-local address")
+    assert pool.call_count == 0
+
+
 @pytest.mark.parametrize("kind", KINDS)
 def test_internal_url_may_be_private_and_plain_http(
     kind: str, make_connector: MakeConnector, local_server: Callable[..., LocalServer]

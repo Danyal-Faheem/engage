@@ -454,6 +454,8 @@ def test_public_addresses_are_accepted(address: str) -> None:
         "fe80::1%eth0",
         "fc00::1",
         "fd12:3456::1",
+        "fec0::1",  # site-local
+        "feff::1",
         "ff02::1",
         "::ffff:127.0.0.1",  # IPv4-mapped loopback
         "::ffff:10.0.0.1",
@@ -486,6 +488,38 @@ def test_resolve_pinned_dedups_caps_and_can_allow_private(monkeypatch: pytest.Mo
 
     _resolves_to(monkeypatch, "127.0.0.1")
     assert resolve_pinned(HOST, 443, allow_private=True) == ["127.0.0.1"]
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "169.254.169.254",
+        "169.254.0.1",
+        "fe80::1",
+        "febf::1",
+        "::ffff:169.254.169.254",
+        "64:ff9b::a9fe:a9fe",
+        "2002:a9fe:a9fe::",
+    ],
+)
+def test_link_local_addresses_are_refused_even_when_private_ones_are_allowed(
+    monkeypatch: pytest.MonkeyPatch, address: str
+) -> None:
+    """Cloud metadata services live there, so an internal URL never reaches them."""
+    for answer in ([address], ["10.0.0.5", address]):
+        _resolves_to(monkeypatch, *answer)
+        with pytest.raises(GuardError) as error:
+            resolve_pinned(HOST, 80, allow_private=True)
+        assert error.value.reason == http_guard.REASON_HOST_REFUSED
+
+
+@pytest.mark.parametrize("address", ["10.0.0.5", "fd12:3456::1", "fec0::1", "127.0.0.1", "::1"])
+def test_other_private_addresses_are_accepted_when_allowed(
+    monkeypatch: pytest.MonkeyPatch, address: str
+) -> None:
+    """The internal URL still reaches every ordinary private address."""
+    _resolves_to(monkeypatch, address)
+    assert resolve_pinned(HOST, 80, allow_private=True) == [address]
 
 
 def test_resolve_pinned_reports_an_unresolvable_host(monkeypatch: pytest.MonkeyPatch) -> None:

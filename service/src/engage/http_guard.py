@@ -424,12 +424,43 @@ def _embedded_ipv4(ip: ipaddress.IPv6Address) -> ipaddress.IPv4Address | None:
     return None
 
 
+def _parse_address(address: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Parse an IP address and unwrap the IPv4 address that an IPv6 one may carry.
+
+    Args:
+        address: Textual IPv4 or IPv6 address. An IPv6 zone suffix (``%eth0``) is ignored.
+
+    Returns:
+        The address that a connection would reach, or None if the text is not an address.
+    """
+    try:
+        ip = ipaddress.ip_address(address.split("%", 1)[0])
+    except ValueError:
+        return None
+    if isinstance(ip, ipaddress.IPv6Address):
+        return _embedded_ipv4(ip) or ip
+    return ip
+
+
+def _is_link_local(address: str) -> bool:
+    """Say whether an address is link-local, which is where cloud metadata services live.
+
+    Args:
+        address: Textual IPv4 or IPv6 address.
+
+    Returns:
+        True for 169.254.0.0/16 and fe80::/10, also when an IPv6 address wraps one.
+    """
+    ip = _parse_address(address)
+    return ip is not None and ip.is_link_local
+
+
 def is_public_address(address: str) -> bool:
     """Decide whether an IP address is a routable public unicast address.
 
-    Loopback, private, link-local, multicast, unspecified, reserved, carrier-grade NAT and
-    documentation ranges are all refused, and so is an IPv6 address that wraps one of those
-    IPv4 addresses (``::ffff:127.0.0.1``, 6to4, NAT64).
+    Loopback, private, link-local, site-local, multicast, unspecified, reserved, carrier-grade
+    NAT and documentation ranges are all refused, and so is an IPv6 address that wraps one of
+    those IPv4 addresses (``::ffff:127.0.0.1``, 6to4, NAT64).
 
     Args:
         address: Textual IPv4 or IPv6 address. An IPv6 zone suffix (``%eth0``) is ignored.
@@ -437,14 +468,9 @@ def is_public_address(address: str) -> bool:
     Returns:
         True only if the address is public.
     """
-    try:
-        ip = ipaddress.ip_address(address.split("%", 1)[0])
-    except ValueError:
+    ip = _parse_address(address)
+    if ip is None or (isinstance(ip, ipaddress.IPv6Address) and ip.is_site_local):
         return False
-    if isinstance(ip, ipaddress.IPv6Address):
-        embedded = _embedded_ipv4(ip)
-        if embedded is not None:
-            return is_public_address(str(embedded))
     return bool(
         ip.is_global
         and not (
@@ -463,19 +489,21 @@ def resolve_pinned(host: str, port: int, *, allow_private: bool = False) -> list
 
     Every answer must be public. A host with one public and one internal address is refused, not
     filtered, because a caller that picks an address later could be steered to the internal one.
+    A link-local answer is refused whatever the caller allows: no LMS has such an address, and
+    cloud servers hand out credentials there.
 
     Args:
         host: Host name or IP literal from parse_target.
         port: Port, used only to shape the lookup.
-        allow_private: Skip the public-address check. Take it from ``egress_policy_for`` or a
-            DEBUG check.
+        allow_private: Also accept loopback and private addresses. Take it from
+            ``egress_policy_for`` or a DEBUG check.
 
     Returns:
         The vetted addresses, in resolver order, de-duplicated and capped.
 
     Raises:
         GuardError: With REASON_UNRESOLVABLE if the host does not resolve, or REASON_HOST_REFUSED
-            if any address is not public.
+            if any address is not allowed.
     """
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
@@ -490,6 +518,8 @@ def resolve_pinned(host: str, port: int, *, allow_private: bool = False) -> list
             addresses.append(address)
     if not addresses:
         raise GuardError(REASON_UNRESOLVABLE)
+    if any(_is_link_local(address) for address in addresses):
+        raise GuardError(REASON_HOST_REFUSED)
     if not allow_private and not all(is_public_address(address) for address in addresses):
         raise GuardError(REASON_HOST_REFUSED)
     return addresses[:MAX_PINNED_ADDRESSES]

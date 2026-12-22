@@ -62,6 +62,8 @@ _NUMERIC_SEGMENT = re.compile(r"\d+")
 # Refused before the guard runs. The guard itself reports plain http as REASON_URL, which does not
 # tell an operator what is wrong.
 _PLAIN_HTTP = "plain_http"
+# A refused address although this connector may use private ones, so it is a link-local one.
+_LINK_LOCAL = "link_local"
 # The error code and the hint for an operator, by the reason a guarded request failed. Hints are
 # stored on sync jobs, so they are fixed text with nothing from the request.
 _GUARD_FAILURES: dict[str, tuple[str, str]] = {
@@ -69,6 +71,11 @@ _GUARD_FAILURES: dict[str, tuple[str, str]] = {
         "forbidden",
         "The LMS address is private. Set the internal URL on this connector. "
         "It can be the same as the base URL.",
+    ),
+    _LINK_LOCAL: (
+        "forbidden",
+        "The internal URL has a link-local address (169.254.x.x or fe80::), and Engage never "
+        "connects to those. Use another address of the LMS.",
     ),
     _PLAIN_HTTP: (
         "forbidden",
@@ -699,17 +706,22 @@ class ConnectorHttpClient:
         if not policy.allow_http and parse_target(target_url, allow_http=True).scheme == "http":
             raise GuardError(_PLAIN_HTTP)
         deadline = max(TOTAL_DEADLINE_SECONDS, self.timeout[0] + self.timeout[1] + 10.0)
-        guarded_resp = guarded_request(
-            method.upper(),
-            target_url,
-            max_bytes=self.max_bytes,
-            headers=send_headers,
-            body=body_bytes,
-            allow_http=policy.allow_http,
-            allow_private=policy.allow_private,
-            timeout=self.timeout,
-            total_deadline=deadline,
-        )
+        try:
+            guarded_resp = guarded_request(
+                method.upper(),
+                target_url,
+                max_bytes=self.max_bytes,
+                headers=send_headers,
+                body=body_bytes,
+                allow_http=policy.allow_http,
+                allow_private=policy.allow_private,
+                timeout=self.timeout,
+                total_deadline=deadline,
+            )
+        except GuardError as err:
+            if err.reason == REASON_HOST_REFUSED and policy.allow_private:
+                raise GuardError(_LINK_LOCAL) from None
+            raise
         resp = requests.Response()
         resp.status_code = guarded_resp.status_code
         resp.headers = requests.structures.CaseInsensitiveDict(guarded_resp.headers)
