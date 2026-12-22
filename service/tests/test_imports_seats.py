@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 from django.core.exceptions import PermissionDenied
-from django.db import connection
+from django.db import DatabaseError, connection
 from django.db.models import QuerySet
 from django.utils import timezone
 
@@ -18,6 +18,7 @@ from engage.audit.models import AuditEvent
 from engage.identity.adapters.base import Profile
 from engage.identity.models import LoginProvider, ProviderAccount
 from engage.identity.services import resolve_provider_user
+from engage.imports import services
 from engage.imports.models import ImportedSeat, ImportRow
 from engage.imports.services import decide_seats
 from engage.integrations.models import WebhookEndpoint, WebhookEventType
@@ -213,6 +214,41 @@ def test_one_seat_that_is_skipped_does_not_stop_the_next(staff: User, club: Orga
     assert (_decided(first)[0], _decided(second)[0]) == ("skipped", "appointed")
     changes: Any = AuditEvent.objects.get(action="import.seats_decided").changes
     assert changes == {"skipped": 1, "appointed": 1}
+
+
+@pytest.mark.parametrize("connection_is_gone", [False, True])
+def test_one_seat_that_fails_waits_and_does_not_stop_the_next(
+    staff: User,
+    club: Organization,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    connection_is_gone: bool,
+) -> None:
+    """The seats before it are saved, so an error would tell staff that nothing was."""
+    run(staff, "memberships", OFFICER, {**OFFICER, "person_source_id": "p-2"})
+    first, second = ImportedSeat.objects.order_by("pk")
+
+    def fail_for_one(actor: User, membership: Membership, **seat: Any) -> Membership:
+        if membership.pk == first.membership_id:
+            appoint_officer(actor, membership, **seat)
+            raise DatabaseError(membership.user.display_name)
+        return appoint_officer(actor, membership, **seat)
+
+    monkeypatch.setattr(services, "appoint_officer", fail_for_one)
+    if connection_is_gone:
+        monkeypatch.setattr(connection, "is_usable", lambda: False)
+        with pytest.raises(DatabaseError):
+            decide_seats(staff, [first.pk, second.pk], approve=True)
+        assert _decided(second)[0] == "pending"
+        return
+
+    assert decide_seats(staff, [first.pk, second.pk], approve=True) == 1
+
+    assert (_decided(first)[0], _decided(second)[0]) == ("pending", "appointed")
+    first.membership.refresh_from_db()
+    assert first.membership.role == "member"
+    assert f"seat {first.pk}" in caplog.text
+    assert "KHAN" not in caplog.text
 
 
 def test_a_seat_disappears_with_an_erased_person(staff: User, club: Organization) -> None:
