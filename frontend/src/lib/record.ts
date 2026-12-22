@@ -148,6 +148,16 @@ export function shareExpiryLabel(expiresOn: string, locale?: string): string {
 }
 
 /**
+ * Says whether a share link shows unlisted clubs and members-only events.
+ *
+ * @param includeUnlisted - The choice stored with the link.
+ * @returns The line shown with the link.
+ */
+export function shareContentsLabel(includeUnlisted: boolean): string {
+  return `${includeUnlisted ? "Includes" : "Leaves out"} unlisted clubs and members-only events`;
+}
+
+/**
  * Builds the full share URL from the path the server returned.
  *
  * @param path - The path, "/record/<token>".

@@ -14,6 +14,7 @@ import { requestErrorMessage } from "../../lib/api";
 import {
   formatRecordDay,
   SHARE_EXPIRY_CHOICES,
+  shareContentsLabel,
   shareExpiryLabel,
   shareUrlFor,
 } from "../../lib/record";
@@ -33,6 +34,7 @@ interface NewLink {
   id: string;
   url: string;
   expiresOn: string;
+  includeUnlisted: boolean;
 }
 
 /** Props for {@link RecordShareSection}. */
@@ -71,6 +73,7 @@ export const RecordShareSection: React.FC<RecordShareSectionProps> = ({ classNam
             id: link.id,
             url: shareUrlFor(link.path, window.location.origin),
             expiresOn: link.expires_on,
+            includeUnlisted: link.include_unlisted,
           }),
       },
     );
@@ -148,6 +151,7 @@ export const RecordShareSection: React.FC<RecordShareSectionProps> = ({ classNam
             </a>
             <span className="text-small text-muted">{shareExpiryLabel(newLink.expiresOn)}</span>
           </div>
+          <p className="text-small text-muted">{shareContentsLabel(newLink.includeUnlisted)}</p>
           {copyFailed && (
             <p role="alert" className="text-small text-danger-text">
               Could not copy to clipboard.
@@ -239,8 +243,7 @@ export const RecordShareSection: React.FC<RecordShareSectionProps> = ({ classNam
                   <p className="text-body text-text">{shareExpiryLabel(share.expires_on)}</p>
                   <p className="text-small text-muted">Made {formatRecordDay(share.created_on)}</p>
                   <p className="text-small text-muted">
-                    {share.include_unlisted ? "Includes" : "Leaves out"} unlisted clubs and
-                    members-only events
+                    {shareContentsLabel(share.include_unlisted)}
                   </p>
                 </div>
                 <Button variant="tertiary" onClick={() => setRevokeTarget(share)}>

@@ -25,7 +25,11 @@ describe("RecordShareSection", () => {
   it("leaves unlisted clubs out unless the student ticks the box", async () => {
     const createShare = vi
       .spyOn(api.record, "createShare")
-      .mockResolvedValue({ ...share, path: "/record/token" });
+      .mockImplementation(async ({ include_unlisted }) => ({
+        ...share,
+        include_unlisted,
+        path: "/record/token",
+      }));
     const user = userEvent.setup();
     renderWithProviders(<RecordShareSection />);
 
@@ -34,10 +38,13 @@ describe("RecordShareSection", () => {
     await user.click(screen.getByRole("button", { name: "Make link" }));
     await screen.findByText("Your new link");
     expect(createShare).toHaveBeenLastCalledWith({ expires_in_days: 30, include_unlisted: false });
+    expect(screen.getByText("Leaves out unlisted clubs and members-only events")).toBeVisible();
 
     await user.click(includeUnlisted());
+    // The box is for the next link. The one just made still says what it shows.
+    expect(screen.getByText("Leaves out unlisted clubs and members-only events")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Make link" }));
-    await vi.waitFor(() => expect(createShare).toHaveBeenCalledTimes(2));
+    await screen.findByText("Includes unlisted clubs and members-only events");
     expect(createShare).toHaveBeenLastCalledWith({ expires_in_days: 30, include_unlisted: true });
   });
 
