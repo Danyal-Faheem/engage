@@ -94,7 +94,8 @@ export interface FormFooterProps {
 
 /**
  * Sticky footer holding Cancel and the form's one primary action. It pads for the device safe area
- * and sets `scroll-padding-bottom` on the document so a focused field is never hidden behind it.
+ * and sets `scroll-padding-bottom` on the document so a focused field is never hidden behind it. It
+ * has the colour of the page, and its buttons are as tall as the primary one.
  *
  * @param props - Actions and optional note.
  * @returns The footer bar.
@@ -123,12 +124,12 @@ export const FormFooter: React.FC<FormFooterProps> = ({ children, note, classNam
     <div
       ref={ref}
       className={cn(
-        "sticky bottom-0 z-20 flex flex-wrap items-center justify-between gap-3 border-t border-border bg-surface pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]",
+        "sticky bottom-0 z-20 flex flex-wrap items-center justify-between gap-3 border-t border-border bg-surface-subtle pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]",
         className,
       )}
     >
       <div className="min-w-0 text-small text-muted">{note}</div>
-      <div className="flex items-center gap-2">{children}</div>
+      <div className="flex gap-2">{children}</div>
     </div>
   );
 };
