@@ -211,6 +211,7 @@ Engage supports both self-service personal data export/deletion and operator era
     python service/manage.py shell -c 'from engage.organizations.models import OrganizationApplication; print(OrganizationApplication.objects.filter(advisor_email__iexact="advisor@example.edu").update(advisor_name="", advisor_email=""))'
     ```
 
+  - **Imported clubs:** a club's contact address can come from an import file. An erasure clears it on the club and in the stored import data, so the same source ID never gets it again. The file itself is out of reach. Before staff import a file again, they must remove the address of an erased person from it, or a new club in the file gets that address.
   - **Accounts erased before v0.4.0** have no address left to compare with, so an address they left in these fields is still there. This lists the contact emails of all clubs. Clear the ones that belonged to an erased person, on the club's page in Django admin. For advisors, look through the club applications there, which show the advisor's name and address, and clear one with the command above.
 
     ```bash
