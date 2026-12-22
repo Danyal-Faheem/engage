@@ -3,6 +3,7 @@ engage-job:
   environment:
     DJANGO_SECRET_KEY: "{{ ENGAGE_SECRET_KEY }}"
     ENGAGE_SECRETS_KEY: "{{ ENGAGE_SECRETS_KEY }}"
+    ENGAGE_TIME_ZONE: "{{ ENGAGE_TIME_ZONE }}"
     DJANGO_DEBUG: "0"
     # Local Engage is served through Caddy, so the init job's doctor must trust the proxy header
     # just as the web service does.
