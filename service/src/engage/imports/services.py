@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 from collections import Counter
 from collections.abc import Iterable, Mapping
+from datetime import datetime
 from pathlib import PurePath
 from typing import Any, Protocol
 from uuid import UUID
@@ -84,7 +85,13 @@ def job_key(status: ImportBatch.Status, batch_id: UUID, attempt: int) -> str:
     return f"{_JOBS[status]}:{batch_id}:{attempt}"
 
 
-def queue_step(batch: ImportBatch, status: ImportBatch.Status) -> ImportBatch:
+def queue_step(
+    batch: ImportBatch,
+    status: ImportBatch.Status,
+    *,
+    not_before: datetime | None = None,
+    **extra: str,
+) -> ImportBatch:
     """Move a locked batch to a working status and queue the job that does the work.
 
     The attempt number goes up each time. A job that was queued before then finds another number
@@ -93,6 +100,8 @@ def queue_step(batch: ImportBatch, status: ImportBatch.Status) -> ImportBatch:
     Args:
         batch: The locked batch.
         status: ``reading``, ``validating`` or ``applying``.
+        not_before: When the job may start. At once when omitted.
+        **extra: What else the job needs to know.
 
     Returns:
         The saved batch.
@@ -104,8 +113,9 @@ def queue_step(batch: ImportBatch, status: ImportBatch.Status) -> ImportBatch:
     batch.save()
     enqueue(
         _JOBS[status],
-        {"batch_id": str(batch.pk), "attempt": batch.attempt},
+        {"batch_id": str(batch.pk), "attempt": batch.attempt, **extra},
         dedupe_key=job_key(status, batch.pk, batch.attempt),
+        not_before=not_before,
     )
     return batch
 
@@ -258,7 +268,7 @@ def set_mapping(actor: User, batch: ImportBatch, mapping: Mapping[str, str]) -> 
     """Choose which column is which field, and queue the check of the rows.
 
     Args:
-        actor: Campus staff member.
+        actor: Campus staff member. The rows are checked in their name.
         batch: A batch whose columns were read.
         mapping: Column name to field. An empty field leaves the column out.
 
@@ -278,7 +288,7 @@ def set_mapping(actor: User, batch: ImportBatch, mapping: Mapping[str, str]) -> 
         raise ValidationError("This file has not been read yet.")
     locked.mapping = _checked_mapping(locked, mapping)
     locked.validated_at = None
-    return queue_step(locked, _Status.VALIDATING)
+    return queue_step(locked, _Status.VALIDATING, actor_id=str(actor.pk))
 
 
 @transaction.atomic
@@ -406,7 +416,10 @@ def _seat_refusal(actor: User, member: User, membership: Membership, seat: Impor
 
 @transaction.atomic
 def cancel_batch(actor: User, batch: ImportBatch) -> ImportBatch:
-    """Stop an import that has not started writing, and delete its file.
+    """Give up an import that is not running, and delete its file.
+
+    This undoes nothing. When the import failed half-way, the rows it had written stay, and
+    ``counts`` says how many there are.
 
     Args:
         actor: Campus staff member.
@@ -440,5 +453,9 @@ def cancel_locked(batch: ImportBatch, *, actor: User | None) -> None:
     batch.finished_at = timezone.now()
     batch.save(update_fields=["status", "finished_at"])
     ImportUpload.objects.filter(pk=batch.pk).delete()
-    changes: dict[str, Any] = {"kind": batch.kind, "source": batch.source_key}
+    changes: dict[str, Any] = {
+        "kind": batch.kind,
+        "source": batch.source_key,
+        "written": batch.counts.get("written", 0),
+    }
     record("import.cancelled", batch, actor=actor, changes=changes)

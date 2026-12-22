@@ -10,14 +10,15 @@ For an event in a course space, group space or program space, the header is:
 display_name,lms_username,registration_status,checked_in_at,voided
 ```
 
-For any other event, the `lms_username` column is omitted:
+For any other event, there is no `lms_username` column, and a `source` column says where the check-in comes from:
 
 ```csv
-display_name,registration_status,checked_in_at,voided
+display_name,registration_status,checked_in_at,voided,source
 ```
 
 - `lms_username` is the LMS username from the connector mirror. Course staff can see it, so treat the file as personal data.
 - `checked_in_at` is an ISO 8601 timestamp in the event's time zone, blank when not checked in. `voided` is `true` or `false`.
+- `source` is `engage`, or `imported` for a check-in from a [file of another system](imports.md), which Engage did not verify. It is blank when there is no check-in.
 - Cells that start with `=`, `+`, `-`, `@`, a tab or a carriage return are prefixed with an apostrophe.
 
 `GET /api/v1/courses/<course-id>/attendance-summary/` returns registered and attended counts for each published event in the course space. Drafts, events waiting for review and cancelled events are not included, and neither are group and program space events. It is open to global staff and officers of the course space. It counts everyone on the roster, so its figures can be higher than the [course-space report's](#staff-and-officer-reports).

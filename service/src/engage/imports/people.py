@@ -10,8 +10,8 @@ from __future__ import annotations
 import uuid
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from django.core.exceptions import ValidationError
@@ -43,6 +43,12 @@ from .rows import error, errors_from
 _PROVIDER_SUBJECT_LENGTH = 255
 _ATTENDED = "This person's attendance is recorded already, so the file does not change it."
 _MEMBER = "This person has a membership in this club already, so the file does not change it."
+_SEAT = (
+    "This person has another officer title or term in Engage, and the file does not change it. "
+    "Change it in Engage if the file is right."
+)
+# A check-in further from its event than this is probably a wrong date.
+_CLOSE_TO_EVENT = timedelta(days=1)
 
 
 @dataclass(frozen=True)
@@ -457,6 +463,26 @@ def _new_member_outcome(values: Mapping[str, Any]) -> Outcome:
     return Outcome(ImportRow.Action.CREATE, notes=notes)
 
 
+def _has_another_seat(values: Mapping[str, Any], membership: Membership) -> bool:
+    """Check whether an officer has another title or term than the file says.
+
+    Args:
+        values: The values of an officer row. A position counts as the title it gives.
+        membership: Their membership, with a seat in Engage or one that came from a file.
+
+    Returns:
+        True when the file names a title or term that is not the one of the seat.
+    """
+    seat: Membership | ImportedSeat = (
+        membership if membership.role == Membership.Role.OFFICER else membership.imported_seat
+    )
+    title, term = values.get("position") or values.get("officer_title"), values.get("term")
+    current_term = seat.term.name if seat.term is not None else ""
+    return (title is not None and title.casefold() != seat.officer_title.casefold()) or (
+        term is not None and term.casefold() != current_term.casefold()
+    )
+
+
 def _member_outcome(values: Mapping[str, Any], membership: Membership) -> Outcome:
     """Return the outcome for a person who has a membership in the club, in any state."""
     state = Membership.State.LEFT if "left_on" in values else Membership.State.ACTIVE
@@ -471,9 +497,15 @@ def _member_outcome(values: Mapping[str, Any], membership: Membership) -> Outcom
             or timezone.localdate(joined_at).isoformat() == values["joined_on"]
         )
     )
-    if same:
-        return Outcome(ImportRow.Action.UNCHANGED, membership)
-    return Outcome(ImportRow.Action.SKIP, membership, [error("", "kept", _MEMBER)])
+    if not same:
+        return Outcome(ImportRow.Action.SKIP, membership, [error("", "kept", _MEMBER)])
+    if (
+        _is_officer_row(values)
+        and "left_on" not in values
+        and _has_another_seat(values, membership)
+    ):
+        return Outcome(ImportRow.Action.SKIP, membership, [error("role", "kept", _SEAT)])
+    return Outcome(ImportRow.Action.UNCHANGED, membership)
 
 
 def _require_club(club: Organization | None) -> Organization:
@@ -505,7 +537,7 @@ def check_memberships(batch: ImportBatch, rows: Iterable[Mapping[str, Any]]) -> 
     members = {
         (membership.organization_id, membership.user_id): membership
         for membership in Membership.objects.filter(organization__in=clubs.values()).select_related(
-            "imported_seat"
+            "term", "imported_seat__term"
         )
     }
     seats = _Seats.read(clubs.values())
@@ -585,6 +617,23 @@ def _check_in_time(values: Mapping[str, Any], event: Event) -> datetime | None:
     return moment
 
 
+def _new_attendance_outcome(values: Mapping[str, Any], event: Event) -> Outcome:
+    """Return the outcome for a person who is not recorded at the event yet."""
+    arrived_at = _check_in_time(values, event)
+    notes = []
+    if arrived_at is not None and not (
+        event.starts_at - _CLOSE_TO_EVENT <= arrived_at <= event.ends_at + _CLOSE_TO_EVENT
+    ):
+        notes.append(
+            error(
+                "checked_in_at",
+                "far_from_event",
+                "This is more than a day before or after the event. Check the date.",
+            )
+        )
+    return Outcome(ImportRow.Action.CREATE, notes=notes)
+
+
 def _attendance_outcome(
     values: Mapping[str, Any], event: Event, attendance: Attendance | None
 ) -> Outcome:
@@ -644,8 +693,7 @@ def check_attendance(batch: ImportBatch, rows: Iterable[Mapping[str, Any]]) -> R
         if attendance is None and (
             registration is None or registration.status == Registration.Status.REGISTERED
         ):
-            _check_in_time(values, event)
-            return Outcome(ImportRow.Action.CREATE)
+            return _new_attendance_outcome(values, event)
         return _attendance_outcome(values, event, attendance)
 
     return check
@@ -702,7 +750,7 @@ def apply_attendance_group(
         # Two people of the source can have been joined into one account.
         recorded[account] = (attendance, False)
         outcomes.append(
-            Outcome(ImportRow.Action.CREATE, attendance)
+            replace(_new_attendance_outcome(values, event), target=attendance)
             if is_new
             else _attendance_outcome(values, event, attendance)
         )

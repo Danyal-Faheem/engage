@@ -124,25 +124,47 @@ def test_xlsx_reads_the_first_visible_sheet_and_not_the_active_one() -> None:
     assert _read(_book(["wrong"], ["x"], change=change)).headers == ["id"]
 
 
-def test_merged_cells_give_their_value_to_the_first_row_only() -> None:
-    sheet = _read(
-        _book(
-            ["club", "name"],
-            ["c-1", "A"],
-            [None, "B"],
-            change=lambda book: book.active.merge_cells("A2:A3"),
-        )
-    )
+def test_merged_cells_are_refused_on_the_sheet_that_is_read() -> None:
+    """Only the first of them has the value, so the other rows would say nothing."""
 
-    assert sheet.rows == [(2, ["c-1", "A"]), (3, [None, "B"])]
+    def merge(book: Workbook) -> None:
+        book.active.merge_cells("A2:A3")
+
+    def merge_elsewhere(book: Workbook) -> None:
+        book.create_sheet("Notes").merge_cells("A1:B1")
+
+    rows = ["club", "name"], ["c-1", "A"], [None, "B"]
+    with pytest.raises(ImportFileError, match="merged cells"):
+        _read(_book(*rows, change=merge))
+    assert _read(_book(*rows, change=merge_elsewhere)).rows == [
+        (2, ["c-1", "A"]),
+        (3, [None, "B"]),
+    ]
 
 
 def test_a_formula_gives_its_saved_result_and_never_its_text() -> None:
     unsaved = _book(["id", "name"], ["1", '=HYPERLINK("http://x","y")'])
     saved = _patched(unsaved, SHEET, b"<v></v>", b"<v>42</v>")
 
-    assert _read(unsaved).rows == [(2, ["1"])]
     assert _read(saved).rows == [(2, ["1", 42])]
+
+
+def test_a_formula_without_a_saved_result_is_refused_on_the_sheet_that_is_read() -> None:
+    """A leave date that nobody sees would keep someone in the club."""
+
+    def add_elsewhere(book: Workbook) -> None:
+        book.create_sheet("Notes").append(["=1+1"])
+
+    row = ["1", '=IF(A2="","",A2)']
+    unsaved = _book(["id", "name"], row)
+    with pytest.raises(ImportFileError, match="formula without a saved result"):
+        _read(unsaved)
+    with pytest.raises(ImportFileError, match="formula without a saved result"):
+        _read(_patched(unsaved, SHEET, b"<v></v>", b""))
+    assert _read(_book(["id"], ["1"], change=add_elsewhere)).rows == [(2, ["1"])]
+    # A spreadsheet marks the result as text, and here that text is empty.
+    empty = _patched(unsaved, SHEET, b'<c r="B2">', b'<c r="B2" t="str">')
+    assert _read(empty).rows == [(2, ["1"])]
 
 
 def test_a_spreadsheet_error_is_not_text() -> None:
@@ -431,15 +453,15 @@ def _sample(kind: str) -> dict[str, Any]:
     return {name: values[name] for name in import_fields(kind)}
 
 
-@pytest.mark.parametrize(
-    ("kind", "column"),
-    [
-        (kind, column)
-        for kind in ImportKind
-        for column in import_fields(kind)
-        if column == "subject" or column.endswith("source_id")
-    ],
-)
+ID_COLUMNS = [
+    (kind, column)
+    for kind in ImportKind
+    for column in import_fields(kind)
+    if column == "subject" or column.endswith("source_id")
+]
+
+
+@pytest.mark.parametrize(("kind", "column"), ID_COLUMNS)
 @pytest.mark.parametrize("cell", [7, 12345678901234567890.0, date(2024, 9, 1), True])
 def test_an_identifier_must_be_a_text_cell_in_every_kind_of_file(
     kind: str, column: str, cell: Any
@@ -452,6 +474,26 @@ def test_an_identifier_must_be_a_text_cell_in_every_kind_of_file(
     assert errors == [
         {"field": column, "code": "not_text", "message": "Format this column as text."}
     ]
+
+
+@pytest.mark.parametrize(("kind", "column"), ID_COLUMNS)
+@pytest.mark.parametrize("cell", ["1.23457E+11", "1,23457E+11", "1E+11", "1.23457e+11"])
+def test_an_identifier_that_a_spreadsheet_shortened_is_an_error(
+    kind: str, column: str, cell: str
+) -> None:
+    """Two long numbers can become the same short one, and then a row names the wrong person."""
+    _, errors = RowCleaner(kind).clean({**_sample(kind), column: cell})
+
+    assert [(e["field"], e["code"]) for e in errors] == [(column, "shortened")]
+
+
+@pytest.mark.parametrize("cell", ["12e4", "12E4", "1E11", "9e107d9d", "0012", "a1.5E+11", "1+E11"])
+def test_an_identifier_that_only_looks_like_a_number_is_kept(cell: str) -> None:
+    values, errors = RowCleaner(ImportKind.PEOPLE).clean(
+        {**_sample(ImportKind.PEOPLE), "source_id": cell}
+    )
+
+    assert (values["source_id"], errors) == (cell, [])
 
 
 def test_a_blank_cell_says_nothing_and_labels_work_as_values() -> None:
@@ -545,6 +587,12 @@ def test_event_times_use_the_zone_of_the_row_and_then_the_campus(
         ({"ends_at": "2024-09-01 17:00"}, "ends_at"),
         ({"timezone": "Mars/Base"}, "timezone"),
         ({"starts_at": "0001-01-01 00:00", "timezone": "Asia/Tokyo"}, "starts_at"),
+        ({"starts_at": "0001-01-01T00:00:00Z"}, "starts_at"),
+        ({"starts_at": "0202-09-01 18:00"}, "starts_at"),
+        ({"starts_at": "2024-09-01"}, "starts_at"),
+        ({"starts_at": "20240901"}, "starts_at"),
+        ({"starts_at": "2024-W35-7"}, "starts_at"),
+        ({"starts_at": datetime(1899, 12, 31, 23, 59)}, "starts_at"),
     ],
 )
 def test_an_event_time_that_cannot_be_right_is_an_error(change: dict[str, Any], field: str) -> None:

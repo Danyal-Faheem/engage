@@ -9,14 +9,14 @@ Campus staff can bring clubs, people, memberships, officers, past events and att
 3. **Review the rows.** Engage checks every row and says what it will do. Nothing is written yet. The problems can be downloaded as a CSV file.
 4. **Apply.** Rows without an error are imported in the background. If the import stops because of a technical problem, apply it again, and it goes on where it stopped.
 
-An import can be cancelled until it is applied. There is no undo afterwards.
+You can cancel an import before you apply it, and also after it failed. Cancelling undoes nothing: the rows that were imported before it failed stay, and Engage says how many there are. There is no undo.
 
 ## What people see
 
 - **Imported people have an account at once.** They are in the member lists of their clubs before they ever sign in. Managers of a club see who has not signed in yet.
 - **They get nothing until they sign in.** No notice, email or push goes to them. An import sends nothing to anyone else either, and it sends no webhook and no grade.
 - **At the first sign-in** they find their clubs and history. Their name and email address then come from the sign-in and replace the name from the file.
-- **On the involvement record,** imported clubs and events are listed apart, as "Imported from" and the name of the other system. They are not shown as check-ins that Engage verified.
+- **On the involvement record,** imported clubs and events are listed apart, as "Imported from" and the name of the other system. They are not shown as check-ins that Engage verified. Someone who left an imported club and joins it again in Engage is a member like any other from that day.
 
 ## Officers
 
@@ -28,6 +28,8 @@ A file never makes anyone an officer. A person with the role officer joins as a 
 - **Badges:** imported check-ins earn none, and an imported membership or officer seat counts only for terms that start after the import. `ENGAGE_IMPORT_COUNTS_FOR_BADGES` changes both.
 - **Feedback:** nobody can rate an imported event.
 - **Course spaces:** an import never puts anyone in one.
+
+So an imported event stays in the past. An officer can correct its times, but cannot move it to the future. Create a new event instead.
 
 ## What an import never changes
 

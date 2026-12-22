@@ -50,6 +50,13 @@ _TOO_COMPLEX = (
     "This workbook has too many cells or styles. Keep only the sheet and the columns you need, or "
     "save the sheet as CSV UTF-8."
 )
+_MERGED_CELLS = (
+    "This sheet has merged cells. Unmerge them, fill in each cell and upload the file again."
+)
+_NO_RESULT = (
+    "This sheet has a formula without a saved result. Open the file in a spreadsheet program, save "
+    "it and upload it again."
+)
 _NOT_UTF8 = "This file could not be read as text. Save it as CSV UTF-8 or as XLSX."
 
 
@@ -250,6 +257,9 @@ class _PartGuard:
 
     # The elements that are loaded one by one, and how deep they are.
     _RECORDS = {f"{SHEET_MAIN_NS}}}row": 3, f"{SHEET_MAIN_NS}}}si": 2}
+    _CELL, _FORMULA, _VALUE, _MERGED = (
+        f"{SHEET_MAIN_NS}}}{name}" for name in ("c", "f", "v", "mergeCell")
+    )
 
     def __init__(self) -> None:
         """Start counting for one workbook."""
@@ -258,6 +268,9 @@ class _PartGuard:
 
     def start_part(self) -> None:
         """Start reading the next part."""
+        # What makes a sheet unfit to import. Empty when nothing does.
+        self.problem = ""
+        self._can_be_empty = self._needs_result = False
         self._fed = 0
         self._depth = self._record_depth = 0
         self._in_record = self._around = 0
@@ -298,9 +311,27 @@ class _PartGuard:
             self._around += cost
         if self._elements > _MAX_ELEMENTS or max(self._in_record, self._around) > _MAX_LOADED:
             raise ImportFileError(_TOO_COMPLEX)
+        if name == self._CELL:
+            # A spreadsheet marks a result that is text, which can be an empty one.
+            self._can_be_empty = attributes.get("t") == "str"
+            self._needs_result = False
+        elif name == self._FORMULA:
+            self._needs_result = not self._can_be_empty
+        elif name == self._VALUE and self._needs_result:
+            self._parser.CharacterDataHandler = self._find_result
+        elif name == self._MERGED:
+            self.problem = _MERGED_CELLS
+
+    def _find_result(self, text: str) -> None:
+        """Note that the formula of this cell has a saved result."""
+        self._needs_result = False
 
     def _end(self, name: str) -> None:
         """Leave an element."""
+        if name == self._VALUE:
+            self._parser.CharacterDataHandler = None
+        elif name == self._CELL and self._needs_result:
+            self.problem = _NO_RESULT
         if self._depth == self._record_depth:
             self._record_depth = 0
         self._depth -= 1
@@ -310,7 +341,7 @@ class _PartGuard:
         raise ImportFileError(_UNREADABLE_XLSX)
 
 
-def _check_workbook(content: bytes) -> None:
+def _check_workbook(content: bytes) -> dict[str, str]:
     """Refuse a workbook that costs too much to load, before openpyxl loads it.
 
     The sizes in a zip directory are written by whoever made the file, and reading a member whole
@@ -320,10 +351,15 @@ def _check_workbook(content: bytes) -> None:
     Args:
         content: The uploaded file.
 
+    Returns:
+        Why a sheet cannot be imported, by the name of its part. Only one sheet is read, so the
+        caller decides whether it matters.
+
     Raises:
         ImportFileError: If the workbook is over a limit, is damaged, or a size in its directory is
             false.
     """
+    problems: dict[str, str] = {}
     total = 0
     guard = _PartGuard()
     with zipfile.ZipFile(io.BytesIO(content)) as archive:
@@ -347,16 +383,19 @@ def _check_workbook(content: bytes) -> None:
                         guard.feed(piece)
             if is_xml:
                 guard.feed(b"", last=True)
+                problems[member.filename] = guard.problem
             if expanded != declared:
                 raise ImportFileError(_UNREADABLE_XLSX)
             total += expanded
+    return problems
 
 
 def _xlsx_rows(content: bytes) -> Iterator[list[Any]]:
     """Yield every row of the first visible sheet, blank ones included.
 
     openpyxl reads the large parts with defusedxml, which is installed for that. A formula gives
-    its last saved result, and a merged cell gives its value to the top left cell only.
+    its last saved result. A sheet with a formula that has none, or with merged cells, is refused,
+    because some of its cells would seem to be empty.
 
     Args:
         content: The uploaded file.
@@ -368,7 +407,7 @@ def _xlsx_rows(content: bytes) -> Iterator[list[Any]]:
         ImportFileError: If the workbook is too large or cannot be read.
     """
     try:
-        _check_workbook(content)
+        problems = _check_workbook(content)
         # A warning can quote the value of a cell, and warnings reach the log.
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -380,6 +419,8 @@ def _xlsx_rows(content: bytes) -> Iterator[list[Any]]:
             )
             if sheet is None:
                 raise ImportFileError("This workbook has no visible sheet.")
+            if problem := problems.get(sheet._worksheet_path):
+                raise ImportFileError(problem)
             # The size a sheet states can be wrong. One column more than the limit shows an excess.
             sheet.reset_dimensions()
             for cells in sheet.iter_rows(max_row=_LAST_ROW, max_col=MAX_COLUMNS + 1):

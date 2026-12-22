@@ -31,7 +31,7 @@ from django.utils import timezone
 
 from engage.connectors.models import Course
 from engage.events.models import Event, RecordSource, Registration
-from engage.organizations.models import Membership, Organization
+from engage.organizations.models import STILL_IMPORTED, Membership, Organization
 
 from .models import CampusDailyStats, OrgDailyStats
 
@@ -223,7 +223,8 @@ def _joined_within(start: datetime, end: datetime) -> Q:
     """Match memberships whose join in Engage falls in a window.
 
     The join date is the decision date, or the creation date when there was no decision. An
-    imported member joined in another system, so an import never counts as new members.
+    imported member joined in another system, so an import never counts as new members. Someone who
+    joined again in Engage does count.
 
     Args:
         start: Inclusive window start.
@@ -235,7 +236,7 @@ def _joined_within(start: datetime, end: datetime) -> Q:
     joined = Q(decision_at__gte=start, decision_at__lt=end) | Q(
         decision_at__isnull=True, created_at__gte=start, created_at__lt=end
     )
-    return joined & ~Q(origin=Membership.Origin.IMPORTED)
+    return joined & ~STILL_IMPORTED
 
 
 def _joined_before(end: datetime) -> Q:

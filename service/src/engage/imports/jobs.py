@@ -12,6 +12,7 @@ import time
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import replace
+from datetime import timedelta
 from itertools import groupby
 from operator import itemgetter
 from typing import Any
@@ -36,12 +37,16 @@ from .services import is_import_staff, locked_batch, queue_step
 logger = logging.getLogger("engage.imports")
 
 _Status = ImportBatch.Status
-# How long one apply job works before it queues the next, so that other jobs get their turn.
+# How long one apply job works before it queues the next.
 APPLY_SECONDS = 60.0
+# The next one waits this long. The worker takes several due jobs before it turns to email and
+# grades, and it sends reminders only when nothing is due, so without a wait they would come last.
+_PAUSE = timedelta(seconds=5)
 _ROWS_PER_INSERT = 1000
 # Their accounts stay locked until the group is done, so it must be short.
 _ROWS_PER_GROUP = 200
 
+_WRITES = (ImportRow.Action.CREATE, ImportRow.Action.UPDATE)
 _NOT_STAFF = "The person who started this is no longer campus staff. Ask a colleague to start it."
 _FAILURES: dict[str, str] = {
     _Status.READING: "The file could not be read because of a technical problem. Try again.",
@@ -173,14 +178,14 @@ def _checked_rows(batch: ImportBatch, sheet: Sheet) -> list[ImportRow]:
     cleaner = RowCleaner(batch.kind)
     width = len(sheet.headers)
     rows: list[ImportRow] = []
+    remarks: dict[int, list[dict[str, str]]] = {}
     seen: dict[tuple[str, str], int] = {}
     for number, cells in sheet.rows:
-        values, errors = cleaner.clean(
-            {
-                field: cells[index] if index < len(cells) else None
-                for field, index in columns.items()
-            }
-        )
+        named = {
+            field: cells[index] if index < len(cells) else None for field, index in columns.items()
+        }
+        values, errors = cleaner.clean(named)
+        remarks[number] = cleaner.remarks(named)
         # In a CSV this means a comma without quotation marks, so the values are in the wrong
         # columns. In a workbook it is only a note beside the table.
         if batch.file_format == ImportBatch.FileFormat.CSV and any(cells[width:]):
@@ -217,6 +222,8 @@ def _checked_rows(batch: ImportBatch, sheet: Sheet) -> list[ImportRow]:
     check = KINDS[batch.kind].check(batch, [row.values for row in valid])
     for row in valid:
         _store_outcome(row, _check_outcome(check, row))
+        if row.action in _WRITES:
+            row.errors = [*remarks[row.row_number], *row.errors]
     return rows
 
 
@@ -239,7 +246,10 @@ def _store_outcome(row: ImportRow, outcome: Outcome) -> None:
 
 
 def _counts(batch: ImportBatch) -> dict[str, int]:
-    """Count the stored rows of a batch by action, and the officer seats that wait for staff."""
+    """Count the stored rows of a batch by action, and the officer seats that wait for staff.
+
+    What was written so far is carried over, because a new check replaces the rows that say it.
+    """
     rows = ImportRow.objects.filter(batch=batch)
     found = Counter(rows.order_by().values_list("action", flat=True))
     counts = {action.value: found[action.value] for action in ImportRow.Action}
@@ -248,6 +258,7 @@ def _counts(batch: ImportBatch) -> dict[str, int]:
         values__role=Membership.Role.OFFICER,
         values__left_on__isnull=True,
     ).count()
+    counts["written"] = batch.counts.get("written", 0)
     return counts
 
 
@@ -258,13 +269,14 @@ def validate_batch(payload: dict[str, Any]) -> None:
     marks the batch as checked, so staff never see half of a check.
 
     Args:
-        payload: The batch and attempt number of the job.
+        payload: The batch and attempt number of the job, and who chose the columns.
     """
     batch_id, attempt = _job(payload)
-    batch = ImportBatch.objects.select_related("created_by").get(pk=batch_id)
+    batch = ImportBatch.objects.get(pk=batch_id)
     if batch.status != _Status.VALIDATING or batch.attempt != attempt:
         return
-    if not is_import_staff(batch.created_by):
+    actor = User.objects.filter(pk=payload["actor_id"]).first()
+    if not is_import_staff(actor):
         _fail(batch_id, attempt, _Status.VALIDATING, _NOT_STAFF)
         return
     try:
@@ -286,7 +298,7 @@ def validate_batch(payload: dict[str, Any]) -> None:
         owned.status = _Status.VALIDATED
         owned.validated_at = timezone.now()
         owned.save(update_fields=["counts", "status", "validated_at"])
-        record("import.validated", owned, actor=batch.created_by, changes=_audited(owned))
+        record("import.validated", owned, actor=actor, changes=_audited(owned))
 
 
 def _audited(batch: ImportBatch) -> dict[str, Any]:
@@ -390,6 +402,10 @@ def _apply_rows(batch_id: UUID, attempt: int, row_ids: Sequence[int]) -> bool:
         if any(outcome.forget for outcome in outcomes):
             changed += ["values", "source_id", "person_source_id"]
         ImportRow.objects.bulk_update(rows, changed)
+        written = sum(row.action in _WRITES for row in rows)
+        if written:
+            batch.counts["written"] = batch.counts.get("written", 0) + written
+            batch.save(update_fields=["counts"])
     return True
 
 
@@ -428,7 +444,7 @@ def run_apply(payload: dict[str, Any]) -> None:
             with transaction.atomic():
                 batch = _owned(batch_id, attempt, _Status.APPLYING)
                 if batch is not None:
-                    queue_step(batch, _Status.APPLYING)
+                    queue_step(batch, _Status.APPLYING, not_before=timezone.now() + _PAUSE)
             return
         try:
             try:

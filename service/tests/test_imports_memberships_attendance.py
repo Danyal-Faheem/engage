@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import time
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
@@ -12,17 +14,24 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import connection
 from django.test import Client
 from django.utils import timezone
+from openpyxl import Workbook
 
 from engage.accounts.models import User
 from engage.accounts.privacy import erase_user
 from engage.audit.models import AuditEvent
 from engage.events.models import Attendance, Event, RecordSource, Registration
-from engage.events.services import create_event, import_attendance, publish_event, void_attendance
+from engage.events.services import (
+    create_event,
+    import_attendance,
+    publish_event,
+    update_event,
+    void_attendance,
+)
 from engage.identity.models import LoginProvider, ProviderAccount
 from engage.imports import people
 from engage.imports.jobs import run_apply
 from engage.imports.models import ImportBatch, ImportedPerson, ImportedSeat
-from engage.imports.services import apply_batch
+from engage.imports.services import apply_batch, decide_seats
 from engage.integrations.models import WebhookEndpoint, WebhookEventType
 from engage.integrations.services import WEBHOOK_DELIVER_JOB
 from engage.jobs.models import Job
@@ -38,9 +47,10 @@ from engage.organizations.services import (
     leave_membership,
     post_announcement,
     remove_member,
+    request_membership,
 )
 from engage.reports.services import _campus_day_counts
-from imports_support import NOTHING, apply, check, outcome, run, sent
+from imports_support import NOTHING, apply, check, check_file, outcome, run, sent
 
 SARA = {"source_id": "p-1", "subject": "sub-1", "display_name": "KHAN S"}
 TOM = {"source_id": "p-2", "subject": "sub-2", "display_name": "Tom Lee"}
@@ -88,8 +98,8 @@ def person(subject: str = "sub-1") -> User:
 
 
 def seen(batch: ImportBatch) -> dict[str, int]:
-    """Return the counts of a batch without the zeros."""
-    return {name: n for name, n in batch.counts.items() if n}
+    """Return how many rows had each result, without the zeros."""
+    return {name: n for name, n in batch.counts.items() if n and name != "written"}
 
 
 # Memberships
@@ -176,7 +186,6 @@ def test_a_file_never_brings_back_a_member_or_changes_one(
         ({"role": "member"}, "unchanged"),
         ({"role": "officer"}, "skip"),
         ({"joined_on": "2020-01-01"}, "skip"),
-        ({"left_on": "2024-05-01"}, "skip"),
     ],
 )
 def test_a_difference_with_a_live_membership_is_reported(
@@ -185,6 +194,18 @@ def test_a_difference_with_a_live_membership_is_reported(
     create_membership_for_staff(staff, campus, person())
 
     assert outcome(run(staff, "memberships", {**MEMBER, **row}))[0] == action
+
+
+def test_someone_who_left_the_club_elsewhere_stays_a_member_here(
+    staff: User, campus: Organization
+) -> None:
+    create_membership_for_staff(staff, campus, person())
+    today = timezone.localdate().isoformat()
+
+    batch = run(staff, "memberships", {**MEMBER, "joined_on": today, "left_on": today})
+
+    assert outcome(batch) == ("skip", [("", "kept")])
+    assert Membership.objects.get().state == "active"
 
 
 def test_a_membership_needs_its_club_and_its_person_first(
@@ -296,8 +317,41 @@ def test_an_unknown_position_or_term_is_an_error(staff: User, campus: Organizati
     assert not Membership.objects.exists()
 
 
+@pytest.mark.parametrize("stage", ["waiting", "declined", "appointed"])
+@pytest.mark.parametrize(
+    ("change", "action"),
+    [
+        ({}, "unchanged"),
+        ({"officer_title": "", "term": ""}, "unchanged"),
+        ({"officer_title": "", "position": "TREASURER"}, "unchanged"),
+        ({"officer_title": "President"}, "skip"),
+        ({"officer_title": "", "position": "President"}, "skip"),
+        ({"term": "Next"}, "skip"),
+        ({"term": "Never heard of"}, "skip"),
+    ],
+)
+def test_an_officer_with_another_seat_than_the_file_says_is_reported(
+    staff: User, campus: Organization, stage: str, change: dict[str, str], action: str
+) -> None:
+    today = timezone.localdate()
+    for name in ("Now", "Next"):
+        Term.objects.create(name=name, starts_on=today, ends_on=today + timedelta(days=90))
+    row = {**OFFICER, "term": "Now"}
+    run(staff, "memberships", row)
+    if stage != "waiting":
+        assert decide_seats(staff, [ImportedSeat.objects.get().pk], approve=stage == "appointed")
+    before = list(Membership.objects.values()), list(ImportedSeat.objects.values())
+
+    batch = run(staff, "memberships", {**row, "position": "", **change})
+
+    assert outcome(batch) == (action, [("role", "kept")] if action == "skip" else [])
+    assert (list(Membership.objects.values()), list(ImportedSeat.objects.values())) == before
+
+
 def test_an_officer_who_left_gets_no_seat(staff: User, campus: Organization) -> None:
-    batch = run(staff, "memberships", {**OFFICER, "left_on": "2024-05-01"})
+    batch = run(
+        staff, "memberships", {**OFFICER, "joined_on": "2023-09-01", "left_on": "2024-05-01"}
+    )
 
     assert outcome(batch) == ("create", [("role", "no_seat")])
     assert seen(batch) == {"create": 1}
@@ -312,7 +366,8 @@ def test_an_officer_who_left_gets_no_seat(staff: User, campus: Organization) -> 
         ({"position": "President", "role": "member"}, "role"),
         ({"role": "officer", "position": "President", "officer_title": "Chair"}, "officer_title"),
         ({"joined_on": "0001-01-01"}, "joined_on"),
-        ({"left_on": "2999-01-01"}, "left_on"),
+        ({"joined_on": "2024-01-01", "left_on": "2999-01-01"}, "left_on"),
+        ({"left_on": "2024-05-01"}, "joined_on"),
         ({"joined_on": "2024-05-01", "left_on": "2024-01-01"}, "left_on"),
     ],
 )
@@ -362,6 +417,25 @@ def test_the_api_tells_imported_history_from_what_engage_recorded(
     assert event["source"] == attendance["source"] == "imported"
 
 
+def test_the_attendance_file_of_an_event_says_which_check_ins_were_imported(
+    staff: User, campus: Organization, client: Client
+) -> None:
+    run(staff, "attendance", CAME)
+    event = Event.objects.get()
+    Attendance.objects.create(
+        registration=Registration.objects.create(event=event, user=person("sub-2")),
+        checked_in_at=event.starts_at,
+    )
+    Registration.objects.create(event=event, user=staff)
+    client.force_login(staff)
+
+    response = client.get(f"/api/v1/events/{event.pk}/attendance.csv")
+
+    text = b"".join(response.streaming_content).decode()  # type: ignore[attr-defined]
+    rows = {row["display_name"]: row["source"] for row in csv.DictReader(io.StringIO(text))}
+    assert rows == {"KHAN S": "imported", "Tom Lee": "engage", "Campus Staff": ""}
+
+
 def test_the_same_attendance_again_changes_nothing(staff: User, campus: Organization) -> None:
     row = {**CAME, "checked_in_at": "2024-04-01T18:20:00-04:00"}
     run(staff, "attendance", row)
@@ -394,7 +468,9 @@ def test_attendance_that_was_voided_or_cancelled_in_engage_stays_so(
         ({"event_source_id": "e-9"}, "event_source_id", "unknown"),
         ({"person_source_id": "p-9"}, "person_source_id", "unknown"),
         ({"checked_in_at": "2999-01-01 10:00"}, "checked_in_at", "upcoming"),
-        ({"checked_in_at": "0001-01-01T00:00:00+05:00"}, "checked_in_at", "invalid"),
+        ({"checked_in_at": "0001-01-01T00:00:00+05:00"}, "checked_in_at", "too_early"),
+        ({"checked_in_at": "0001-01-01T00:00:00Z"}, "checked_in_at", "too_early"),
+        ({"checked_in_at": "2024-04-01"}, "checked_in_at", "invalid"),
     ],
 )
 def test_attendance_that_cannot_be_right_is_an_error(
@@ -402,6 +478,103 @@ def test_attendance_that_cannot_be_right_is_an_error(
 ) -> None:
     assert outcome(run(staff, "attendance", {**CAME, **row})) == ("error", [(field, code)])
     assert not Registration.objects.exists()
+
+
+@pytest.mark.parametrize(
+    ("arrived", "is_far"),
+    [
+        ("2024-03-31 17:59", True),
+        ("2024-03-31 18:00", False),
+        ("2024-04-02 20:00", False),
+        ("2024-04-02 20:01", True),
+    ],
+)
+def test_attendance_far_from_its_event_is_recorded_with_a_remark(
+    staff: User, campus: Organization, arrived: str, is_far: bool
+) -> None:
+    remarks = [("checked_in_at", "far_from_event")] if is_far else []
+    batch = check(staff, "attendance", {**CAME, "checked_in_at": arrived})
+    assert outcome(batch) == ("create", remarks)
+
+    assert outcome(apply(staff, batch)) == ("create", remarks)
+
+    assert Attendance.objects.count() == 1
+
+
+def test_a_date_cell_without_a_time_is_read_as_midnight_and_staff_are_told(
+    staff: User, campus: Organization
+) -> None:
+    """A workbook stores a date and midnight on that date in the same way."""
+    book = Workbook()
+    for row in (
+        list(CAME) + ["checked_in_at"],
+        ["e-1", "p-1", date(2024, 4, 1)],
+        ["e-1", "p-2", "2024-04-01 00:00"],
+    ):
+        book.active.append(row)
+    content = io.BytesIO()
+    book.save(content)
+    batch = check_file(staff, "attendance", content.getvalue())
+    assert outcome(batch, 2) == ("create", [("checked_in_at", "midnight")])
+    assert outcome(batch, 3) == ("create", [])
+
+    apply(staff, batch)
+
+    assert outcome(batch, 2) == ("create", [("checked_in_at", "midnight")])
+    midnight = datetime(2024, 4, 1, 4, tzinfo=UTC)
+    assert set(Attendance.objects.values_list("checked_in_at", flat=True)) == {midnight}
+    # Nothing is written the second time, so there is nothing to look at.
+    assert outcome(check_file(staff, "attendance", content.getvalue())) == ("unchanged", [])
+
+
+def test_a_corrected_campus_time_zone_corrects_events_and_assumed_check_ins(
+    staff: User, campus: Organization, settings: Any
+) -> None:
+    party = {**EVENT, "source_id": "e-2", "timezone": ""}
+    came = {**CAME, "event_source_id": "e-2"}
+    settings.TIME_ZONE = "UTC"
+    run(staff, "events", party)
+    run(
+        staff,
+        "attendance",
+        came,
+        {**came, "person_source_id": "p-2", "checked_in_at": "2024-04-01T18:05Z"},
+    )
+    void_attendance(staff, Attendance.objects.get(registration__user=person()))
+    settings.TIME_ZONE = "America/New_York"
+
+    assert outcome(run(staff, "events", party)) == ("update", [])
+
+    event = Event.objects.get(timezone="America/New_York", registrations__user=person())
+    assert event.starts_at == datetime(2024, 4, 1, 22, tzinfo=UTC)
+    # The file did not say when Sara came, so she came at the start. Tom's time is from the file.
+    times = Attendance.objects.values_list("registration__user", "checked_in_at")
+    assert dict(times) == {
+        person().pk: event.starts_at,
+        person("sub-2").pk: datetime(2024, 4, 1, 18, 5, tzinfo=UTC),
+    }
+    assert outcome(run(staff, "events", party)) == ("unchanged", [])
+
+
+def test_assumed_check_ins_follow_an_event_that_an_officer_moves(
+    staff: User, campus: Organization
+) -> None:
+    run(
+        staff,
+        "attendance",
+        CAME,
+        {**CAME, "person_source_id": "p-2", "checked_in_at": "2024-04-01 18:20"},
+    )
+    event = Event.objects.get()
+    earlier = event.starts_at - timedelta(days=1)
+
+    update_event(staff, event, starts_at=earlier)
+
+    times = Attendance.objects.values_list("registration__user", "checked_in_at")
+    assert dict(times) == {
+        person().pk: earlier,
+        person("sub-2").pk: datetime(2024, 4, 1, 22, 20, tzinfo=UTC),
+    }
 
 
 def test_one_refused_row_does_not_stop_the_others_of_its_event(
@@ -495,6 +668,24 @@ def test_imported_history_counts_where_it_should(staff: User, campus: Organizati
     assert source["source_label"] == "Old"
     assert [club["organization_name"] for club in source["clubs"]] == ["Chess Club"]
     assert [event["title"] for event in source["events"]] == ["Spring open"]
+
+
+def test_someone_who_joins_again_in_engage_is_no_longer_imported_history(
+    staff: User, campus: Organization
+) -> None:
+    left = {"joined_on": "2023-09-01", "left_on": "2024-05-01"}
+    run(staff, "memberships", {**MEMBER, **left}, {**MEMBER, "person_source_id": "p-2"})
+
+    request_membership(campus, person())
+
+    now = timezone.now()
+    totals = _campus_day_counts(now - timedelta(days=3650), now + timedelta(days=1))
+    assert (totals["active_members"], totals["new_members"]) == (2, 1)
+    record = build_involvement_record(person())
+    assert record["imported"] == []
+    ((club,),) = [term["clubs"] for term in record["terms"]]
+    assert (club["organization_name"], club["joined_on"]) == ("Chess Club", timezone.localdate())
+    assert build_involvement_record(person("sub-2"))["terms"] == []
 
 
 @pytest.mark.django_db(transaction=True)

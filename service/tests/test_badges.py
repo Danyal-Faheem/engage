@@ -604,6 +604,52 @@ def test_a_seat_on_an_imported_membership_counts_from_the_first_term_after_the_i
     assert evaluate_badges(today=TODAY) == 1
 
 
+@pytest.mark.django_db
+def test_a_member_who_joined_again_in_engage_earns_terms_like_anyone(
+    learner: User, robotics: Organization, fall: Term
+) -> None:
+    """Imported in fall, but in the club through Engage from before the middle of the term."""
+    _badge(rule_type=BadgeClass.RuleType.MEMBER_TERMS, rule_count=1, name="Member")
+    _badge(rule_type=BadgeClass.RuleType.OFFICER_TERM, rule_count=1, name="Officer")
+    membership = _seat(robotics, learner, fall)
+    _mark_imported(membership, on=datetime(2026, 9, 20, 12, tzinfo=UTC))
+    assert evaluate_badges(today=fall.ends_on) == 0
+
+    Membership.objects.filter(pk=membership.pk).update(
+        decision_at=datetime(2026, 10, 1, 12, tzinfo=UTC)
+    )
+
+    assert evaluate_badges(today=fall.ends_on) == 2
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("started", "earned"), [(date(2026, 9, 25), 0), (date(2026, 10, 1), 1), (date(2026, 10, 5), 1)]
+)
+@pytest.mark.parametrize("waits", [False, True])
+def test_a_past_seat_counts_as_imported_when_it_is_from_before_the_member_joined_again(
+    learner: User, robotics: Organization, fall: Term, started: date, earned: int, waits: bool
+) -> None:
+    _badge(rule_type=BadgeClass.RuleType.OFFICER_TERM, rule_count=1)
+    membership = _member(robotics, learner, joined=datetime(2026, 10, 1, 12, tzinfo=UTC))
+    _mark_imported(membership, on=datetime(2026, 9, 20, 12, tzinfo=UTC))
+    if waits:
+        # They left once more, and asked to join. That request has no date yet.
+        Membership.objects.filter(pk=membership.pk).update(
+            state=Membership.State.PENDING, decision_at=None
+        )
+        earned = 0
+    OfficerTermRecord.objects.create(
+        user=learner,
+        organization=robotics,
+        title="President",
+        started_on=started,
+        ended_on=started + timedelta(days=5),
+    )
+
+    assert evaluate_badges(today=fall.ends_on) == earned
+
+
 # ---------------------------------------------------------------------------
 # Rule: club membership across terms (approximate)
 # ---------------------------------------------------------------------------

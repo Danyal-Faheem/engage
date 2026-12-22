@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Callable
+from datetime import timedelta
 from itertools import chain, repeat
 from types import SimpleNamespace
 from typing import Any
@@ -28,6 +29,8 @@ from engage.imports.services import (
 )
 from engage.jobs.models import Job
 from engage.jobs.services import run_pending_jobs
+from engage.jobs.worker import drain_all_queues
+from engage.notifications.services import queue_email
 from engage.organizations.models import Organization
 
 CLUBS = "source_id,name,about\nc-1,Chess,Old\nc-2,Go,New\nc-3,Bridge,Newest\n"
@@ -68,12 +71,14 @@ def validated(staff: User, text: str = CLUBS, **extra: Any) -> ImportBatch:
     return batch
 
 
-def fail_every_job(monkeypatch: pytest.MonkeyPatch, module: Any, name: str) -> None:
+def _crash(*args: Any, **kwargs: Any) -> None:
+    raise RuntimeError("secret value")
+
+
+def fail_every_job(
+    monkeypatch: pytest.MonkeyPatch, module: Any, name: str, crash: Callable[..., Any] = _crash
+) -> None:
     """Make a step crash each time until its job has failed for good."""
-
-    def crash(*args: Any, **kwargs: Any) -> None:
-        raise RuntimeError("secret value")
-
     monkeypatch.setattr(module, name, crash)
     while Job.objects.filter(status=Job.Status.QUEUED).exists():
         Job.objects.filter(status=Job.Status.QUEUED).update(not_before=timezone.now())
@@ -106,6 +111,7 @@ def test_a_file_goes_from_upload_to_applied(staff: User) -> None:
         "skip": 0,
         "error": 0,
         "officer_pending": 0,
+        "written": 0,
     }
     assert not Organization.objects.exists()
     assert ImportUpload.objects.filter(pk=batch.pk).exists()
@@ -122,7 +128,7 @@ def test_a_file_goes_from_upload_to_applied(staff: User) -> None:
         .values_list("action", "actor", "changes")
     ) == [
         ("import.created", staff.pk, {"kind": "clubs", "source": "old"}),
-        ("import.validated", staff.pk, changes),
+        ("import.validated", staff.pk, {**changes, "counts": {**batch.counts, "written": 0}}),
         ("import.applied", staff.pk, changes),
     ]
 
@@ -238,6 +244,26 @@ def test_a_job_stops_when_the_person_who_started_it_is_no_longer_staff(
     assert not Organization.objects.exists()
 
 
+@pytest.mark.parametrize("who_left", ["uploader", "colleague"])
+def test_the_check_runs_in_the_name_of_the_person_who_chose_the_columns(
+    staff: User, who_left: str
+) -> None:
+    colleague = User.objects.create_user(email="colleague@example.edu", is_staff=True)
+    batch = advance(upload(staff))
+    batch = set_mapping(colleague, batch, batch.mapping)
+    left = staff if who_left == "uploader" else colleague
+    User.objects.filter(pk=left.pk).update(is_staff=False)
+
+    batch = advance(batch)
+
+    checked = AuditEvent.objects.filter(action="import.validated", actor=colleague)
+    if who_left == "uploader":
+        assert (batch.status, checked.count()) == ("validated", 1)
+    else:
+        assert (batch.status, checked.count()) == ("failed", 0)
+        assert "no longer campus staff" in batch.error_message
+
+
 # Failures
 
 
@@ -334,6 +360,42 @@ def test_cancelling_deletes_the_file_and_stops_the_queued_job(staff: User) -> No
         apply_batch(staff, batch)
 
 
+@pytest.mark.parametrize("then", ["cancel", "resume", "check again"])
+def test_an_import_that_fails_half_way_says_how_much_it_wrote(
+    staff: User, monkeypatch: pytest.MonkeyPatch, then: str
+) -> None:
+    Organization.objects.create(name="Go", slug="go")
+    batch = validated(staff)
+    assert (batch.counts["create"], batch.counts["error"]) == (2, 1)
+    batch = apply_batch(staff, batch)
+    real = records.import_organization
+
+    def lose_the_database(actor: User, club: Any, fields: Any) -> Organization:
+        """Work for the first club only."""
+        if fields["name"] == "Bridge":
+            raise OperationalError("the database is away")
+        return real(actor, club, fields)
+
+    fail_every_job(monkeypatch, records, "import_organization", lose_the_database)
+    batch.refresh_from_db()
+    assert (batch.status, batch.counts["create"], batch.counts["written"]) == ("failed", 2, 1)
+
+    if then == "cancel":
+        batch = cancel_batch(staff, batch)
+        event = AuditEvent.objects.get(action="import.cancelled")
+        assert event.changes == {"kind": "clubs", "source": "old", "written": 1}
+        assert (batch.status, batch.counts["written"]) == ("cancelled", 1)
+        return
+    if then == "check again":
+        batch = advance(set_mapping(staff, batch, batch.mapping))
+        # The club that is there already is not written twice, and it still came from this import.
+        assert (batch.counts["create"], batch.counts["unchanged"]) == (1, 1)
+        assert batch.counts["written"] == 1
+    batch = advance(apply_batch(staff, batch))
+    assert (batch.status, batch.counts["written"]) == ("applied", 2)
+    assert Organization.objects.count() == 3
+
+
 def test_an_import_that_started_cannot_be_cancelled_or_applied_twice(staff: User) -> None:
     batch = apply_batch(staff, validated(staff))
 
@@ -356,7 +418,7 @@ def test_a_check_that_was_overtaken_writes_nothing(
 ) -> None:
     batch = advance(upload(staff))
     batch = set_mapping(staff, batch, {"source_id": "source_id", "about": "name"})
-    stale = {"batch_id": str(batch.pk), "attempt": batch.attempt}
+    stale = {"batch_id": str(batch.pk), "attempt": batch.attempt, "actor_id": str(staff.pk)}
     real = jobs._checked_rows
 
     def overtaken(*args: Any) -> list[ImportRow]:
@@ -427,10 +489,30 @@ def test_a_long_import_continues_in_the_next_job(
     assert (batch.status, batch.attempt) == ("applying", first + 1)
     assert Organization.objects.count() == 1
 
+    Job.objects.filter(status=Job.Status.QUEUED).update(not_before=timezone.now())
     batch = advance(batch)
     assert batch.status == "applied"
     assert batch.counts["create"] == 3
     assert Organization.objects.count() == 3
+
+
+def test_a_waiting_email_is_sent_between_two_pieces_of_a_long_import(
+    staff: User, monkeypatch: pytest.MonkeyPatch, mailoutbox: list[Any]
+) -> None:
+    batch = apply_batch(staff, validated(staff))
+    assert Job.objects.get(status=Job.Status.QUEUED).not_before <= timezone.now()
+    queue_email(recipient="student@example.edu", subject="Your event is tomorrow", body="See you.")
+    clock = chain([0.0, 0.0, 61.0], repeat(100.0))
+    monkeypatch.setattr(jobs, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+
+    drain_all_queues("worker")
+
+    assert len(mailoutbox) == 1
+    assert Organization.objects.count() == 1
+    batch.refresh_from_db()
+    assert batch.status == "applying"
+    waits = Job.objects.get(status=Job.Status.QUEUED).not_before - timezone.now()
+    assert timedelta(0) < waits <= timedelta(seconds=10)
 
 
 def test_a_lost_connection_makes_the_job_try_again_and_never_marks_the_row(
@@ -485,6 +567,7 @@ def test_a_row_that_cannot_be_written_does_not_stop_the_others(
         "skip": 0,
         "error": 1,
         "officer_pending": 0,
+        "written": 2,
     }
     failed = batch.rows.get(action="error")
     assert (failed.row_number, failed.errors[0]["code"]) == (3, "failed")
@@ -542,6 +625,7 @@ def test_two_apply_jobs_at_once_create_each_club_once(
         "skip": 0,
         "error": 0,
         "officer_pending": 0,
+        "written": 40,
     }
     assert Organization.objects.count() == 40
     assert AuditEvent.objects.filter(action="import.applied").count() == 1

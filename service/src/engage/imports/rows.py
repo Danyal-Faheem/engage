@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Mapping, Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from typing import Any
 
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -26,6 +26,9 @@ from .models import ImportKind
 
 # Some systems write year 1 for "no date".
 _EARLIEST_DAY = date(1900, 1, 1)
+# How a spreadsheet writes a long number. An id such as 12E4 has no plus sign.
+_SHORTENED_NUMBER = re.compile(r"-?\d+([.,]\d+)?E\+\d+", re.IGNORECASE)
+_MIDNIGHT = "Engage reads this as midnight. If the time is missing, add it to the file."
 _CELL_ERROR = "This cell shows a spreadsheet error. Correct it and upload the file again."
 
 
@@ -45,10 +48,16 @@ class IdentifierCell(serializers.CharField):
     """An id from another system, which must be a text cell.
 
     A spreadsheet drops leading zeros from a number and rounds a long one, so a number cell could
-    name the wrong person.
+    name the wrong person. In a CSV only the rounded form shows, such as 1.23457E+11.
     """
 
-    default_error_messages = {"not_text": "Format this column as text."}
+    default_error_messages = {
+        "not_text": "Format this column as text.",
+        "shortened": (
+            "The spreadsheet shortened this number. Format the column as text, enter the IDs again "
+            "and save the file."
+        ),
+    }
 
     def __init__(self, **kwargs: Any) -> None:
         """Set the length of a source id, unless the field gives its own.
@@ -63,6 +72,8 @@ class IdentifierCell(serializers.CharField):
         """Return the id, or refuse a cell that is not text."""
         if not isinstance(data, str):
             self.fail("not_text")
+        if _SHORTENED_NUMBER.fullmatch(data):
+            self.fail("shortened")
         return super().to_internal_value(data)
 
 
@@ -103,22 +114,33 @@ class DateCell(serializers.Field[date, Any, str, Any]):
 class MomentCell(serializers.Field[datetime, Any, str, Any]):
     """A date and time: a date cell, or text such as 2024-09-01 18:00.
 
+    Text that gives only a day is refused. A date cell without a time cannot be told from one at
+    midnight, so ``RowCleaner.remarks`` points it out.
+
     The result has no zone unless the text gives an offset. The row's own time zone is applied
     later, because it is in another column.
     """
 
-    default_error_messages = {"invalid": "Write the date and time as 2024-09-01 18:00."}
+    default_error_messages = {
+        "invalid": "Write the date and time as 2024-09-01 18:00.",
+        "too_early": "This date is before 1900.",
+    }
 
     def to_internal_value(self, data: Any) -> datetime:
         """Return the moment."""
         if isinstance(data, datetime):
-            return data
-        try:
-            parsed = parse_datetime(data) if isinstance(data, str) else None
-        except ValueError:
-            parsed = None
+            parsed: datetime | None = data
+        else:
+            try:
+                # A day alone would parse as midnight.
+                is_moment = isinstance(data, str) and parse_date(data) is None
+                parsed = parse_datetime(data) if is_moment else None
+            except ValueError:
+                parsed = None
         if parsed is None:
             self.fail("invalid")
+        if parsed.date() < _EARLIEST_DAY:
+            self.fail("too_early")
         return parsed
 
 
@@ -176,6 +198,10 @@ class MembershipRowSerializer(serializers.Serializer[Any]):
                 raise serializers.ValidationError(
                     {field: "This date is in the future or before 1900."}
                 )
+        if left_on and not joined_on:
+            raise serializers.ValidationError(
+                {"joined_on": "Add the day they joined. A past membership needs both dates."}
+            )
         if joined_on and left_on and left_on < joined_on:
             raise serializers.ValidationError({"left_on": "This is before the join date."})
         title, position = attrs.get("officer_title"), attrs.get("position")
@@ -343,3 +369,20 @@ class RowCleaner:
         except serializers.ValidationError as exc:
             return raw, errors_from(exc)
         return {field: stored_value(value) for field, value in cleaned.items()}, []
+
+    def remarks(self, cells: Mapping[str, Any]) -> list[dict[str, str]]:
+        """Return what staff should look at in a row although it has no error.
+
+        Args:
+            cells: The mapped cells, by field.
+
+        Returns:
+            One entry for each date cell at midnight in a column that needs a time.
+        """
+        return [
+            error(field, "midnight", _MIDNIGHT)
+            for field, cell in cells.items()
+            if isinstance(cell, datetime)
+            and cell.time() == time.min
+            and isinstance(self._serializer.fields[field], MomentCell)
+        ]
