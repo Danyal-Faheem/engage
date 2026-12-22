@@ -57,7 +57,7 @@ export const CourseAccess: React.FC<CourseAccessProps> = ({ fallback }) => {
           <p className="text-body">
             {isWaiting
               ? "This usually takes less than a minute. This page updates by itself."
-              : "Wait a few minutes, then try again or open the link in your course again. If that does not help, check that you are enrolled, or ask the course staff."}
+              : "Wait about five minutes, then open the link in your course again. If that does not help, check that you are enrolled, or ask the course staff."}
           </p>
         </div>
       </div>
