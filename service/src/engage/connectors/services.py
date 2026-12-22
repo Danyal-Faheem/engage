@@ -1919,7 +1919,9 @@ def link_lti_external_users_for(
 
     Runs outside the identity adoption transaction so Membership <-> ExternalUser locks
     never invert. The courses that already list the learner are then refreshed (see
-    _refresh_linked_courses). Enqueues a LAUNCH SyncJob for ``pending.context`` when due.
+    _refresh_linked_courses). After an adoption these are all the courses that list the joined
+    account, because link_external_users_for leaves them alone while a join is coming. Enqueues
+    a LAUNCH SyncJob for ``pending.context`` when due.
 
     Args:
         pending: PendingLaunch whose registration, subject, and optional context apply.
@@ -1941,10 +1943,11 @@ def link_lti_external_users_for(
             ).filter(user_filter)
         )
         updated_count = ExternalUser.objects.filter(pk__in=pks).update(user=user) if pks else 0
+    listed_as = models.Q(enrollments__external_user__in=pks)
+    if adopted_from_user_id is not None:
+        listed_as |= models.Q(enrollments__external_user__user=user)
     _refresh_linked_courses(
-        Course.objects.filter(
-            tracked=True, enrollments__external_user__in=pks, enrollments__is_active=True
-        )
+        Course.objects.filter(listed_as, tracked=True, enrollments__is_active=True)
         .select_related("connector")
         .distinct(),
         newly_linked=True,
@@ -1956,31 +1959,39 @@ def link_lti_external_users_for(
     return updated_count
 
 
-def link_external_users_for(account: ProviderAccount) -> int:
+def link_external_users_for(account: ProviderAccount, *, join_follows: bool = False) -> int:
     """Link ExternalUser records to an authenticated User account.
 
     Updates ExternalUser rows for the given provider and external user ID to
     point to account.user, and refreshes the tracked courses that list the learner (see
     _refresh_linked_courses).
 
+    An LTI-only account can be joined to this one only while the two share no organization (see
+    attach_lti_identity), so nothing here may give this account a membership the other one holds.
+    When a row belonged to another user, the memberships wait for the queued sync.
+
     Args:
         account: The ProviderAccount instance that was authenticated.
+        join_follows: True when the caller is about to join an LTI-only account to this one. The
+            courses are then left to link_lti_external_users_for, which runs after the join.
 
     Returns:
         The number of ExternalUser records updated.
     """
-    first_link = (
+    previous_users = set(
         ExternalUser.objects.filter(
             connector__login_provider=account.provider,
             external_user_id=account.external_user_id,
         )
         .exclude(user=account.user)
-        .exists()
+        .values_list("user_id", flat=True)
     )
     updated_count = ExternalUser.objects.filter(
         connector__login_provider=account.provider,
         external_user_id=account.external_user_id,
     ).update(user=account.user)
+    if join_follows:
+        return updated_count
 
     _refresh_linked_courses(
         Course.objects.filter(
@@ -1990,7 +2001,8 @@ def link_external_users_for(account: ProviderAccount) -> int:
         )
         .select_related("connector")
         .distinct(),
-        newly_linked=first_link,
+        newly_linked=bool(previous_users),
+        may_rebuild=previous_users <= {None},
     )
 
     return updated_count
@@ -2018,7 +2030,9 @@ def _roster_is_current(
     return synced_at is not None and now - synced_at <= 2 * sync_interval
 
 
-def _refresh_linked_courses(courses: Iterable[Course], *, newly_linked: bool) -> None:
+def _refresh_linked_courses(
+    courses: Iterable[Course], *, newly_linked: bool, may_rebuild: bool = True
+) -> None:
     """Bring the courses that list a learner up to date after the learner signed in.
 
     A newly linked learner has no memberships yet. They are rebuilt from the mirrored enrolments
@@ -2033,13 +2047,16 @@ def _refresh_linked_courses(courses: Iterable[Course], *, newly_linked: bool) ->
     Args:
         courses: Tracked courses that list the learner, with their connector loaded.
         newly_linked: Whether this sign-in linked the learner to a roster row.
+        may_rebuild: False when the memberships must wait for the queued sync.
     """
     now = timezone.now()
     debounce_threshold = now - datetime.timedelta(minutes=5)
     jobs_to_create: list[SyncJob] = []
     for course in courses:
-        rebuild = newly_linked and _roster_is_current(
-            course.synced_at, course.connector.sync_interval, now
+        rebuild = (
+            newly_linked
+            and may_rebuild
+            and _roster_is_current(course.synced_at, course.connector.sync_interval, now)
         )
         if rebuild:
             transaction.on_commit(partial(_reconcile_linked_course, course.pk))

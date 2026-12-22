@@ -26,6 +26,7 @@ from engage.events.models import Event
 from engage.identity.adapters import get_adapter as get_login_adapter
 from engage.identity.adapters.base import Profile
 from engage.identity.models import LoginProvider, ProviderAccount
+from engage.identity.services import resolve_provider_user
 from engage.lti.models import (
     LTIContext,
     LTIDeployment,
@@ -560,3 +561,121 @@ def test_every_course_opened_through_the_lti_subject_is_synced_soon(
     _run_worker()
 
     assert not _is_member(other, student)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_sign_in_that_takes_over_a_roster_row_waits_for_the_sync(campus: Campus) -> None:
+    """Two accounts that share a course can no longer be joined, so nothing is rebuilt at once."""
+    lti_only = User.objects.create_user(email=None, display_name="Yusuf")
+    _mirror(campus.course, STUDENT_ID, user=lti_only)
+    _set_synced(campus.course, datetime.timedelta(minutes=1))
+    provider = campus.registration.login_provider
+    assert provider is not None
+
+    student = resolve_provider_user(
+        provider, Profile(external_user_id=STUDENT_ID, username=STUDENT, email=None, name="Yusuf")
+    )
+
+    assert not Membership.objects.filter(user=student).exists()
+    assert SyncJob.objects.filter(course=campus.course, status=SyncJob.Status.QUEUED).exists()
+
+
+def _assert_joined(client: Client, campus: Campus, old_user: User, *, subject: str) -> None:
+    """Check that one account is left, and that it is in the course without another sync."""
+    student = ProviderAccount.objects.get(external_user_id=STUDENT_ID).user
+    old_user.refresh_from_db()
+    assert student != old_user
+    assert LTIIdentity.objects.get(subject=subject).user == student
+    assert not old_user.is_active
+    assert not Membership.objects.filter(user=old_user).exists()
+    assert Membership.objects.filter(user=student).count() == 1
+    assert _is_member(campus.course, student)
+    assert _event_status(client, campus, campus.event.pk) == 200
+    assert _course_access(client) is None
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("minutes", [1, 6])
+def test_an_lti_only_learner_keeps_the_course_when_a_login_provider_arrives(
+    client: Client, campus: Campus, minutes: int
+) -> None:
+    """The first sign-in with Moodle joins the LTI-only account instead of a conflict."""
+    provider = campus.registration.login_provider
+    assert provider is not None
+    LoginProvider.objects.filter(pk=provider.pk).update(kind="moodle")
+    campus.connector.kind = Connector.Kind.MOODLE
+    campus.connector.login_provider = None
+    campus.connector.save(update_fields=["kind", "login_provider"])
+    campus.registration.login_provider = None
+    campus.registration.save(update_fields=["login_provider"])
+    campus.lms.extra_capabilities = frozenset({Capability.LTI_SUBJECT_IS_USER_ID})
+    campus.lms.enrol(STUDENT_ID)
+    _launch(client, campus, "", subject=STUDENT_ID)
+    _run_worker()
+    lti_only = LTIIdentity.objects.get(subject=STUDENT_ID).user
+    assert _is_member(campus.course, lti_only)
+
+    provider.refresh_from_db()
+    campus.registration.login_provider = provider
+    campus.registration.save(update_fields=["login_provider"])
+    campus.connector.login_provider = provider
+    campus.connector.save(update_fields=["login_provider"])
+    _set_synced(campus.course, datetime.timedelta(minutes=minutes))
+    browser = Client()
+
+    landing = _launch(browser, campus, f"event:{campus.event.pk}", subject=STUDENT_ID)
+
+    assert landing == f"/c/{campus.context.pk}/events/{campus.event.pk}"
+    _assert_joined(browser, campus, lti_only, subject=STUDENT_ID)
+
+    _run_worker()
+
+    _assert_joined(browser, campus, lti_only, subject=STUDENT_ID)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("minutes", [1, 6])
+def test_an_lti_only_learner_keeps_the_course_when_a_native_connector_takes_it_over(
+    client: Client, campus: Campus, minutes: int
+) -> None:
+    """The native roster does not know the LTI-only account, and the join still succeeds."""
+    provider = campus.registration.login_provider
+    assert provider is not None
+    _use_nrps(campus)
+    campus.registration.login_provider = None
+    campus.registration.save(update_fields=["login_provider"])
+    campus.lms.enrol(LTI_SUBJECT)
+    _launch(client, campus, "")
+    _run_worker()
+    lti_only = LTIIdentity.objects.get(subject=LTI_SUBJECT).user
+    assert _is_member(campus.course, lti_only)
+
+    campus.registration.login_provider = provider
+    campus.registration.save(update_fields=["login_provider"])
+    native = Course.objects.create(
+        connector=Connector.objects.create(
+            kind=Connector.Kind.OPENEDX,
+            name="Campus Open edX, native",
+            login_provider=provider,
+            registration=campus.registration,
+            base_url="https://lms.example.edu",
+        ),
+        external_id=COURSE_KEY,
+        title="Intro to CS",
+        tracked=True,
+    )
+    campus.lms.enrol(STUDENT_ID)
+    space_id = campus.course.space_id
+    campus.course = native
+    _queue_job(campus, not_before=timezone.now())
+    SyncJob.objects.filter(course=native).update(connector=native.connector)
+    _run_worker()
+    native.refresh_from_db()
+    assert native.space_id == space_id
+    _set_synced(native, datetime.timedelta(minutes=minutes))
+    browser = Client()
+
+    landing = _launch(browser, campus, f"event:{campus.event.pk}")
+
+    assert landing == f"/c/{campus.context.pk}/events/{campus.event.pk}"
+    _assert_joined(browser, campus, lti_only, subject=LTI_SUBJECT)
