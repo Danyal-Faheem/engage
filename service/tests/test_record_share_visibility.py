@@ -13,9 +13,12 @@ from rest_framework.test import APIClient
 
 from badge_support import earn_badge
 from engage.accounts.models import User
-from engage.events.models import Event
+from engage.badges.models import BadgeAward, BadgeClass
+from engage.badges.services import evaluate_badges
+from engage.events.models import Attendance, Event
 from engage.events.services import (
     add_co_host,
+    cancel_event,
     check_in_registration,
     create_event,
     publish_event,
@@ -112,7 +115,8 @@ def _attend(
         audience=audience,
     )
     publish_event(staff, event)
-    check_in_registration(staff, register_for_event(event, learner), checked_in_at=soon)
+    # Checked in now, not when the event starts, so a badge given next comes after the check-in.
+    check_in_registration(staff, register_for_event(event, learner), checked_in_at=timezone.now())
     return event
 
 
@@ -214,6 +218,12 @@ def test_a_record_with_only_hidden_items_looks_like_an_empty_one(
 ) -> None:
     """Every key and value matches an empty record, so nothing says that items were left out."""
     newcomer = User.objects.create_user(email="vis-new@example.edu", display_name="Ada Lovelace")
+    term = Term.objects.create(
+        name="Fall 2025", starts_on=date(2025, 8, 24), ends_on=date(2025, 12, 18)
+    )
+    OfficerTermRecord.objects.filter(user=learner).update(term=term)
+    BadgeClass.objects.create(name="Club officer", rule_type=BadgeClass.RuleType.OFFICER_TERM)
+    assert evaluate_badges() == 1
 
     assert _open_share(learner).json() == _open_share(newcomer).json()
 
@@ -280,14 +290,153 @@ def test_an_archived_club_follows_its_visibility(
     assert [badge["name"] for badge in response.json()["badges"]] == ["Robotics Badge"]
 
 
+FALL = (date(2025, 8, 24), date(2025, 12, 18))
+SPRING = (date(2026, 1, 11), date(2026, 5, 14))
+
+
+def _noon(day: date) -> datetime:
+    """Return noon UTC on a day.
+
+    Args:
+        day: The day.
+
+    Returns:
+        The instant.
+    """
+    return datetime(day.year, day.month, day.day, 12, tzinfo=UTC)
+
+
+def _do_what_counts(
+    rule: str, staff: User, club: Organization, learner: User, dates: tuple[date, date]
+) -> None:
+    """Give the learner one item that a badge rule counts, in one club and one term.
+
+    Args:
+        rule: The badge rule to feed: a check-in, an officer seat or a membership.
+        staff: Actor who creates the event.
+        club: The club the item belongs to.
+        learner: The student.
+        dates: First and last day of the term. A check-in is dated on the first day.
+    """
+    term, _ = Term.objects.get_or_create(
+        name=f"Term {dates[0]}", starts_on=dates[0], ends_on=dates[1]
+    )
+    if rule == BadgeClass.RuleType.ATTENDED_EVENTS:
+        event = _attend(staff, club, learner, f"{club.name} event")
+        Attendance.objects.filter(registration__event=event).update(checked_in_at=_noon(dates[0]))
+    elif rule == BadgeClass.RuleType.OFFICER_TERM:
+        OfficerTermRecord.objects.create(
+            user=learner,
+            organization=club,
+            title="Lead",
+            term=term,
+            started_on=dates[0],
+            ended_on=dates[1],
+        )
+    else:
+        Membership.objects.filter(organization=club, user=learner).update(
+            state=Membership.State.LEFT, decision_at=_noon(dates[0]), updated_at=_noon(dates[1])
+        )
+
+
+def _badge_names(response: Any) -> list[str]:
+    """Return the badge names on a record response, in order.
+
+    Args:
+        response: The own or the public record response.
+
+    Returns:
+        The names.
+    """
+    return [badge["name"] for badge in response.json()["badges"]]
+
+
 @pytest.mark.django_db
-def test_campus_wide_badges_stay(learner: User, quiet_circle: Organization) -> None:
-    """A campus-wide badge has no club, so it is on the link beside the listed clubs' badges."""
-    earn_badge(learner, name="Campus Badge")
+@pytest.mark.parametrize("rule", BadgeClass.RuleType.values)
+@pytest.mark.parametrize(
+    ("clubs", "kept"),
+    [
+        ([UNLISTED], False),
+        ([LISTED], True),
+        ([UNLISTED, LISTED], False),
+        ([LISTED, UNLISTED], False),
+        ([LISTED, LISTED], True),
+    ],
+    ids=["hidden", "shown", "hidden-shown", "shown-hidden", "both-shown"],
+)
+def test_a_badge_stays_only_when_shown_items_earn_it(
+    staff: User, learner: User, rule: str, clubs: list[str], kept: bool
+) -> None:
+    """A campus-wide badge that needs a hidden item, even one of two, is left off a default link."""
+    for number, (visibility, dates) in enumerate(zip(clubs, (FALL, SPRING), strict=False)):
+        club = _club(staff, learner, f"Club {number}", visibility=visibility)
+        _do_what_counts(rule, staff, club, learner, dates)
+    BadgeClass.objects.create(name="Campus Badge", rule_type=rule, rule_count=len(clubs))
+    assert evaluate_badges() == 1
 
-    badges = _open_share(learner).json()["badges"]
+    assert _badge_names(_open_share(learner)) == (["Campus Badge"] if kept else [])
+    assert _badge_names(_open_share(learner, include_unlisted=True)) == ["Campus Badge"]
 
-    assert [badge["name"] for badge in badges] == ["Campus Badge"]
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("rule", BadgeClass.RuleType.values)
+def test_a_badge_older_than_the_items_shown_is_left_out(
+    staff: User, learner: User, rule: str
+) -> None:
+    """A badge given in fall for a hidden club stays out, though a listed club came in spring."""
+    quiet = _club(staff, learner, "Quiet Circle", visibility=UNLISTED)
+    _do_what_counts(rule, staff, quiet, learner, FALL)
+    badge = BadgeClass.objects.create(name="Campus Badge", rule_type=rule)
+    evaluate_badges()
+    BadgeAward.objects.filter(badge=badge).update(awarded_at=_noon(FALL[1]))
+    _do_what_counts(rule, staff, _club(staff, learner, "Robotics"), learner, SPRING)
+
+    assert _badge_names(_open_share(learner)) == []
+
+    BadgeAward.objects.filter(badge=badge).update(awarded_at=_noon(SPRING[1]))
+    assert _badge_names(_open_share(learner)) == ["Campus Badge"]
+
+
+@pytest.mark.django_db
+def test_a_badge_older_than_the_club_joined_as_an_officer_is_left_out(
+    staff: User, learner: User
+) -> None:
+    """A current seat counts once the student had joined its club, which is the day shown."""
+    fall = Term.objects.create(name="Fall 2025", starts_on=FALL[0], ends_on=FALL[1])
+    robotics = _club(staff, learner, "Robotics")
+    seat = Membership.objects.filter(organization=robotics, user=learner)
+    seat.update(role=Membership.Role.OFFICER, term=fall, decision_at=_noon(date(2025, 11, 1)))
+    BadgeClass.objects.create(name="Campus Badge", rule_type=BadgeClass.RuleType.OFFICER_TERM)
+    assert evaluate_badges() == 1
+
+    BadgeAward.objects.update(awarded_at=_noon(date(2025, 9, 2)))
+    assert _badge_names(_open_share(learner)) == []
+    BadgeAward.objects.update(awarded_at=_noon(date(2025, 11, 1)))
+    assert _badge_names(_open_share(learner)) == ["Campus Badge"]
+
+
+@pytest.mark.django_db
+def test_a_listed_clubs_badge_does_not_count_events_the_link_leaves_out(
+    staff: User, learner: User
+) -> None:
+    """A badge for two check-ins stays out when one was members-only, or was later cancelled."""
+    robotics = _club(staff, learner, "Robotics")
+    _attend(staff, robotics, learner, "Build Night")
+    _attend(staff, robotics, learner, "Committee Dinner", audience=Event.Audience.MEMBER)
+    BadgeClass.objects.create(
+        name="Regular",
+        issuer=robotics,
+        rule_type=BadgeClass.RuleType.ATTENDED_EVENTS,
+        rule_count=2,
+    )
+    assert evaluate_badges() == 1
+
+    assert _badge_names(_open_share(learner)) == []
+    fair = _attend(staff, robotics, learner, "Robot Fair")
+    BadgeAward.objects.update(awarded_at=timezone.now())
+    assert _badge_names(_open_share(learner)) == ["Regular"]
+    cancel_event(staff, fair)
+    assert _badge_names(_open_share(learner)) == []
 
 
 @pytest.mark.django_db

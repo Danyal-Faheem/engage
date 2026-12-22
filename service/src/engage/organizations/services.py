@@ -4596,10 +4596,10 @@ def build_involvement_record(user: User, *, include_unlisted: bool = True) -> In
     terms, so a badge never depends on which term it was earned in.
 
     A shared record can leave out what other people cannot look up: clubs that are unlisted now,
-    with their officer seats, events and badges, and members-only events of any club. A listed
-    club stays when it is archived or inactive. An event counts as its owning club's, which is the
-    only club the record names, so a co-host does not change the answer. Nothing in the result says
-    that items were left out.
+    with their officer seats and events, and members-only events of any club. A badge goes too
+    unless the items that are left would earn it. A listed club stays when it is archived or
+    inactive. An event counts as its owning club's, which is the only club the record names, so a
+    co-host does not change the answer. Nothing in the result says that items were left out.
 
     Args:
         user: The student whose record is built.

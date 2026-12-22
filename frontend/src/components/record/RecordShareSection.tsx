@@ -204,7 +204,8 @@ export const RecordShareSection: React.FC<RecordShareSectionProps> = ({ classNam
             </span>
             <span id="record-share-unlisted-hint" className="block text-small text-muted">
               Only members can see an unlisted club. While this is off, the link leaves out those
-              clubs, your roles, events and badges from them, and every members-only event.
+              clubs, your roles and events in them, every members-only event, and any badge you
+              could not earn without them.
             </span>
           </span>
         </label>

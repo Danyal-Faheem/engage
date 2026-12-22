@@ -265,13 +265,14 @@ A course-context link, such as `/c/<context>/events/<id>`, gets the same card, a
 
 A learner can make a link that shows their involvement record to anyone who has it, without a sign-in. The link lasts 30, 90 or 365 days, and the learner can turn it off sooner.
 
-- **Left out unless the learner includes them:** unlisted clubs, with the learner's officer roles in them, their events and the badges they issued; and members-only events of any club. The learner chooses for each link, and the choice is off by default. It cannot be changed on a link that exists, so the learner makes a new one. Links made before this choice existed leave these items out.
+- **Left out unless the learner includes them:** unlisted clubs, with the learner's officer roles in them and their events; members-only events of any club; and every badge that the items left on the page would not have earned by themselves. The learner chooses for each link, and the choice is off by default. It cannot be changed on a link that exists, so the learner makes a new one. Links made before this choice existed leave these items out.
 - **Checked each time the link is opened,** not when it was made. A club that becomes unlisted later drops off the links that leave unlisted clubs out, and it returns if it is listed again.
 - **The club that owns an event decides.** A campus event of a listed club stays when an unlisted club co-hosts it, because the record never names co-hosts. An event that an unlisted club owns is left out, whoever co-hosts it.
-- **Always shown:** the learner's display name, listed clubs (archived and inactive ones too) with their campus events and badges, and campus-wide badges.
+- **A badge must be earned by what is shown.** The badge's own rule runs again on only the clubs, officer roles and events the link shows, as of the day the badge was given. This covers campus-wide badges and club badges alike. For example, a badge for two terms as an officer is left out when one of those terms was in an unlisted club. A badge can also go when nothing on the link is hidden, because its check-in was at an event that was later cancelled, or because the learner left a club and joined it again.
+- **Always shown:** the learner's display name, and listed clubs (archived and inactive ones too) with their campus events.
 - **Never shown:** course spaces, the learner's email address and the addresses of club pages.
 
-The page does not say that anything was left out. Badges can still hint at it: a campus-wide badge for five check-ins may sit above a shorter list of events, because it counts every club event. It names no club. The learner's own page, its print view and the personal data export are not reduced.
+The page does not say that anything was left out. Some hints remain. Badge names and descriptions are free text, so staff should not name an unlisted club in a badge that others can earn. A person who opened the link earlier can notice that something has gone. A person who knows the campus's badge rules can notice that a badge is missing. The learner's own page, its print view and the personal data export are not reduced.
 
 ## 8. Recommendations and minimum group size
 

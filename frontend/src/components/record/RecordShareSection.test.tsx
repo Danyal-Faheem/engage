@@ -34,7 +34,9 @@ describe("RecordShareSection", () => {
     renderWithProviders(<RecordShareSection />);
 
     expect(includeUnlisted()).not.toBeChecked();
-    expect(includeUnlisted()).toHaveAccessibleDescription(/leaves out those clubs/);
+    expect(includeUnlisted()).toHaveAccessibleDescription(
+      /leaves out those clubs, .* and any badge you could not earn without them\.$/,
+    );
     await user.click(screen.getByRole("button", { name: "Make link" }));
     await screen.findByText("Your new link");
     expect(createShare).toHaveBeenLastCalledWith({ expires_in_days: 30, include_unlisted: false });
