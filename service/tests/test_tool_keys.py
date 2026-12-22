@@ -564,6 +564,60 @@ def test_concurrent_rotations_leave_one_active_key(
         assert "Another rotation finished first" in str(error)
 
 
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("first", ["rotation", "re-encryption"])
+def test_rotation_racing_reencryption_keeps_the_active_key_readable(
+    race: Callable[..., list[BaseException | None]], settings: Any, first: str
+) -> None:
+    """Whichever locks the key first, the new secrets key alone reads the active key after."""
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    [old_secret] = settings.ENGAGE_SECRETS_KEYS
+    new_secret = secret_store.generate_key()
+    old_key = rotate_tool_key()
+    assert old_key is not None
+    settings.ENGAGE_SECRETS_KEYS = (new_secret, old_secret)
+    first_holds_the_lock = threading.Event()
+
+    def hold(name: str) -> None:
+        if name == first:
+            first_holds_the_lock.set()
+            _wait_until_another_session_is_blocked()
+
+    def slow_key_pair(kid: str) -> tuple[str, dict[str, str]]:
+        hold("rotation")
+        return generate_tool_key_pair(kid=kid)
+
+    def slow_reencrypt(token: str) -> str:
+        hold("re-encryption")
+        return secret_store.reencrypt(token)
+
+    def run(name: str, command: str) -> None:
+        if name != first:
+            assert first_holds_the_lock.wait(timeout=10)
+        call_command(command, stdout=io.StringIO())
+
+    with (
+        patch("engage.lti.tool_keys.generate_tool_key_pair", side_effect=slow_key_pair),
+        patch(
+            "engage.accounts.management.commands.engage_reencrypt_secrets.reencrypt",
+            side_effect=slow_reencrypt,
+        ),
+    ):
+        outcomes = race(
+            lambda: run("rotation", "engage_rotate_tool_key"),
+            lambda: run("re-encryption", "engage_reencrypt_secrets"),
+        )
+
+    assert outcomes == [None, None]
+    settings.ENGAGE_SECRETS_KEYS = (new_secret,)
+    active = get_active_tool_key()
+    assert active.kid != old_key.kid
+    assert signing_key(active).key_size == 2048
+    old_key.refresh_from_db()
+    assert (old_key.is_active, old_key.private_key_encrypted) == (False, "")
+
+
 def _doctor_output() -> str:
     """Run the doctor offline and return its report, whether or not it finds failures.
 

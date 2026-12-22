@@ -615,6 +615,7 @@ def test_nrps_adapter_cycle_guard_and_max_pages(
     ("exc_or_resp", "expected_code"),
     [
         (LTIAdvantageTokenError("no_active_tool_key", detail="No key"), "auth_failed"),
+        (LTIAdvantageTokenError("tool_key_unreadable", detail="Bad key"), "auth_failed"),
         (LTIAdvantageTokenError("token_rejected", status_code=429), "rate_limited"),
         (LTIAdvantageTokenError("token_request_failed", detail="Timeout"), "upstream_error"),
         (LTIAdvantageError("response_too_large", status_code=200), "too_large"),
