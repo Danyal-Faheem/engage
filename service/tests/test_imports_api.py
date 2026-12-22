@@ -408,6 +408,7 @@ def test_staff_decide_officer_seats_across_imports(
     officer = {"person_source_id": "p-1", "role": "officer", "officer_title": "Chair"}
     for club in ("c-1", "c-2"):
         run(staff, "memberships", {**officer, "club_source_id": club})
+    ImportBatch.objects.filter(kind="clubs").update(source_label="Another name")
 
     with django_assert_num_queries(2):
         waiting = api.get(f"{BASE}seats/").json()["results"]
@@ -417,6 +418,7 @@ def test_staff_decide_officer_seats_across_imports(
         "organization": None,
         "member_name": "KHAN S",
         "has_signed_in": False,
+        "source_label": "Old",
         "officer_title": "Chair",
         "term_name": "",
         "ends_on": None,

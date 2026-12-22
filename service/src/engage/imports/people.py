@@ -589,7 +589,11 @@ def apply_membership(actor: User, batch: ImportBatch, values: Mapping[str, Any])
     if _is_officer_row(values) and not has_left:
         title, position, term = _Seats.read([club]).seat(club, values)
         ImportedSeat.objects.create(
-            membership=membership, officer_title=title, position=position, term=term
+            membership=membership,
+            source_label=batch.source_label,
+            officer_title=title,
+            position=position,
+            term=term,
         )
     outcome = _new_member_outcome(values)
     return Outcome(outcome.action, membership, outcome.notes)

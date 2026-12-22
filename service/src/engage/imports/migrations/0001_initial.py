@@ -250,6 +250,7 @@ class Migration(migrations.Migration):
                         auto_created=True, primary_key=True, serialize=False, verbose_name="ID"
                     ),
                 ),
+                ("source_label", models.CharField(max_length=200)),
                 ("officer_title", models.CharField(max_length=120)),
                 ("ends_on", models.DateField(blank=True, null=True)),
                 (

@@ -4672,6 +4672,7 @@ export interface components {
       readonly member_name: string;
       /** @description Return whether anyone has used the member's account. */
       readonly has_signed_in: boolean;
+      readonly source_label: string;
       readonly officer_title: string;
       /** @default  */
       readonly term_name: string;

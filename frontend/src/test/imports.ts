@@ -67,6 +67,7 @@ export function makeSeat(id: number, extra: Partial<ImportedSeat> = {}): Importe
     organization: { id: "club-1", name: "Chess Circle", slug: "chess-circle" } as never,
     member_name: `Person ${id}`,
     has_signed_in: true,
+    source_label: "CampusGroups",
     officer_title: "President",
     term_name: "Spring 2027",
     ends_on: "2027-05-31",

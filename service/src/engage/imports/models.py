@@ -293,6 +293,8 @@ class ImportedSeat(models.Model):
     membership = models.OneToOneField(
         "organizations.Membership", on_delete=models.CASCADE, related_name="imported_seat"
     )
+    # What staff called the other system in this import.
+    source_label = models.CharField(max_length=200)
     officer_title = models.CharField(max_length=120)
     position = models.ForeignKey(
         "organizations.OfficerPosition",

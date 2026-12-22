@@ -3078,6 +3078,7 @@ class ImportedSeatSerializer(serializers.ModelSerializer):
             "organization",
             "member_name",
             "has_signed_in",
+            "source_label",
             "officer_title",
             "term_name",
             "ends_on",
