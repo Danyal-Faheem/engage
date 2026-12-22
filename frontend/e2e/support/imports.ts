@@ -63,7 +63,7 @@ export function runWorker(): void {
 
 /**
  * Fills in the upload page and sends the file. The first file of a run names the other system, and
- * the next ones find it chosen.
+ * the next ones choose it.
  *
  * @param page - Page at /manage/import/new, signed in as staff.
  * @param kind - What the file holds.
@@ -82,6 +82,7 @@ export async function uploadFile(
   }
   const name = page.getByLabel("Name of the system");
   if (await name.isVisible()) await name.fill(SOURCE);
+  else await page.getByLabel("System").selectOption({ label: `${SOURCE} (campusgroups)` });
   await page.getByLabel("File", { exact: true }).setInputFiles({
     name: `${kind}.csv`,
     mimeType: "text/csv",

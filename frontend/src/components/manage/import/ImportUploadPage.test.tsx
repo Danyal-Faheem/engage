@@ -23,6 +23,10 @@ function open(choices: Partial<ImportChoices> = {}): void {
   );
 }
 
+/** Chooses the system that a file was imported from before. */
+const chooseSystem = (key = "campusgroups") =>
+  userEvent.selectOptions(screen.getByLabelText("System"), key);
+
 const upload = () => userEvent.click(screen.getByRole("button", { name: "Upload file" }));
 
 /** The form fields of the last upload. */
@@ -50,11 +54,17 @@ afterEach(() => {
 });
 
 describe("ImportUploadPage", () => {
-  it("chooses the only earlier system, and sends its short name as it is", async () => {
+  it("asks for the system even when there is only one, and sends its short name as it is", async () => {
     open({ sources: [{ source_key: "Campus_Groups", source_label: "CampusGroups" }] });
 
     await userEvent.click(await screen.findByRole("radio", { name: /Clubs/ }));
     await userEvent.upload(screen.getByLabelText("File"), FILE);
+    await upload();
+    expect(screen.getByLabelText("System")).toHaveAccessibleDescription(
+      /Choose the system the file comes from/,
+    );
+    expect(api.imports.create).not.toHaveBeenCalled();
+    await chooseSystem("Campus_Groups");
     await upload();
 
     expect(await screen.findByText("The import")).toBeVisible();
@@ -97,6 +107,7 @@ describe("ImportUploadPage", () => {
     open();
 
     await userEvent.click(await screen.findByRole("radio", { name: /People/ }));
+    await chooseSystem();
     await userEvent.upload(screen.getByLabelText("File"), FILE);
     await upload();
     expect(screen.getByLabelText("Sign-in")).toHaveAccessibleDescription(
@@ -128,6 +139,7 @@ describe("ImportUploadPage", () => {
     );
     open();
     await userEvent.click(await screen.findByRole("radio", { name: /People/ }));
+    await chooseSystem();
     await userEvent.selectOptions(screen.getByLabelText("Sign-in"), "Campus login");
     await userEvent.upload(screen.getByLabelText("File"), FILE);
     vi.mocked(api.imports.choices).mockResolvedValue({ ...IMPORT_CHOICES, login_providers: [] });
@@ -161,6 +173,7 @@ describe("ImportUploadPage", () => {
     open();
 
     await userEvent.click(await screen.findByRole("radio", { name: /Clubs/ }));
+    await chooseSystem();
     const large = new File(["x"], "large.csv");
     Object.defineProperty(large, "size", { value: MAX_IMPORT_BYTES + 1 });
     await userEvent.upload(screen.getByLabelText("File"), large);
@@ -182,6 +195,7 @@ describe("ImportUploadPage", () => {
     );
     open();
     await userEvent.click(await screen.findByRole("radio", { name: /Clubs/ }));
+    await chooseSystem();
     await userEvent.upload(screen.getByLabelText("File"), FILE);
     await upload();
 
@@ -203,6 +217,7 @@ describe("ImportUploadPage", () => {
     vi.mocked(api.imports.create).mockRejectedValueOnce(new TypeError("Failed to fetch"));
     open();
     await userEvent.click(await screen.findByRole("radio", { name: /Clubs/ }));
+    await chooseSystem();
     await userEvent.upload(screen.getByLabelText("File"), FILE);
     onlineManager.setOnline(false);
     await upload();

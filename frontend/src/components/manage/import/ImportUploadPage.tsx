@@ -126,8 +126,7 @@ export const ImportUploadPage: React.FC = () => {
 };
 
 /**
- * The form. It starts once the choices are there, so the only system of earlier imports can be
- * chosen already.
+ * The form. It starts once the choices are there, so the only sign-in can be chosen already.
  *
  * @param props - What the server offers.
  * @returns The form.
@@ -148,10 +147,9 @@ const UploadForm: React.FC<{ choices: ImportChoices }> = ({ choices }) => {
   const [signIn, setSignIn] = useState(() =>
     signIns.length === 1 ? (signIns[0]?.value ?? "") : "",
   );
-  const [source, setSource] = useState(() => {
-    if (sources.length === 0) return NEW_SOURCE;
-    return sources.length === 1 ? (sources[0]?.source_key ?? "") : "";
-  });
+  // Never chosen for staff, not even when there is only one: IDs of another system would then
+  // change the wrong records.
+  const [source, setSource] = useState(sources.length === 0 ? NEW_SOURCE : "");
   const [label, setLabel] = useState("");
   const [typedKey, setTypedKey] = useState<string | null>(null);
   const [file, setFile] = useState<File | null>(null);
