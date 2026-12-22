@@ -30,7 +30,7 @@ from django.db.models import Count, Q, QuerySet, Sum
 from django.utils import timezone
 
 from engage.connectors.models import Course
-from engage.events.models import Event, Registration
+from engage.events.models import Event, RecordSource, Registration
 from engage.organizations.models import Membership, Organization
 
 from .models import CampusDailyStats, OrgDailyStats
@@ -154,12 +154,13 @@ def _countable_registrations() -> QuerySet[Registration]:
     """Return the RSVPs that every attendance count starts from.
 
     Returns:
-        Registrations in REGISTERED status on published events, minus opted-out learners in
-        course spaces.
+        Registrations in REGISTERED status on published events, minus imported events and
+        opted-out learners in course spaces.
     """
     return Registration.objects.filter(
         status=Registration.Status.REGISTERED,
         event__status=Event.Status.PUBLISHED,
+        event__source=RecordSource.ENGAGE,
     ).filter(_visible_learner_q("event__organization", "user"))
 
 
@@ -177,7 +178,7 @@ def _counted_registrations(start: datetime, end: datetime) -> QuerySet[Registrat
 
 
 def _published_events_between(start: datetime, end: datetime) -> QuerySet[Event]:
-    """Return the published events that start in a window.
+    """Return the published events that start in a window, without imported ones.
 
     Args:
         start: Inclusive window start.
@@ -188,15 +189,41 @@ def _published_events_between(start: datetime, end: datetime) -> QuerySet[Event]
     """
     return Event.objects.filter(
         status=Event.Status.PUBLISHED,
+        source=RecordSource.ENGAGE,
         starts_at__gte=start,
         starts_at__lt=end,
     )
 
 
-def _joined_within(start: datetime, end: datetime) -> Q:
-    """Match memberships whose join date falls in a window.
+def _imported_history(organization: Organization, start: datetime, end: datetime) -> dict[str, int]:
+    """Count an organization's imported events and their attendance, which no other total has.
 
-    The join date is the decision date, or the creation date when there was no decision.
+    Args:
+        organization: The organization to report on.
+        start: Inclusive window start.
+        end: Exclusive window end.
+
+    Returns:
+        The ``events`` and ``attendances`` counts.
+    """
+    events = Event.objects.filter(
+        organization=organization,
+        status=Event.Status.PUBLISHED,
+        source=RecordSource.IMPORTED,
+        starts_at__gte=start,
+        starts_at__lt=end,
+    )
+    attendances = Registration.objects.filter(
+        ATTENDED, event__in=events, status=Registration.Status.REGISTERED
+    )
+    return {"events": events.count(), "attendances": attendances.count()}
+
+
+def _joined_within(start: datetime, end: datetime) -> Q:
+    """Match memberships whose join in Engage falls in a window.
+
+    The join date is the decision date, or the creation date when there was no decision. An
+    imported member joined in another system, so an import never counts as new members.
 
     Args:
         start: Inclusive window start.
@@ -205,9 +232,10 @@ def _joined_within(start: datetime, end: datetime) -> Q:
     Returns:
         A Q object for ``filter``.
     """
-    return Q(decision_at__gte=start, decision_at__lt=end) | Q(
+    joined = Q(decision_at__gte=start, decision_at__lt=end) | Q(
         decision_at__isnull=True, created_at__gte=start, created_at__lt=end
     )
+    return joined & ~Q(origin=Membership.Origin.IMPORTED)
 
 
 def _joined_before(end: datetime) -> Q:
@@ -774,6 +802,7 @@ def organization_report(
         "data_through": rows[-1]["date"] if rows else None,
         "days_missing": _missing_days(window, present_days),
         "totals": totals,
+        "imported_history": _imported_history(organization, start, end),
         "series": _series(window, {row["date"]: row for row in rows}, ("active_members",)),
         "events": event_rows,
     }

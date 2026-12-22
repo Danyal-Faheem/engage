@@ -19,7 +19,7 @@ from django.utils import timezone
 from engage.accounts.models import User
 from engage.accounts.services import lock_user_for_write
 from engage.audit.services import record
-from engage.events.models import Attendance, Event, EventHost
+from engage.events.models import Attendance, Event, EventHost, RecordSource
 from engage.events.services import can_manage_event
 from engage.organizations.models import Membership, Organization
 from engage.reports.services import SMALL_COUNT_THRESHOLD
@@ -157,9 +157,9 @@ def _eligible(user: User, event: Event, now: datetime) -> bool:
     Returns:
         True when the event is published, the window is open, the account is open, the student
         attended the event and does not run it as an officer. Staff who are not officers of the
-        event may give feedback.
+        event may give feedback. An imported event never takes feedback.
     """
-    if event.status != Event.Status.PUBLISHED:
+    if event.status != Event.Status.PUBLISHED or event.source == RecordSource.IMPORTED:
         return False
     if not (event.ends_at <= now < _closes_at(event)):
         return False

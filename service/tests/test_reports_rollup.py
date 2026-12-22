@@ -15,7 +15,7 @@ from django.test import override_settings
 from django.utils import timezone
 
 from engage.accounts.models import User
-from engage.events.models import Attendance, Event, Registration
+from engage.events.models import Attendance, Event, RecordSource, Registration
 from engage.events.services import (
     add_co_host,
     cancel_registration,
@@ -31,6 +31,8 @@ from engage.reports.models import CampusDailyStats, OrgDailyStats
 from engage.reports.services import (
     REVISE_AFTER,
     ROLLUP_LOOKBACK_DAYS,
+    organization_report,
+    report_window,
     roll_up_day,
     roll_up_recent_days,
     suppress_small_count,
@@ -378,6 +380,33 @@ def test_one_failing_day_does_not_stop_the_pass(world: dict[str, Any]) -> None:
         done = roll_up_recent_days(now=now)
     assert failing not in done
     assert DAY in done
+
+
+@pytest.mark.django_db
+def test_imported_events_and_joins_are_counted_apart(staff: User) -> None:
+    club = create_organization(staff, slug="rep-imported", name="Imported Club")
+    member = _user("rep-imported@campus.edu")
+    membership = _join(staff, club, member, DAY)
+    Membership.objects.filter(pk=membership.pk).update(origin=Membership.Origin.IMPORTED)
+    event = _event(staff, club, day=DAY, title="Old gala")
+    Event.objects.filter(pk=event.pk).update(source=RecordSource.IMPORTED)
+    came = Registration.objects.create(event=event, user=member)
+    Attendance.objects.create(
+        registration=came, checked_in_at=_at(DAY), source=RecordSource.IMPORTED
+    )
+    Registration.objects.create(event=event, user=_user("rep-no-record@campus.edu"))
+
+    roll_up_day(DAY)
+    row = _org_row(club)
+    campus = CampusDailyStats.objects.get(date=DAY)
+    report = organization_report(club, report_window(DAY, DAY))
+
+    assert (row.events_held, row.rsvps, row.attendances, row.no_shows) == (0, 0, 0, 0)
+    assert (row.new_members, row.active_members) == (0, 1)
+    assert (campus.events_held, campus.no_shows, campus.new_members) == (0, 0, 0)
+    assert report["events"] == []
+    assert report["totals"]["unique_attendees"] == 0
+    assert report["imported_history"] == {"events": 1, "attendances": 1}
 
 
 @pytest.mark.django_db

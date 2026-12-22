@@ -2675,6 +2675,13 @@ class OrganizationTotalsSerializer(serializers.Serializer[dict[str, Any]]):
     repeat_attendees = serializers.IntegerField()
 
 
+class ImportedHistorySerializer(serializers.Serializer[dict[str, Any]]):
+    """Imported past events and their attendance in the range. No other count includes them."""
+
+    events = serializers.IntegerField()
+    attendances = serializers.IntegerField()
+
+
 class ReportOrganizationSerializer(serializers.Serializer[dict[str, Any]]):
     """The organization a report is about."""
 
@@ -2704,6 +2711,7 @@ class OrganizationReportSerializer(serializers.Serializer[dict[str, Any]]):
     data_through = serializers.DateField(allow_null=True)
     days_missing = serializers.IntegerField()
     totals = OrganizationTotalsSerializer()
+    imported_history = ImportedHistorySerializer()
     series = ReportSeriesPointSerializer(many=True)
     events = OrganizationEventSerializer(many=True)
 

@@ -20,7 +20,7 @@ from rest_framework.test import APIClient
 from engage.accounts.models import User
 from engage.accounts.privacy import erase_user, export_user_data
 from engage.audit.models import AuditEvent
-from engage.events.models import Attendance, Event, EventHost, Registration
+from engage.events.models import Attendance, Event, EventHost, RecordSource, Registration
 from engage.events.services import (
     add_co_host,
     cancel_event,
@@ -258,6 +258,19 @@ def test_feedback_closes_fourteen_days_after_the_end(
     assert feedback_status(learner, event).can_give is False
     with pytest.raises(ValidationError):
         save_feedback(learner, event, rating=3, comment="late")
+
+
+def test_an_imported_event_takes_no_feedback(
+    staff: User, club: Organization, learner: User
+) -> None:
+    event = _ended_event(staff, club, "Imported gala")
+    _attend(staff, event, learner)
+    Event.objects.filter(pk=event.pk).update(source=RecordSource.IMPORTED)
+    event.refresh_from_db()
+
+    assert feedback_status(learner, event).can_give is False
+    with pytest.raises(ValidationError):
+        save_feedback(learner, event, rating=5, comment="")
 
 
 def test_a_draft_event_takes_no_feedback(staff: User, club: Organization, learner: User) -> None:

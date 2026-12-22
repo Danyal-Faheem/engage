@@ -1024,6 +1024,8 @@ _COMPOSE_ENGAGE_SERVICES = {"engage-init", "engage", "engage-worker"}
             ),
             _COMPOSE_ENGAGE_SERVICES,
         ),
+        # The worker gives badges, and the web service checks them again for a shared record.
+        (("ENGAGE_IMPORT_COUNTS_FOR_BADGES",), _COMPOSE_ENGAGE_SERVICES),
         (
             (
                 "ENGAGE_LOG_FORMAT",

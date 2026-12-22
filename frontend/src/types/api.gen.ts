@@ -4205,6 +4205,11 @@ export interface components {
      * @enum {string}
      */
     GranularityEnum: "day" | "week";
+    /** @description Imported past events and their attendance in the range. No other count includes them. */
+    ImportedHistory: {
+      events: number;
+      attendances: number;
+    };
     /** @description Whether the signed-in student marked an event interested, after a save or clear request. */
     InterestState: {
       is_interested: boolean;
@@ -4721,6 +4726,7 @@ export interface components {
       data_through: string | null;
       days_missing: number;
       totals: components["schemas"]["OrganizationTotals"];
+      imported_history: components["schemas"]["ImportedHistory"];
       series: components["schemas"]["ReportSeriesPoint"][];
       events: components["schemas"]["OrganizationEvent"][];
     };

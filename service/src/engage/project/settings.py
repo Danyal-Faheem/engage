@@ -649,6 +649,8 @@ ENGAGE_AUDIT_RETENTION_DAYS: int = _validated_positive_int("ENGAGE_AUDIT_RETENTI
 ENGAGE_EVENT_ANSWER_RETENTION_DAYS: int = _validated_positive_int(
     "ENGAGE_EVENT_ANSWER_RETENTION_DAYS", 90
 )
+# Whether check-ins, seats and memberships from an import earn badges for the time before it.
+ENGAGE_IMPORT_COUNTS_FOR_BADGES: bool = _env_bool("ENGAGE_IMPORT_COUNTS_FOR_BADGES", False)
 # Which officer-published events wait for a staff review before they go live. Staff publishing
 # always skips review. ``campus_audience`` reviews campus events only; ``all`` reviews every event.
 ENGAGE_EVENT_APPROVAL: str = _env("ENGAGE_EVENT_APPROVAL", "none").lower()

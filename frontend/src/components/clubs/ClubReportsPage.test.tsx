@@ -39,6 +39,7 @@ const REPORT: OrganizationReport = {
     unique_attendees: 2,
     repeat_attendees: 0,
   },
+  imported_history: { events: 0, attendances: 0 },
   series: [
     {
       start: "2026-10-05",

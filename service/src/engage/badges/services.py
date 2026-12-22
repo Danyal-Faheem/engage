@@ -14,19 +14,19 @@ import logging
 import uuid
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
-from datetime import UTC, date
+from datetime import UTC, date, datetime
 from typing import Any, TypedDict
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.db.models import Count, Exists, F, OuterRef, Q, QuerySet
+from django.db.models import Count, Exists, F, OuterRef, Q, QuerySet, Subquery
 from django.utils import timezone
 
 from engage.accounts.models import User
 from engage.accounts.services import lock_user_for_write
 from engage.audit.services import record
-from engage.events.models import Attendance, Event
+from engage.events.models import Attendance, Event, RecordSource
 from engage.media.models import MediaAsset
 from engage.media.references import is_referenced
 from engage.notifications.models import NotificationKind
@@ -115,7 +115,8 @@ def _counted_attendance(badge: BadgeClass) -> QuerySet[Attendance]:
     """Return the check-ins that count toward a badge's checked-in events rule.
 
     A check-in counts when it is not voided, the event belongs to a club, and the event matches the
-    badge's issuer club and category when it has them.
+    badge's issuer club and category when it has them. An imported check-in counts only when
+    ``ENGAGE_IMPORT_COUNTS_FOR_BADGES`` is on.
 
     Args:
         badge: The badge whose rule is counted.
@@ -128,6 +129,8 @@ def _counted_attendance(badge: BadgeClass) -> QuerySet[Attendance]:
         voided_at__isnull=True,
         registration__event__organization__kind=Organization.Kind.CLUB,
     )
+    if not settings.ENGAGE_IMPORT_COUNTS_FOR_BADGES:
+        attendances = attendances.filter(source=RecordSource.ENGAGE)
     if badge.issuer_id is not None:
         attendances = attendances.filter(registration__event__organization_id=badge.issuer_id)
     if badge.rule_category:
@@ -189,6 +192,28 @@ def _attendance_evidence_for(
     }
 
 
+def _term_counts_after_import(
+    term: Term, imported_at: datetime | None, *, has_left: bool = False
+) -> bool:
+    """Check whether a term counts for a membership that may have come from an import.
+
+    Imported history earns nothing by itself, so an imported membership counts from the first term
+    that starts after the import. ``ENGAGE_IMPORT_COUNTS_FOR_BADGES`` lets earlier terms count too.
+
+    Args:
+        term: The term the membership or seat would count for.
+        imported_at: When an import created the membership, or None when Engage did.
+        has_left: Whether the member has left. Engage does not know when a member left another
+            system, so the setting never counts earlier terms for them.
+
+    Returns:
+        True when the term may count.
+    """
+    if imported_at is None or (settings.ENGAGE_IMPORT_COUNTS_FOR_BADGES and not has_left):
+        return True
+    return term.starts_on > timezone.localdate(imported_at)
+
+
 def _officer_term_evidence(
     badge: BadgeClass, terms: Sequence[Term], *, today: date, only: Q | None = None
 ) -> dict[uuid.UUID, list[str]]:
@@ -198,7 +223,8 @@ def _officer_term_evidence(
     placed in its own term, or without one in the term that holds its start day, as the involvement
     record places it. A current seat with no term or a term that has not started yet does not
     count, nor one in a club the student joined after ``today``. A past seat does not count when it
-    or its term started after ``today``, or when it ended before its term started.
+    or its term started after ``today``, or when it ended before its term started. A seat on an
+    imported membership follows ``_term_counts_after_import``.
 
     Args:
         badge: The badge whose rule is counted.
@@ -218,25 +244,36 @@ def _officer_term_evidence(
         term__starts_on__lte=today,
         organization__kind=Organization.Kind.CLUB,
     )
+    # A past seat does not link to its membership, so the import date is read from the same club.
+    imported = Membership.objects.filter(
+        organization_id=OuterRef("organization_id"),
+        user_id=OuterRef("user_id"),
+        origin=Membership.Origin.IMPORTED,
+    )
     past = OfficerTermRecord.objects.filter(
         only or Q(),
         Q(term__isnull=True) | Q(term__starts_on__lte=F("ended_on")),
         Q(term__isnull=True) | Q(term__starts_on__lte=today),
         organization__kind=Organization.Kind.CLUB,
         started_on__lte=today,
-    )
+    ).annotate(imported_at=Subquery(imported.values("created_at")[:1]))
     if badge.issuer_id is not None:
         seats = seats.filter(organization_id=badge.issuer_id)
         past = past.filter(organization_id=badge.issuer_id)
     held: dict[uuid.UUID, set[uuid.UUID]] = defaultdict(set)
-    for user_id, term_id in seats.values_list("user_id", "term_id"):
-        held[user_id].add(term_id)
-    for user_id, term_id, started_on in past.values_list("user_id", "term_id", "started_on"):
-        if term_id is not None:
-            held[user_id].add(term_id)
-            continue
-        term = _term_containing(terms, started_on)
-        if term is not None:
+    terms_by_id = {term.pk: term for term in terms}
+    for user_id, term_id, origin, created_at in seats.values_list(
+        "user_id", "term_id", "origin", "created_at"
+    ):
+        imported_at = created_at if origin == Membership.Origin.IMPORTED else None
+        term = terms_by_id.get(term_id)
+        if term is not None and _term_counts_after_import(term, imported_at):
+            held[user_id].add(term.pk)
+    for user_id, term_id, started_on, imported_at in past.values_list(
+        "user_id", "term_id", "started_on", "imported_at"
+    ):
+        term = terms_by_id.get(term_id) if term_id else _term_containing(terms, started_on)
+        if term is not None and _term_counts_after_import(term, imported_at):
             held[user_id].add(term.pk)
     ordered_terms = list(reversed(terms))
     return {user_id: _ordered_ids(ordered_terms, ids) for user_id, ids in held.items()}
@@ -252,7 +289,8 @@ def _member_term_evidence(
     A membership that has since left runs to the day of its last change, or to today when that is
     earlier. Only approved or active memberships count, and removed or declined ones never do. A
     term counts when the membership covers the term's midpoint, so a short overlap at either end
-    does not count. A rejoin counts from the latest approval.
+    does not count. A rejoin counts from the latest approval. An imported membership follows
+    ``_term_counts_after_import``.
 
     Args:
         badge: The badge whose rule is counted.
@@ -271,16 +309,21 @@ def _member_term_evidence(
     if badge.issuer_id is not None:
         memberships = memberships.filter(organization_id=badge.issuer_id)
     held: dict[uuid.UUID, set[uuid.UUID]] = defaultdict(set)
-    rows = memberships.values_list("user_id", "state", "decision_at", "created_at", "updated_at")
-    for user_id, state, decision_at, created_at, updated_at in rows:
+    rows = memberships.values_list(
+        "user_id", "state", "decision_at", "created_at", "updated_at", "origin"
+    )
+    for user_id, state, decision_at, created_at, updated_at, origin in rows:
         if state == Membership.State.LEFT and decision_at is None:
             continue
+        imported_at = created_at if origin == Membership.Origin.IMPORTED else None
+        has_left = state == Membership.State.LEFT
         start_day = timezone.localdate(decision_at or created_at)
         end_day = today
         if state == Membership.State.LEFT:
             end_day = min(today, timezone.localdate(updated_at))
         for term in terms:
-            if start_day <= _term_midpoint(term) <= end_day:
+            covered = start_day <= _term_midpoint(term) <= end_day
+            if covered and _term_counts_after_import(term, imported_at, has_left=has_left):
                 held[user_id].add(term.pk)
     ordered_terms = list(reversed(terms))
     return {user_id: _ordered_ids(ordered_terms, ids) for user_id, ids in held.items()}
