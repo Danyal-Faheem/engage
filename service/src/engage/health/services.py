@@ -34,7 +34,7 @@ HEALTH_NETWORK_JOB = "health.network_checks"
 # One connection check for the whole install in this time, whoever asks for it.
 NETWORK_RUN_INTERVAL = timedelta(minutes=5)
 # A connection check starts no new test after this many seconds. A test that has begun still ends
-# by itself: a connector sends up to four requests, and each has its own time limit.
+# by itself: it reads one page of a list, and each of its few requests has its own time limit.
 NETWORK_RUN_SECONDS = 60
 TEST_EMAIL_KIND = "setup_test"
 TEST_EMAILS_PER_HOUR = 3

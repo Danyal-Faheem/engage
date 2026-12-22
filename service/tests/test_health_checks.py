@@ -369,3 +369,36 @@ def test_a_connector_is_tested_with_the_secret_that_is_stored_now(
     # The sync goes on with its own tokens.
     kept = [sync.client.get_access_token(kind, sync.get_token) for kind in ("bearer", "jwt")]
     assert kept == used
+
+
+@pytest.mark.parametrize("retry", [True, False], ids=["command", "page"])
+@pytest.mark.parametrize("kind", ["canvas", "moodle"])
+def test_a_check_reads_one_page_of_a_list_that_never_ends(
+    kind: str,
+    retry: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    local_server: Callable[..., LocalServer],
+) -> None:
+    """The time limit of a connection check is looked at between tests, not between pages."""
+    monkeypatch.setenv("TEST_HEALTH_SECRET", "good")
+    server = local_server()
+    url = f"http://127.0.0.1:{server.port}"
+    lists = []
+
+    def respond(request: RecordedRequest) -> StubResponse:
+        if kind == "moodle" and b"search_cohorts" not in request.body:
+            return StubResponse(200, body=b'{"courses": []}')
+        lists.append(request)
+        if kind == "moodle":
+            return StubResponse(200, body=json.dumps({"cohorts": [{}] * 1000}).encode())
+        # A page without a row and with a link to more is a normal answer of Canvas.
+        link = f'<{url}/api/v1/accounts/1/courses?page={len(lists)}>; rel="next"'
+        return StubResponse(200, body=b"[]", headers={"Link": link} if len(lists) < 9 else {})
+
+    server.responder = respond
+    _connector(url, kind)
+
+    result = _probe_of(check_connectors(network=True, retry=retry))
+
+    assert len(lists) == 1
+    assert result.level == ("ok" if kind == "canvas" else "warn")

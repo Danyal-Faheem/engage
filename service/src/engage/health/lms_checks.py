@@ -667,6 +667,7 @@ def _probe_connector(connector: Connector, *, retry: bool) -> Iterator[CheckResu
         client = getattr(adapter, "client", None)
         if client is not None:
             client.own_tokens = {}
+            client.max_pages = 1
             if not retry:
                 client.max_attempts = 1
                 client.timeout = QUICK_TIMEOUT
