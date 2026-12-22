@@ -17,7 +17,16 @@ from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.validators import URLValidator
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Exists, OuterRef, Q, QuerySet
+from django.db.models import (
+    Case,
+    Count,
+    Exists,
+    OuterRef,
+    Q,
+    QuerySet,
+    Value,
+    When,
+)
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -172,6 +181,78 @@ def can_manage_organization(
         True if user is staff or an active officer, False otherwise.
     """
     return _is_staff(user) or _active_officer(user, organization)
+
+
+def _primary_contact_seats(organization: Organization) -> QuerySet[Membership]:
+    """Return the live officer memberships that hold a club's primary contact seat today.
+
+    A seat past its last day does not count, even when the daily job has not ended it yet.
+
+    Args:
+        organization: The club.
+
+    Returns:
+        QuerySet of officer memberships seated in the primary contact position.
+    """
+    today = timezone.localdate()
+    return _live_active_officers(organization).filter(
+        Q(ends_on__gte=today)
+        | Q(ends_on__isnull=True, term__isnull=True)
+        | Q(ends_on__isnull=True, term__ends_on__gte=today),
+        position__is_primary_contact=True,
+    )
+
+
+def _primary_contact_appoints(organization: Organization) -> bool:
+    """Check whether the campus setting lets this club's primary contact appoint officers.
+
+    Args:
+        organization: The organization.
+
+    Returns:
+        True for a club that is not archived, while the setting is ``primary_contact``.
+    """
+    return (
+        settings.ENGAGE_OFFICER_APPOINTMENTS == "primary_contact"
+        and organization.kind == Organization.Kind.CLUB
+        and organization.status != Organization.Status.ARCHIVED
+    )
+
+
+def can_appoint_officers(user: User | AnonymousUser | object, organization: Organization) -> bool:
+    """Decide whether a user may appoint the organization's officers and end their seats.
+
+    Campus staff always may. With ``ENGAGE_OFFICER_APPOINTMENTS=primary_contact``, the officer who
+    holds the club's primary contact seat today may too, except for their own seat and the primary
+    contact seat. The services check those two limits on the locked rows.
+
+    Args:
+        user: Candidate user.
+        organization: Target organization.
+
+    Returns:
+        True if the user may appoint officers there, False otherwise.
+    """
+    if _is_staff(user):
+        return True
+    if not isinstance(user, User) or not _primary_contact_appoints(organization):
+        return False
+    return _primary_contact_seats(organization).filter(user=user).exists()
+
+
+def needs_primary_contact(organization: Organization) -> bool:
+    """Check whether only staff can appoint because nobody holds the primary contact seat.
+
+    Args:
+        organization: Target organization.
+
+    Returns:
+        True when the setting lets the primary contact appoint officers and that seat is vacant.
+    """
+    return (
+        _primary_contact_appoints(organization)
+        and not _primary_contact_seats(organization).exists()
+    )
 
 
 def roster_is_visible_to(user: User | AnonymousUser | object, organization: Organization) -> bool:
@@ -1392,6 +1473,40 @@ def _seat_position(
     return current
 
 
+_PRIMARY_SEAT_REFUSAL = "Only campus staff can change who holds the primary contact seat."
+
+
+def _require_seat_control(actor: User, locked: Membership, action: str) -> None:
+    """Refuse an officer change that the actor may not make for this member.
+
+    The caller holds the club and membership locks. Every membership and position writer takes the
+    club lock first, so the actor's own seat, the member's seat and the primary contact flag read
+    here cannot change before the caller commits.
+
+    Args:
+        actor: The user making the change.
+        locked: The locked membership whose seat is changing.
+        action: What the actor is trying to do, for the refusal message.
+
+    Raises:
+        PermissionDenied: If the actor may not appoint officers here, or is a primary contact
+            changing their own seat or a seat in the primary contact position.
+    """
+    if _is_staff(actor):
+        return
+    if not can_appoint_officers(actor, locked.organization):
+        who = (
+            "campus staff and the club's primary contact"
+            if _primary_contact_appoints(locked.organization)
+            else "campus staff"
+        )
+        raise PermissionDenied(f"Only {who} can {action}.")
+    if locked.user_id == actor.pk:
+        raise PermissionDenied("You cannot change your own seat. Ask campus staff.")
+    if locked.position is not None and locked.position.is_primary_contact:
+        raise PermissionDenied(_PRIMARY_SEAT_REFUSAL)
+
+
 @transaction.atomic
 def appoint_officer(
     actor: User,
@@ -1409,7 +1524,7 @@ def appoint_officer(
     has no end. The seat's start is today.
 
     Args:
-        actor: Managing user appointing the officer. Must be campus staff.
+        actor: User appointing the officer. See ``can_appoint_officers``.
         membership: Target active Membership.
         title: Free-text officer title, used when no position is given.
         position: The club's position to seat the officer in.
@@ -1420,7 +1535,9 @@ def appoint_officer(
         Updated Membership instance with officer role.
 
     Raises:
-        PermissionDenied: If actor is not campus staff, or the member account is inactive or erased.
+        PermissionDenied: If actor may not appoint officers here, the member account is inactive or
+            erased, or a primary contact appoints themselves, moves someone out of the primary
+            contact seat or appoints someone to it.
         ValidationError: If member is not active, the organization is archived, the position is
             not this club's, a position and a title are both given, the seat has already ended, or
             a course space is given a term, an end date or a position. An inactive club may take
@@ -1428,8 +1545,7 @@ def appoint_officer(
     """
     lock_user_for_write(membership.user, _CLOSED_ACCOUNT_REFUSAL)
     locked = _lock_membership(membership)
-    if not _is_staff(actor):
-        raise PermissionDenied("Only campus staff can appoint officers.")
+    _require_seat_control(actor, locked, "appoint officers")
     if locked.state != Membership.State.ACTIVE:
         raise ValidationError("Only active members can become officers.")
     if locked.organization.status == Organization.Status.ARCHIVED:
@@ -1441,6 +1557,8 @@ def appoint_officer(
             "Course spaces take an officer title only, not a term, end date or position."
         )
     seated = _seat_position(locked, position, title)
+    if seated is not None and seated.is_primary_contact and not _is_staff(actor):
+        raise PermissionDenied(_PRIMARY_SEAT_REFUSAL)
     today = timezone.localdate()
     seat_ends = ends_on if ends_on is not None else (term.ends_on if term is not None else None)
     if seat_ends is not None and seat_ends < today:
@@ -1502,18 +1620,18 @@ def remove_officer_role(actor: User, membership: Membership) -> Membership:
     """Demote an officer back to standard member status.
 
     Args:
-        actor: Managing user demoting the officer.
+        actor: User ending the seat. See ``can_appoint_officers``.
         membership: Target officer Membership.
 
     Returns:
         Updated Membership instance with member role.
 
     Raises:
-        PermissionDenied: If actor is not campus staff.
+        PermissionDenied: If actor may not appoint officers here, or is a primary contact ending
+            their own seat or a seat in the primary contact position.
     """
     locked = _lock_membership(membership)
-    if not _is_staff(actor):
-        raise PermissionDenied("Only campus staff can change officer roles.")
+    _require_seat_control(actor, locked, "change officer roles")
     if locked.role != Membership.Role.OFFICER:
         return locked
     return _demote_locked(locked, actor)
@@ -1531,7 +1649,7 @@ def _demote_locked(
 
     Args:
         locked: Locked officer Membership with its organization and user loaded.
-        actor: Staff user making the change, or None for the system.
+        actor: User making the change, or None for the system.
         reason: Why the seat ended, such as ``term_ended``. Empty for a manual change.
         today: The campus day the seat ends. Defaults to today.
 
@@ -1579,11 +1697,12 @@ def list_officer_positions(
     Args:
         organization: The club.
         viewer: The user reading the list. ``held_by_me`` is true for a position the viewer
-            currently holds as an active officer.
+            currently holds as an active officer. ``can_appoint`` is true for a position the viewer
+            may appoint someone to and whose seats they may end.
 
     Returns:
         QuerySet of positions ordered by sort order, then title, each annotated with
-        ``held_by_me``.
+        ``held_by_me`` and ``can_appoint``.
     """
     held = Membership.objects.filter(
         position=OuterRef("pk"),
@@ -1591,9 +1710,14 @@ def list_officer_positions(
         role=Membership.Role.OFFICER,
         state=Membership.State.ACTIVE,
     )
+    # Only staff change the primary contact seat, whoever may appoint to the others.
+    can_appoint = Case(
+        When(is_primary_contact=True, then=Value(_is_staff(viewer))),
+        default=Value(can_appoint_officers(viewer, organization)),
+    )
     return (
         OfficerPosition.objects.filter(organization=organization)
-        .annotate(held_by_me=Exists(held))
+        .annotate(held_by_me=Exists(held), can_appoint=can_appoint)
         .order_by("sort", "title", "id")
     )
 

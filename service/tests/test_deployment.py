@@ -1259,3 +1259,21 @@ def test_cache_dir_rejects_symlink_relative_and_permissive_dirs(tmp_path: Path) 
     )
     assert res_dotdot.returncode != 0
     assert "ENGAGE_CACHE_DIR" in res_dotdot.stderr
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(None, "staff"), ("staff", "staff"), ("Primary_Contact", "primary_contact")],
+)
+def test_officer_appointments_setting_defaults_to_staff(value: str | None, expected: str) -> None:
+    result = _read_setting("ENGAGE_OFFICER_APPOINTMENTS", {"ENGAGE_OFFICER_APPOINTMENTS": value})
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == expected
+
+
+def test_an_unknown_officer_appointments_value_stops_the_app_from_starting() -> None:
+    result = _read_setting("ENGAGE_OFFICER_APPOINTMENTS", {"ENGAGE_OFFICER_APPOINTMENTS": "anyone"})
+
+    assert result.returncode != 0
+    assert "ENGAGE_OFFICER_APPOINTMENTS must be 'staff' or 'primary_contact'." in result.stderr

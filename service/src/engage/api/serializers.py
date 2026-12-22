@@ -71,8 +71,10 @@ from engage.organizations.services import (
     _is_staff,
     announcement_can_edit,
     announcement_can_remove,
+    can_appoint_officers,
     can_manage_organization,
     can_start_club_application,
+    needs_primary_contact,
     organization_is_visible_to,
 )
 
@@ -391,6 +393,8 @@ class OrganizationDetailSerializer(OrganizationFlagsSerializer):
     is_following = serializers.BooleanField(read_only=True)
     links = ClubLinkSerializer(many=True, read_only=True)
     member_chat_url = serializers.SerializerMethodField()
+    can_appoint_officers = serializers.SerializerMethodField()
+    needs_primary_contact = serializers.SerializerMethodField()
 
     class Meta:
         model = Organization
@@ -420,6 +424,8 @@ class OrganizationDetailSerializer(OrganizationFlagsSerializer):
             "is_member",
             "is_officer",
             "can_manage",
+            "can_appoint_officers",
+            "needs_primary_contact",
             "membership_status",
             "is_following",
             "course",
@@ -443,6 +449,29 @@ class OrganizationDetailSerializer(OrganizationFlagsSerializer):
         if not (is_staff or state == Membership.State.ACTIVE):
             return None
         return obj.member_chat_url or None
+
+    def get_can_appoint_officers(self, obj: Organization) -> bool:
+        """Report whether the requesting user may appoint officers and end their seats here.
+
+        Args:
+            obj: The Organization instance.
+
+        Returns:
+            True for campus staff, and for the primary contact when the campus setting allows it.
+        """
+        return self.get_can_manage(obj) and can_appoint_officers(self.context["request"].user, obj)
+
+    def get_needs_primary_contact(self, obj: Organization) -> bool:
+        """Report whether a vacant primary contact seat leaves appointments to staff alone.
+
+        Args:
+            obj: The Organization instance.
+
+        Returns:
+            True for the club's managers while the primary contact could appoint officers but
+            nobody holds that seat. Always False for everyone else.
+        """
+        return self.get_can_manage(obj) and needs_primary_contact(obj)
 
 
 class OrganizationWriteSerializer(serializers.ModelSerializer):
@@ -2178,10 +2207,22 @@ class OfficerPositionSerializer(serializers.ModelSerializer):
     """Read shape of an officer position, with its handover notes."""
 
     held_by_me = serializers.SerializerMethodField()
+    can_appoint = serializers.BooleanField(
+        read_only=True,
+        help_text="Whether the viewer may appoint to this position and end the seats in it.",
+    )
 
     class Meta:
         model = OfficerPosition
-        fields = ("id", "title", "sort", "is_primary_contact", "handover_notes", "held_by_me")
+        fields = (
+            "id",
+            "title",
+            "sort",
+            "is_primary_contact",
+            "handover_notes",
+            "held_by_me",
+            "can_appoint",
+        )
         read_only_fields = fields
 
     def get_held_by_me(self, obj: OfficerPosition) -> bool:

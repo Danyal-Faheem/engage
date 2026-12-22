@@ -4314,6 +4314,8 @@ export interface components {
        *         True when the viewer holds the seat as an active officer.
        */
       readonly held_by_me: boolean;
+      /** @description Whether the viewer may appoint to this position and end the seats in it. */
+      readonly can_appoint: boolean;
     };
     /** @description Input for adding an officer position. */
     OfficerPositionWrite: {
@@ -4398,6 +4400,27 @@ export interface components {
        *         True if the caller is campus staff or an active officer, False otherwise.
        */
       readonly can_manage: boolean;
+      /**
+       * @description Report whether the requesting user may appoint officers and end their seats here.
+       *
+       *     Args:
+       *         obj: The Organization instance.
+       *
+       *     Returns:
+       *         True for campus staff, and for the primary contact when the campus setting allows it.
+       */
+      readonly can_appoint_officers: boolean;
+      /**
+       * @description Report whether a vacant primary contact seat leaves appointments to staff alone.
+       *
+       *     Args:
+       *         obj: The Organization instance.
+       *
+       *     Returns:
+       *         True for the club's managers while the primary contact could appoint officers but
+       *         nobody holds that seat. Always False for everyone else.
+       */
+      readonly needs_primary_contact: boolean;
       /**
        * @description Return the requesting user's membership state in the organization.
        *

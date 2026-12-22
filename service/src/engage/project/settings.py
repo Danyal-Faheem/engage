@@ -489,6 +489,11 @@ ENGAGE_LINK_PREVIEWS: bool = _env_bool("ENGAGE_LINK_PREVIEWS", False)
 ENGAGE_CLUB_APPLICATIONS: str = _env("ENGAGE_CLUB_APPLICATIONS", "open").lower()
 if ENGAGE_CLUB_APPLICATIONS not in {"open", "staff_only"}:
     raise ImproperlyConfigured("ENGAGE_CLUB_APPLICATIONS must be 'open' or 'staff_only'.")
+# Who may appoint a club's officers and end their seats: campus staff only, or also the officer who
+# holds the club's primary contact seat.
+ENGAGE_OFFICER_APPOINTMENTS: str = _env("ENGAGE_OFFICER_APPOINTMENTS", "staff").lower()
+if ENGAGE_OFFICER_APPOINTMENTS not in {"staff", "primary_contact"}:
+    raise ImproperlyConfigured("ENGAGE_OFFICER_APPOINTMENTS must be 'staff' or 'primary_contact'.")
 ENGAGE_CLUB_APPLICATION_MIN_FOUNDERS: int = _validated_positive_int(
     "ENGAGE_CLUB_APPLICATION_MIN_FOUNDERS", 3
 )
