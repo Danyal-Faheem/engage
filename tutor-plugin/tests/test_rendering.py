@@ -380,6 +380,40 @@ def test_link_previews_follow_the_setting(tutor_config, setting, expected):
     assert document["services"]["engage"]["environment"]["ENGAGE_LINK_PREVIEWS"] == expected
 
 
+@pytest.mark.parametrize(
+    ("template", "service"),
+    [
+        (("local", "docker-compose.yml"), "engage"),
+        (("local", "docker-compose.yml"), "engage-worker"),
+        (("dev", "docker-compose.yml"), "engage"),
+        (("dev", "docker-compose.yml"), "engage-worker"),
+        (("local", "docker-compose.jobs.yml"), "engage-job"),
+        (("dev", "docker-compose.jobs.yml"), "engage-job"),
+    ],
+)
+def test_club_and_event_policies_reach_every_engage_service(tutor_config, template, service):
+    """Each policy has the service's own default, and an operator's value replaces it."""
+    _, env, config = tutor_config
+    defaults = {
+        "ENGAGE_OFFICER_APPOINTMENTS": "staff",
+        "ENGAGE_CLUB_APPLICATIONS": "open",
+        "ENGAGE_EVENT_APPROVAL": "none",
+    }
+    chosen = {
+        "ENGAGE_OFFICER_APPOINTMENTS": "primary_contact",
+        "ENGAGE_CLUB_APPLICATIONS": "staff_only",
+        "ENGAGE_EVENT_APPROVAL": "all",
+    }
+
+    def rendered(settings: dict[str, str]) -> dict[str, str]:
+        document = yaml.safe_load(env.render_file(settings, *template))
+        environment = document["services"][service]["environment"]
+        return {name: environment.get(name) for name in defaults}
+
+    assert rendered(config) == defaults
+    assert rendered({**config, **chosen}) == chosen
+
+
 def test_connector_identifiers_are_generated_per_render(tutor_config):
     from tutor import config as tutor_config_module
 

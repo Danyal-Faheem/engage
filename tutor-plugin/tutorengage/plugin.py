@@ -50,6 +50,13 @@ hooks.Filters.CONFIG_DEFAULTS.add_items(
         ("ENGAGE_PUBLIC_CALENDAR", False),
         # Open Graph tags on public event and club pages. Off by default, like the public calendar.
         ("ENGAGE_LINK_PREVIEWS", False),
+        # Who may do what in clubs and events. The service refuses to start on any other value.
+        # "staff" or "primary_contact".
+        ("ENGAGE_OFFICER_APPOINTMENTS", "staff"),
+        # "open" or "staff_only".
+        ("ENGAGE_CLUB_APPLICATIONS", "open"),
+        # "none", "campus_audience" or "all".
+        ("ENGAGE_EVENT_APPROVAL", "none"),
         # X-Forwarded-For entries between the client and Engage, Tutor's Caddy included. 1 is right
         # for the default Caddy edge (ENABLE_WEB_PROXY=true). With ENABLE_WEB_PROXY=false, add one
         # for each proxy in front of Caddy. Rendered only where ENGAGE_TRUST_PROXY is set.

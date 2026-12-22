@@ -15,6 +15,9 @@ engage-job:
     # no proxy in front, so trusting X-Forwarded-Proto would be wrong.
     ENGAGE_OAUTH_OPENEDX_SECRET: "{{ ENGAGE_OAUTH_CLIENT_SECRET }}"
     ENGAGE_CONNECTOR_OPENEDX_SECRET: "{{ ENGAGE_CONNECTOR_CLIENT_SECRET }}"
+    ENGAGE_OFFICER_APPOINTMENTS: {{ ENGAGE_OFFICER_APPOINTMENTS|replace("$", "$$")|tojson }}
+    ENGAGE_CLUB_APPLICATIONS: {{ ENGAGE_CLUB_APPLICATIONS|replace("$", "$$")|tojson }}
+    ENGAGE_EVENT_APPROVAL: {{ ENGAGE_EVENT_APPROVAL|replace("$", "$$")|tojson }}
     # Tutor dev serves the LMS over plain HTTP on :8000 (lms/envs/tutor/development.py).
     ENGAGE_LMS_ROOT_URL: "http://{{ LMS_HOST }}:8000"
   depends_on:

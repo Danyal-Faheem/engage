@@ -36,6 +36,9 @@ engage:
     PYTHONPATH: "/app/service/src"
     ENGAGE_OAUTH_OPENEDX_SECRET: "{{ ENGAGE_OAUTH_CLIENT_SECRET }}"
     ENGAGE_CONNECTOR_OPENEDX_SECRET: "{{ ENGAGE_CONNECTOR_CLIENT_SECRET }}"
+    ENGAGE_OFFICER_APPOINTMENTS: {{ ENGAGE_OFFICER_APPOINTMENTS|replace("$", "$$")|tojson }}
+    ENGAGE_CLUB_APPLICATIONS: {{ ENGAGE_CLUB_APPLICATIONS|replace("$", "$$")|tojson }}
+    ENGAGE_EVENT_APPROVAL: {{ ENGAGE_EVENT_APPROVAL|replace("$", "$$")|tojson }}
     ENGAGE_PUBLIC_BASE_URL: "{% if ((ENABLE_HTTPS|default(false))|string|trim|lower in ['1', 'true', 'yes', 'on']) %}https{% else %}http{% endif %}://{{ ENGAGE_HOST }}:{{ ENGAGE_DEV_PORT }}"
     ENGAGE_THEME_PRESET: {{ ENGAGE_THEME_PRESET|replace("$", "$$")|tojson }}
     ENGAGE_BRAND_PRIMARY_COLOR: {{ ENGAGE_BRAND_PRIMARY_COLOR|replace("$", "$$")|tojson }}
@@ -94,6 +97,9 @@ engage-worker:
     PYTHONPATH: "/app/service/src"
     ENGAGE_OAUTH_OPENEDX_SECRET: "{{ ENGAGE_OAUTH_CLIENT_SECRET }}"
     ENGAGE_CONNECTOR_OPENEDX_SECRET: "{{ ENGAGE_CONNECTOR_CLIENT_SECRET }}"
+    ENGAGE_OFFICER_APPOINTMENTS: {{ ENGAGE_OFFICER_APPOINTMENTS|replace("$", "$$")|tojson }}
+    ENGAGE_CLUB_APPLICATIONS: {{ ENGAGE_CLUB_APPLICATIONS|replace("$", "$$")|tojson }}
+    ENGAGE_EVENT_APPROVAL: {{ ENGAGE_EVENT_APPROVAL|replace("$", "$$")|tojson }}
     ENGAGE_PUBLIC_BASE_URL: "{% if ((ENABLE_HTTPS|default(false))|string|trim|lower in ['1', 'true', 'yes', 'on']) %}https{% else %}http{% endif %}://{{ ENGAGE_HOST }}:{{ ENGAGE_DEV_PORT }}"
     EMAIL_HOST: {{ ENGAGE_EMAIL_HOST|replace("$", "$$")|tojson }}
     EMAIL_PORT: "{{ ENGAGE_EMAIL_PORT }}"
