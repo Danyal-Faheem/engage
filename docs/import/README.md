@@ -26,7 +26,7 @@ Import them in this order. Memberships need the clubs and people, events need th
 - **IDs must be text.** Format the ID columns as text in the spreadsheet before you type or paste. A number cell loses its leading zeros and rounds long numbers, so Engage refuses it, and an ID such as `1.23457E+11` too. **In a CSV, Engage cannot see that leading zeros are missing.** Check a few IDs in a text editor before you upload it.
 - **Dates** up to 1900-01-01 are refused, because some systems write such a date when they have none.
 - **An empty cell says nothing.** A new record gets the default, and an existing one keeps its value.
-- **Formulas:** Engage reads the last result that the spreadsheet saved, and refuses a workbook with a formula that has none.
+- **Formulas:** Engage reads the last result that the spreadsheet saved, and refuses a workbook with a formula that has none. When another program made a file with formulas, open it in a spreadsheet and save it first.
 - **Merged cells** are refused. Unmerge them and fill in each cell.
 - **Hidden rows and columns** are read like all others, also rows that a filter hides. Delete the ones you do not want.
 - **The short name of the other system** ties the files together. Use the same one for all files from that system. Its IDs only have to be unique within it.

@@ -142,11 +142,31 @@ def test_merged_cells_are_refused_on_the_sheet_that_is_read() -> None:
     ]
 
 
+def _saved_in_a_spreadsheet(book: bytes) -> bytes:
+    """Return a workbook without the wish of openpyxl that all formulas are computed again."""
+    return _patched(book, "xl/workbook.xml", b' fullCalcOnLoad="1"', b"")
+
+
 def test_a_formula_gives_its_saved_result_and_never_its_text() -> None:
     unsaved = _book(["id", "name"], ["1", '=HYPERLINK("http://x","y")'])
     saved = _patched(unsaved, SHEET, b"<v></v>", b"<v>42</v>")
 
-    assert _read(saved).rows == [(2, ["1", 42])]
+    assert _read(_saved_in_a_spreadsheet(saved)).rows == [(2, ["1", 42])]
+
+
+@pytest.mark.parametrize("flag", [b"1", b"true"])
+@pytest.mark.parametrize("sheet_is_last", [False, True])
+def test_a_result_that_no_spreadsheet_computed_is_refused(flag: bytes, sheet_is_last: bool) -> None:
+    """A library that cannot compute saves 0, and asks the spreadsheet to compute it later."""
+    book = _patched(_book(["id", "name"], ["1", "=A2"]), SHEET, b"<v></v>", b"<v>0</v>")
+    book = _patched(book, "xl/workbook.xml", b'OnLoad="1"', b'OnLoad="%s"' % flag)
+    source, out = zipfile.ZipFile(io.BytesIO(book)), io.BytesIO()
+    with zipfile.ZipFile(out, "w") as target:
+        for name in sorted(source.namelist(), key=lambda name: (name == SHEET) == sheet_is_last):
+            target.writestr(name, source.read(name))
+
+    with pytest.raises(ImportFileError, match="formula without a saved result"):
+        _read(out.getvalue())
 
 
 def test_a_formula_without_a_saved_result_is_refused_on_the_sheet_that_is_read() -> None:
@@ -164,7 +184,7 @@ def test_a_formula_without_a_saved_result_is_refused_on_the_sheet_that_is_read()
     assert _read(_book(["id"], ["1"], change=add_elsewhere)).rows == [(2, ["1"])]
     # A spreadsheet marks the result as text, and here that text is empty.
     empty = _patched(unsaved, SHEET, b'<c r="B2">', b'<c r="B2" t="str">')
-    assert _read(empty).rows == [(2, ["1"])]
+    assert _read(_saved_in_a_spreadsheet(empty)).rows == [(2, ["1"])]
 
 
 def test_a_spreadsheet_error_is_not_text() -> None:

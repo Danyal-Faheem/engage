@@ -257,19 +257,22 @@ class _PartGuard:
 
     # The elements that are loaded one by one, and how deep they are.
     _RECORDS = {f"{SHEET_MAIN_NS}}}row": 3, f"{SHEET_MAIN_NS}}}si": 2}
-    _CELL, _FORMULA, _VALUE, _MERGED = (
-        f"{SHEET_MAIN_NS}}}{name}" for name in ("c", "f", "v", "mergeCell")
+    _CELL, _FORMULA, _VALUE, _MERGED, _CALCULATION = (
+        f"{SHEET_MAIN_NS}}}{name}" for name in ("c", "f", "v", "mergeCell", "calcPr")
     )
 
     def __init__(self) -> None:
         """Start counting for one workbook."""
         self._elements = 0
+        # Whether the workbook asks for new results of all its formulas when it is opened.
+        self.needs_new_results = False
         self.start_part()
 
     def start_part(self) -> None:
         """Start reading the next part."""
         # What makes a sheet unfit to import. Empty when nothing does.
         self.problem = ""
+        self.has_formula = False
         self._can_be_empty = self._needs_result = False
         self._fed = 0
         self._depth = self._record_depth = 0
@@ -316,11 +319,14 @@ class _PartGuard:
             self._can_be_empty = attributes.get("t") == "str"
             self._needs_result = False
         elif name == self._FORMULA:
+            self.has_formula = True
             self._needs_result = not self._can_be_empty
         elif name == self._VALUE and self._needs_result:
             self._parser.CharacterDataHandler = self._find_result
         elif name == self._MERGED:
             self.problem = _MERGED_CELLS
+        elif name == self._CALCULATION:
+            self.needs_new_results = attributes.get("fullCalcOnLoad") in ("1", "true")
 
     def _find_result(self, text: str) -> None:
         """Note that the formula of this cell has a saved result."""
@@ -360,6 +366,7 @@ def _check_workbook(content: bytes) -> dict[str, str]:
             false.
     """
     problems: dict[str, str] = {}
+    with_formulas: list[str] = []
     total = 0
     guard = _PartGuard()
     with zipfile.ZipFile(io.BytesIO(content)) as archive:
@@ -384,9 +391,15 @@ def _check_workbook(content: bytes) -> dict[str, str]:
             if is_xml:
                 guard.feed(b"", last=True)
                 problems[member.filename] = guard.problem
+                if guard.has_formula:
+                    with_formulas.append(member.filename)
             if expanded != declared:
                 raise ImportFileError(_UNREADABLE_XLSX)
             total += expanded
+    if guard.needs_new_results:
+        # A library that cannot compute saves 0 as the result, and asks for the real one this way.
+        # Some write the same into every file, so it says nothing about a sheet without a formula.
+        problems |= {name: problems[name] or _NO_RESULT for name in with_formulas}
     return problems
 
 
