@@ -74,7 +74,7 @@ test.describe("imports", () => {
       page,
       "clubs",
       [...FILES.clubs, "club-103,,arts_media,,listed,2015"],
-      "campusgroups_organizations_export_2026-12-22_final_version.csv",
+      "campusgroups_organizations_export_autumn_2026_final_v3_with_alumni.csv",
     );
     await expectPageIsSound(page, "an import that is being read");
     await checkRows(page);
