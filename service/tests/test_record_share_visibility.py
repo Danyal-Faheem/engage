@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -41,6 +42,7 @@ SHARES_PATH = "/api/v1/me/record/shares/"
 MY_RECORD_PATH = "/api/v1/me/record/"
 LISTED = Organization.Visibility.LISTED
 UNLISTED = Organization.Visibility.UNLISTED
+EXPORT_PATH = "/api/v1/me/export/"
 # Every text that only the unlisted club puts on the record.
 HIDDEN_TEXTS = (
     "Quiet Circle",
@@ -142,6 +144,30 @@ def quiet_circle(staff: User, learner: User) -> Organization:
     return club
 
 
+@pytest.fixture
+def robotics(staff: User, learner: User) -> Organization:
+    """Return a listed club with one campus event, one members-only event and a badge."""
+    club = _club(staff, learner, "Robotics")
+    _attend(staff, club, learner, "Build Night")
+    _attend(staff, club, learner, "Committee Dinner", audience=Event.Audience.MEMBER)
+    earn_badge(learner, name="Robotics Badge", issuer=club)
+    return club
+
+
+def _own_record(learner: User) -> Any:
+    """Open the student's own record page.
+
+    Args:
+        learner: The student.
+
+    Returns:
+        The response.
+    """
+    client = APIClient()
+    client.force_authenticate(user=learner)
+    return client.get(MY_RECORD_PATH)
+
+
 def _open_share(learner: User, **choice: bool) -> Any:
     """Make a link and open it with no session.
 
@@ -210,6 +236,45 @@ def test_a_link_that_includes_unlisted_clubs_shows_them(
 
     # A shared record never carries a slug, whatever the choice.
     assert [text for text in HIDDEN_TEXTS if text not in body] == ["quiet-circle"]
+
+
+@pytest.mark.django_db
+def test_a_link_that_includes_unlisted_clubs_matches_the_students_own_page(
+    learner: User, quiet_circle: Organization, robotics: Organization
+) -> None:
+    """With the choice on, only the club addresses are missing from what the student sees."""
+    own = _own_record(learner).json()
+    for term in own["terms"]:
+        for item in [*term["clubs"], *term["officer_roles"]]:
+            del item["organization_slug"]
+        for event in term["events"]:
+            del event["club_slug"]
+
+    shared = _open_share(learner, include_unlisted=True).json()
+
+    assert (shared["terms"], shared["badges"]) == (own["terms"], own["badges"])
+
+
+@pytest.mark.django_db
+def test_a_default_link_looks_like_one_from_a_student_with_no_hidden_items(
+    staff: User, learner: User, quiet_circle: Organization, robotics: Organization
+) -> None:
+    """The answer matches that of a student who only ever had the items shown."""
+    twin = User.objects.create_user(email="vis-twin@example.edu", display_name="Ada Lovelace")
+    create_membership_for_staff(staff, robotics, twin)
+    event = Event.objects.get(title="Build Night")
+    check_in_registration(staff, register_for_event(event, twin), checked_in_at=timezone.now())
+    award = BadgeAward.objects.create(badge=BadgeClass.objects.get(issuer=robotics), user=twin)
+    shown = BadgeAward.objects.get(badge=award.badge, user=learner)
+
+    response, expected = _open_share(learner), _open_share(twin)
+
+    assert _titles(response) == ["Build Night"]
+    # Each award and each request has a random id of its own.
+    body = response.content.decode().replace(str(shown.pk), str(award.pk))
+    assert body == expected.content.decode()
+    del response["X-Request-ID"], expected["X-Request-ID"]
+    assert response.headers == expected.headers
 
 
 @pytest.mark.django_db
@@ -416,6 +481,31 @@ def test_a_badge_older_than_the_club_joined_as_an_officer_is_left_out(
 
 
 @pytest.mark.django_db
+def test_an_officer_badge_needs_a_shown_seat_that_reached_its_term(
+    staff: User, learner: User
+) -> None:
+    """Neither the hidden club's seat nor a shown seat that ended before its term keeps a badge."""
+    quiet = _club(staff, learner, "Quiet Circle", visibility=UNLISTED)
+    _do_what_counts(BadgeClass.RuleType.OFFICER_TERM, staff, quiet, learner, FALL)
+    robotics = _club(staff, learner, "Robotics")
+    early = OfficerTermRecord.objects.create(
+        user=learner,
+        organization=robotics,
+        title="Lead",
+        term=Term.objects.create(name="Spring 2026", starts_on=SPRING[0], ends_on=SPRING[1]),
+        started_on=SPRING[0] - timedelta(days=5),
+        ended_on=SPRING[0] - timedelta(days=1),
+    )
+    BadgeClass.objects.create(name="Campus Badge", rule_type=BadgeClass.RuleType.OFFICER_TERM)
+    assert evaluate_badges() == 1
+
+    assert _badge_names(_open_share(learner)) == []
+    assert _badge_names(_open_share(learner, include_unlisted=True)) == ["Campus Badge"]
+    OfficerTermRecord.objects.filter(pk=early.pk).update(ended_on=SPRING[1])
+    assert _badge_names(_open_share(learner)) == ["Campus Badge"]
+
+
+@pytest.mark.django_db
 def test_a_seat_for_a_coming_term_does_not_keep_an_older_badge(staff: User, learner: User) -> None:
     """A badge given after a seat began, but before that seat's term did, was not earned by it."""
     quiet = _club(staff, learner, "Quiet Circle", visibility=UNLISTED)
@@ -472,16 +562,19 @@ def test_visibility_is_read_when_the_link_is_opened(staff: User, learner: User) 
 
 
 @pytest.mark.django_db
-def test_the_students_own_record_keeps_everything(
-    learner: User, quiet_circle: Organization
+def test_the_students_own_page_and_export_keep_everything(
+    learner: User, quiet_circle: Organization, robotics: Organization
 ) -> None:
-    """The student sees the unlisted club, its seats, event and badge on their own page."""
+    """A default link takes nothing from the student's own page or from their data export."""
+    _open_share(learner)
     client = APIClient()
     client.force_authenticate(user=learner)
 
-    body = client.get(MY_RECORD_PATH).content.decode()
-
-    assert [text for text in HIDDEN_TEXTS if text not in body] == []
+    for path in (MY_RECORD_PATH, EXPORT_PATH):
+        response = client.get(path)
+        assert response.status_code == 200
+        body = response.content.decode()
+        assert [text for text in (*HIDDEN_TEXTS, "Committee Dinner") if text not in body] == []
 
 
 @pytest.mark.django_db
@@ -506,21 +599,41 @@ def test_the_choice_is_off_by_default_and_listed_for_the_student(
 
 
 @pytest.mark.django_db(transaction=True)
-def test_links_from_before_the_upgrade_leave_unlisted_clubs_out() -> None:
-    """The migration gives a link that already exists the default, which is off."""
+def test_links_from_before_the_upgrade_leave_unlisted_clubs_out(
+    learner: User, quiet_circle: Organization, robotics: Organization
+) -> None:
+    """Links stored by v0.3.1 go through the migration. A live one hides, and an ended one is 404.
+
+    The rows are written without the new column, as v0.3.1 writes them.
+    """
+    now = timezone.now()
+    next_month = now + timedelta(days=30)
+    links: dict[str, dict[str, datetime]] = {
+        "live-token": {"expires_at": next_month},
+        "expired-token": {"expires_at": now - timedelta(minutes=1)},
+        "revoked-token": {"expires_at": next_month, "revoked_at": now},
+    }
     before = [("organizations", "0015_club_details")]
     executor = MigrationExecutor(connection)
     executor.migrate(before)
     try:
-        user = User.objects.create_user(email="vis-old@example.edu", display_name="Ada")
         old_share = executor.loader.project_state(before).apps.get_model(
             "organizations", "RecordShare"
         )
-        old_share.objects.create(
-            user_id=user.pk, token_hash="0" * 64, expires_at=datetime(2030, 1, 1, tzinfo=UTC)
-        )
+        for token, dates in links.items():
+            digest = hashlib.sha256(token.encode()).hexdigest()
+            old_share.objects.create(user_id=learner.pk, token_hash=digest, **dates)
     finally:
         latest = MigrationExecutor(connection)
         latest.migrate(latest.loader.graph.leaf_nodes())
 
-    assert RecordShare.objects.get().include_unlisted is False
+    live, expired, revoked = (APIClient().get(f"/api/v1/record/{token}/") for token in links)
+
+    assert live.status_code == 200
+    body = live.content.decode()
+    assert [text for text in (*HIDDEN_TEXTS, "Committee Dinner") if text in body] == []
+    assert _club_names(live) == ["Robotics"]
+    assert _titles(live) == ["Build Night"]
+    assert _badge_names(live) == ["Robotics Badge"]
+    assert (expired.status_code, revoked.status_code) == (404, 404)
+    assert expired.content == revoked.content
