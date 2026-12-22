@@ -603,7 +603,8 @@ def identifies_by_mail_attribute(config: SAMLProviderConfig) -> bool:
     Returns:
         True when the subject attribute is the email attribute, or a usual name of one.
     """
-    names = {name.casefold() for name in (config.email_attribute.strip(), *_FALLBACK_EMAIL_ATTRS)}
+    usual = (*_FALLBACK_EMAIL_ATTRS, "emailAddress")
+    names = {name.casefold() for name in (config.email_attribute.strip(), *usual)}
     subject = config.subject_attribute.strip().casefold()
     return bool(subject) and subject in names
 

@@ -311,6 +311,7 @@ def test_a_sign_in_that_is_turned_off_stops_a_people_file_at_every_step(
         # The attribute decides, and these hold the address whatever the NameID is.
         {"subject_attribute": "mail"},
         {"subject_attribute": " Mail "},
+        {"subject_attribute": "emailAddress"},
         {"subject_attribute": "urn:oid:0.9.2342.19200300.100.1.3"},
         {"subject_attribute": "campusAddress", "email_attribute": "campusAddress"},
     ],
