@@ -262,12 +262,10 @@ def _sentry_before_send(event: dict[str, Any], _hint: dict[str, Any]) -> dict[st
         if isinstance(req.get("url"), str):
             req["url"] = scrub_sensitive_text(req["url"])
 
-    extra = event.get("extra")
-    if isinstance(extra, dict):
-        _scrub_sentry_mapping(extra)
-    logentry = event.get("logentry")
-    if isinstance(logentry, dict) and isinstance(logentry.get("message"), str):
-        logentry["message"] = scrub_sensitive_text(logentry["message"])
+    # A log entry repeats its message in "formatted" and carries the arguments in "params".
+    for section in ("extra", "tags", "contexts", "logentry"):
+        if section in event:
+            event[section] = _scrub_sentry_value(event[section])
     if isinstance(event.get("message"), str):
         event["message"] = scrub_sensitive_text(event["message"])
 
