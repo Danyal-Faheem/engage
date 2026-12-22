@@ -1,6 +1,7 @@
 /**
  * The student's feedback on an event that has ended, shown only to people who checked in. The
- * form takes one rating and an optional comment. Officers see the results without names.
+ * form takes one rating and an optional comment. Before sending, it says what officers and campus
+ * staff can see.
  */
 
 import { Check } from "lucide-react";
@@ -211,7 +212,10 @@ function FeedbackForm({
           {comment.length} of {COMMENT_MAX} characters
         </p>
       </div>
-      <p className="text-small text-muted">Officers see ratings and comments without names.</p>
+      <p className="text-small text-muted">
+        Club officers see your answer without your name, but campus staff can see who sent it. If
+        only a few people answer, officers may be able to guess.
+      </p>
       {save.isError && (
         <p role="alert" className="text-small text-danger">
           {requestErrorMessage(save.error, "Your feedback did not send. Try again.")}

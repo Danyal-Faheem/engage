@@ -5,9 +5,10 @@ import { signInAs } from "./support/session";
 
 /*
  * Post-event feedback: a learner who checked in rates an event that has ended, then the officer
- * who runs it sees the anonymous summary. The seed's "ROS2 Navigation Workshop" ended five days
- * ago and the learner checked in to it, so the 14-day window is open. The officer is President of
- * the robotics club that hosts it. One response is below the threshold, so no results show yet.
+ * who runs it sees the results so far, without names. The seed's "ROS2 Navigation Workshop" ended
+ * five days ago and the learner checked in to it, so the 14-day window is open. The officer is
+ * President of the robotics club that hosts it. One response is below the threshold, so only the
+ * number of responses shows.
  */
 
 const PAST = "ROS2 Navigation Workshop";
@@ -94,6 +95,12 @@ test.describe("event feedback", () => {
     await page.getByText("4 · Very good", { exact: true }).click();
     await expect(page.getByRole("radio", { name: "4 · Very good" })).toBeChecked();
     await expect(page.getByText("Not sent yet")).toBeVisible();
+    // The form says who can see the answer before it is sent.
+    await expect(
+      page.getByText(
+        "Club officers see your answer without your name, but campus staff can see who sent it. If only a few people answer, officers may be able to guess.",
+      ),
+    ).toBeVisible();
     await page
       .getByLabel("Anything the club should know? (optional)")
       .fill("The Nav2 demo was the highlight.");

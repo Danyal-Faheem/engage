@@ -81,6 +81,11 @@ describe("EventDetailView feedback form", () => {
 
     expect(await screen.findByRole("heading", { name: "How was it?" })).toBeVisible();
     expect(screen.getByRole("button", { name: "Send feedback" })).toBeVisible();
+    expect(
+      screen.getByText(
+        "Club officers see your answer without your name, but campus staff can see who sent it. If only a few people answer, officers may be able to guess.",
+      ),
+    ).toBeVisible();
   });
 
   it("asks for nothing when the server does not accept a rating", async () => {
