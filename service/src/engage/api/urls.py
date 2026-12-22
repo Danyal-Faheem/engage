@@ -40,6 +40,7 @@ from .views import (
     SchemaAccessPermission,
     SetupAcknowledgeView,
     SetupHealthView,
+    SetupNetworkChecksView,
     SetupTestEmailView,
     SetupUnacknowledgeView,
     TermViewSet,
@@ -137,6 +138,11 @@ urlpatterns = [
         name="reports-organization",
     ),
     path("staff/setup/", SetupHealthView.as_view(), name="setup-health"),
+    path(
+        "staff/setup/network-checks/",
+        SetupNetworkChecksView.as_view(),
+        name="setup-network-checks",
+    ),
     path("staff/setup/acknowledge/", SetupAcknowledgeView.as_view(), name="setup-acknowledge"),
     path(
         "staff/setup/acknowledge/<str:key>/",

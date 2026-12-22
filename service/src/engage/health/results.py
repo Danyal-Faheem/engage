@@ -130,4 +130,6 @@ def isolate(name: str, results: Iterator[CheckResult]) -> Iterator[CheckResult]:
         yield fail(
             f"{name}: this check could not finish. {MORE_DETAIL}",
             command=f"{name}: this check could not finish ({exception_label(exc)}).",
+            # A request can be the cause, and a connection check keeps only network findings.
+            network=True,
         )

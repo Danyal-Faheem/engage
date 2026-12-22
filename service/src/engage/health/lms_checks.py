@@ -63,6 +63,8 @@ _CONNECTOR_PROBLEMS = {
     "invalid_payload": "the LMS sends an answer that Engage cannot read.",
     "upstream_error": "the LMS does not answer correctly.",
 }
+# Seconds to connect and to wait for an answer when a connector's request is not tried again.
+QUICK_TIMEOUT = (3.0, 10.0)
 # Why the guard sent no request, by its reason. The advice is the same in the browser.
 _REFUSED_PROBES = {
     REASON_HOST_REFUSED: (
@@ -637,15 +639,23 @@ def _check_connector_route(connector: Connector) -> Iterator[CheckResult]:
         )
 
 
-def _probe_connector(connector: Connector) -> Iterator[CheckResult]:
+def _probe_connector(connector: Connector, *, retry: bool) -> Iterator[CheckResult]:
     """Ask the LMS whether it accepts the connector's credentials.
 
     Args:
         connector: The connector whose own check runs.
+        retry: Whether a request that fails is tried again, as in a roster sync. Without it, the
+            wait for an answer is shorter too.
     """
     name = f"Connector '{connector.name}'"
     try:
-        findings = get_adapter(connector).check()
+        adapter = get_adapter(connector)
+        # An LTI NRPS connector has no client, because its check sends nothing.
+        client = getattr(adapter, "client", None)
+        if client is not None and not retry:
+            client.max_attempts = 1
+            client.timeout = QUICK_TIMEOUT
+        findings = adapter.check()
     except Exception as exc:
         yield warn(
             f"{name}: the test request to the LMS failed. {MORE_DETAIL}",
@@ -666,7 +676,9 @@ def _probe_connector(connector: Connector) -> Iterator[CheckResult]:
         )
     if not findings:
         yield ok(
-            f"{name}: the LMS accepts its requests.",
+            f"{name}: the LMS accepts its requests."
+            if client is not None
+            else f"{name}: its settings are complete. Only a roster sync tests the connection.",
             command=f"{name} upstream probe passed.",
             network=True,
         )
@@ -735,12 +747,13 @@ def _check_connector_queue(connector: Connector) -> Iterator[CheckResult]:
         )
 
 
-def _check_connector(connector: Connector, *, network: bool) -> Iterator[CheckResult]:
+def _check_connector(connector: Connector, *, network: bool, retry: bool) -> Iterator[CheckResult]:
     """Validate one enabled connector and its queue.
 
     Args:
         connector: The connector.
         network: Whether to send test requests to its LMS.
+        retry: Whether a test request that fails is tried again.
     """
     name = f"Connector '{connector.name}'"
     if connector.kind == Connector.Kind.LTI_NRPS:
@@ -766,21 +779,23 @@ def _check_connector(connector: Connector, *, network: bool) -> Iterator[CheckRe
         )
 
     if network:
-        yield from _probe_connector(connector)
+        yield from _probe_connector(connector, retry=retry)
     yield from _check_connector_queue(connector)
 
 
-def check_connectors(network: bool) -> Iterator[CheckResult]:
+def check_connectors(network: bool, *, retry: bool) -> Iterator[CheckResult]:
     """Validate the enabled connectors: secret, route, credentials and job queue.
 
     Args:
         network: Whether to send test requests to each LMS.
+        retry: Whether a test request that fails is tried again, which can take minutes.
     """
     for connector in Connector.objects.filter(enabled=True).select_related(
         "login_provider", "registration"
     ):
         yield from isolate(
-            f"Connector '{connector.name}'", _check_connector(connector, network=network)
+            f"Connector '{connector.name}'",
+            _check_connector(connector, network=network, retry=retry),
         )
 
 

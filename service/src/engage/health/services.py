@@ -2,27 +2,40 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import re
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import timedelta
 from functools import partial
 from importlib.metadata import PackageNotFoundError, version
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.db import DatabaseError, transaction
 from django.utils import timezone
 
 from engage.accounts.models import User
+from engage.jobs.services import enqueue
 from engage.notifications.models import OutboundEmail
 from engage.notifications.services import queue_email
 
 from . import install_checks, lms_checks
-from .results import CheckResult, Level, info, isolate
+from .models import HealthCheckRun
+from .results import MORE_DETAIL, CheckResult, Level, info, isolate, warn
+
+logger = logging.getLogger(__name__)
 
 DOCS_URL = "https://github.com/Danyal-Faheem/engage/blob"
+HEALTH_NETWORK_JOB = "health.network_checks"
+# One connection check for the whole install in this time, whoever asks for it.
+NETWORK_RUN_INTERVAL = timedelta(minutes=5)
+# A connection check starts no new test after this many seconds. A test that has begun still ends
+# by itself: a connector sends up to four requests, and each has its own time limit.
+NETWORK_RUN_SECONDS = 60
 TEST_EMAIL_KIND = "setup_test"
 TEST_EMAILS_PER_HOUR = 3
 
@@ -55,11 +68,12 @@ _DATABASE = Check(
 )
 
 
-def all_checks(*, network: bool) -> tuple[Check, ...]:
+def all_checks(*, network: bool, retry: bool = True) -> tuple[Check, ...]:
     """List the checks in the order they run and are printed.
 
     Args:
         network: Whether the checks may send requests to other systems.
+        retry: Whether a connector's request that fails is tried again, which can take minutes.
 
     Returns:
         Every check. The database check is first, because it decides which others can run.
@@ -104,7 +118,7 @@ def all_checks(*, network: bool) -> tuple[Check, ...]:
             "connectors",
             "LMS connectors",
             connector_setup,
-            partial(lms_checks.check_connectors, network),
+            partial(lms_checks.check_connectors, network, retry=retry),
             reads_database=True,
         ),
         Check(
@@ -148,7 +162,7 @@ def all_checks(*, network: bool) -> tuple[Check, ...]:
     )
 
 
-def run_checks(*, network: bool) -> Iterator[tuple[Check, CheckResult]]:
+def run_checks(*, network: bool, retry: bool = True) -> Iterator[tuple[Check, CheckResult]]:
     """Run every check and yield each finding as soon as it is known.
 
     A check that stops with an error becomes one failure, and the others still run.
@@ -157,13 +171,14 @@ def run_checks(*, network: bool) -> Iterator[tuple[Check, CheckResult]]:
 
     Args:
         network: Whether to send requests to other systems. Never pass True inside a web request.
+        retry: Whether a connector's request that fails is tried again, which can take minutes.
 
     Yields:
         The check and one of its findings.
     """
     database_up = True
     skipped_noted = False
-    for check in all_checks(network=network):
+    for check in all_checks(network=network, retry=retry):
         if check.reads_database and not database_up:
             if not skipped_noted:
                 skipped_noted = True
@@ -245,6 +260,119 @@ def local_check_rows() -> list[CheckRow]:
         The findings, for the setup page.
     """
     return [_row(check, result) for check, result in run_checks(network=False)]
+
+
+def request_network_checks(user: User) -> HealthCheckRun:
+    """Ask the background worker to test the connections to the LMS.
+
+    Which addresses are tested comes from the saved login providers, LTI registrations and
+    connectors, never from the request. The limit is in the database, so it also holds while the
+    cache is down.
+
+    Args:
+        user: The staff member who asks.
+
+    Returns:
+        The run, which waits for the worker.
+
+    Raises:
+        TooSoonError: If anybody asked in the last ``NETWORK_RUN_INTERVAL``.
+    """
+    now = timezone.now()
+    newest = HealthCheckRun.objects.first()
+    if newest is not None and newest.created_at > now - NETWORK_RUN_INTERVAL:
+        raise TooSoonError(newest.created_at + NETWORK_RUN_INTERVAL - now)
+    with transaction.atomic():
+        run = HealthCheckRun.objects.create(requested_by=user, created_at=now)
+        slot = int(now.timestamp() // NETWORK_RUN_INTERVAL.total_seconds())
+        job = enqueue(
+            HEALTH_NETWORK_JOB,
+            {"run": run.pk},
+            dedupe_key=f"{HEALTH_NETWORK_JOB}:{slot}",
+            max_attempts=1,
+        )
+        if job.payload != {"run": run.pk}:
+            # Two people asked at the same moment. This undoes the second run.
+            raise TooSoonError(NETWORK_RUN_INTERVAL)
+    return run
+
+
+def latest_network_run() -> HealthCheckRun | None:
+    """Return the newest connection check for the setup page.
+
+    Returns:
+        The run, or None when there is none, or when its table does not exist yet. The page then
+        still loads and shows that the migrations are missing.
+    """
+    try:
+        with transaction.atomic():
+            return HealthCheckRun.objects.first()
+    except DatabaseError as exc:
+        logger.warning("The setup page has no connection checks (%s)", type(exc).__name__)
+        return None
+
+
+def run_network_checks(payload: dict[str, Any]) -> None:
+    """Test the connections and store what the setup page shows. The worker calls this.
+
+    Args:
+        payload: The ``run`` to fill in. A run that is gone or that a newer one replaced is left
+            alone, so a worker that was down for a day does not repeat every request of that day.
+    """
+    run = HealthCheckRun.objects.filter(pk=payload["run"]).first()
+    if run is None or HealthCheckRun.objects.filter(created_at__gt=run.created_at).exists():
+        return
+    run.started_at = timezone.now()
+    run.save(update_fields=["started_at"])
+    stop_at = time.monotonic() + NETWORK_RUN_SECONDS
+    rows = []
+    for check, result in run_checks(network=True, retry=False):
+        if result.network:
+            rows.append(_row(check, result))
+        # The checks are lazy: the next test starts only when the loop asks for more.
+        if time.monotonic() >= stop_at:
+            rows.append(
+                _row(
+                    check,
+                    warn(
+                        f"The check stopped after {NETWORK_RUN_SECONDS} seconds, so it may have "
+                        f"missed some connections. {MORE_DETAIL}"
+                    ),
+                )
+            )
+            break
+    _finish_run(run, rows)
+
+
+def close_failed_network_run(payload: dict[str, Any]) -> None:
+    """Say on the setup page that a connection check broke, so that it does not wait forever.
+
+    Args:
+        payload: The payload of the failed job.
+    """
+    run = HealthCheckRun.objects.filter(pk=payload["run"], finished_at__isnull=True).first()
+    if run is not None:
+        _finish_run(
+            run,
+            [
+                {
+                    "check": "connections",
+                    "title": "Connection check",
+                    "level": "fail",
+                    "message": f"The check stopped with an error. {MORE_DETAIL}",
+                    "doc_url": doc_url("operations.md#setup-health-page"),
+                }
+            ],
+        )
+
+
+def _finish_run(run: HealthCheckRun, rows: list[CheckRow]) -> None:
+    """Store the findings of a run and delete the older runs, which nothing shows any more."""
+    run.results = rows
+    run.finished_at = timezone.now()
+    with transaction.atomic():
+        run.save(update_fields=["results", "finished_at"])
+        HealthCheckRun.objects.filter(created_at__lt=run.created_at).delete()
 
 
 def queue_test_email(user: User) -> None:

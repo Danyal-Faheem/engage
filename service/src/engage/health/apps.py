@@ -12,3 +12,13 @@ class HealthConfig(AppConfig):
     name = "engage.health"
     label = "health"
     verbose_name = "Setup health"
+
+    def ready(self) -> None:
+        """Register the job that tests the connections, for web and worker."""
+        from engage.jobs.services import register_handler
+
+        from .services import HEALTH_NETWORK_JOB, close_failed_network_run, run_network_checks
+
+        register_handler(
+            HEALTH_NETWORK_JOB, run_network_checks, on_final_failure=close_failed_network_run
+        )

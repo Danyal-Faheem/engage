@@ -137,7 +137,13 @@ from engage.health.checklist import (
     checklist_status,
     unacknowledge_item,
 )
-from engage.health.services import TooSoonError, local_check_rows, queue_test_email
+from engage.health.services import (
+    TooSoonError,
+    latest_network_run,
+    local_check_rows,
+    queue_test_email,
+    request_network_checks,
+)
 from engage.integrations.models import ApiScope
 from engage.lti.ags import can_create_lineitem_for_session, upsert_event_line_item_intent
 from engage.lti.deep_linking import DeepLinkNotConfiguredError, sign_deep_linking_response
@@ -331,6 +337,7 @@ from .serializers import (
     RosterRegistrationSerializer,
     SetupAcknowledgeSerializer,
     SetupHealthSerializer,
+    SetupNetworkRunSerializer,
     TermSerializer,
     ThemeSerializer,
     UserAccountDeleteRequestSerializer,
@@ -1615,9 +1622,36 @@ class SetupHealthView(APIView):
                     "generated_at": timezone.now(),
                     "checks": local_check_rows(),
                     "checklist": checklist_status(),
+                    "latest_network_run": latest_network_run(),
                 }
             ).data
         )
+
+
+class SetupNetworkChecksView(APIView):
+    """Test the connections to the LMS, in the background worker (staff only)."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(request=None, responses={202: SetupNetworkRunSerializer})
+    def post(self, request: Request) -> Response:
+        """Queue one test. Its results come with the setup page once it is finished.
+
+        Args:
+            request: The incoming HTTP request. Its body is not used.
+
+        Returns:
+            Response with status 202, containing the waiting test.
+
+        Raises:
+            Throttled: Within five minutes of the last test, whoever asked for it.
+        """
+        user = _setup_staff(request)
+        try:
+            run = request_network_checks(user)
+        except TooSoonError as error:
+            raise Throttled(wait=error.seconds) from None
+        return Response(SetupNetworkRunSerializer(run).data, status=status.HTTP_202_ACCEPTED)
 
 
 class SetupAcknowledgeView(APIView):

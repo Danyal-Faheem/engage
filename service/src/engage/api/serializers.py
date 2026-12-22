@@ -37,6 +37,7 @@ from engage.events.services import (
 )
 from engage.feedback.models import COMMENT_MAX
 from engage.health.checklist import ITEM_STATES, MANUAL_KEYS, ItemStatus
+from engage.health.models import RUN_STATES, HealthCheckRun
 from engage.health.services import doc_url
 from engage.media.models import MediaAsset
 from engage.moderation.models import (
@@ -2839,12 +2840,22 @@ class SetupChecklistItemSerializer(serializers.Serializer[ItemStatus]):
         return row.acknowledged_by.display_name if row and row.acknowledged_by else None
 
 
+class SetupNetworkRunSerializer(serializers.Serializer[HealthCheckRun]):
+    """One test of the connections to the LMS. ``results`` stays empty until it is finished."""
+
+    state = serializers.ChoiceField(choices=RUN_STATES)
+    created_at = serializers.DateTimeField()
+    finished_at = serializers.DateTimeField(allow_null=True)
+    results = SetupCheckSerializer(many=True)
+
+
 class SetupHealthSerializer(serializers.Serializer[dict[str, Any]]):
     """What the setup page shows."""
 
     generated_at = serializers.DateTimeField()
     checks = SetupCheckSerializer(many=True)
     checklist = SetupChecklistItemSerializer(many=True)
+    latest_network_run = SetupNetworkRunSerializer(allow_null=True)
 
 
 class SetupAcknowledgeSerializer(serializers.Serializer[dict[str, Any]]):

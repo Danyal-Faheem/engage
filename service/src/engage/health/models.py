@@ -6,6 +6,8 @@ from django.conf import settings
 from django.db import models
 from django.utils import timezone
 
+RUN_STATES = ("waiting", "running", "finished")
+
 
 class SetupAcknowledgement(models.Model):
     """A checklist item that Engage cannot check, marked as done by campus staff."""
@@ -51,3 +53,10 @@ class HealthCheckRun(models.Model):
     def __str__(self) -> str:
         """Return when the run was asked for."""
         return f"Connection checks of {self.created_at:%Y-%m-%d %H:%M} UTC"
+
+    @property
+    def state(self) -> str:
+        """Say how far the run is: one of ``RUN_STATES``."""
+        if self.finished_at:
+            return "finished"
+        return "running" if self.started_at else "waiting"

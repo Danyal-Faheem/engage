@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+import socket
+import time
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
 import pytest
 from django.conf import settings as django_settings
-from django.db import DatabaseError, IntegrityError, models, transaction
+from django.db import DatabaseError, IntegrityError, connection, models, transaction
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -18,12 +20,15 @@ from engage.accounts.models import User
 from engage.connectors.models import Connector, Course, SyncJob
 from engage.events.models import Event
 from engage.health import services
-from engage.health.models import SetupAcknowledgement
+from engage.health.lms_checks import _lms_host
+from engage.health.models import HealthCheckRun, SetupAcknowledgement
 from engage.health.results import CheckResult
 from engage.health.services import Check, all_checks, local_check_rows
 from engage.identity.models import LoginProvider, SAMLProviderConfig
 from engage.integrations.models import ApiScope
 from engage.integrations.services import issue_api_token
+from engage.jobs.models import Job
+from engage.jobs.services import process_next_job
 from engage.lti.models import (
     AgsScoreJob,
     EventLineItem,
@@ -32,18 +37,22 @@ from engage.lti.models import (
     LTIRegistration,
     ToolKey,
 )
+from engage.lti.tool_keys import rotate_tool_key
 from engage.notifications.models import OutboundEmail
 from engage.organizations.models import Organization
+from local_server import LocalServer, StubResponse
 
 pytestmark = pytest.mark.django_db
 
 SETUP = "/api/v1/staff/setup/"
 ACKNOWLEDGE = f"{SETUP}acknowledge/"
+NETWORK_CHECKS = f"{SETUP}network-checks/"
 TEST_EMAIL = f"{SETUP}test-email/"
 ENDPOINTS = [
     ("get", SETUP),
     ("post", ACKNOWLEDGE),
     ("delete", f"{ACKNOWLEDGE}backups/"),
+    ("post", NETWORK_CHECKS),
     ("post", TEST_EMAIL),
 ]
 SECRET = "INVENTED-SECRET-0042"
@@ -82,6 +91,7 @@ def test_only_campus_staff_may_use_the_setup_page(
 
     assert not SetupAcknowledgement.objects.exists()
     assert not OutboundEmail.objects.exists()
+    assert not HealthCheckRun.objects.exists()
 
 
 @pytest.mark.parametrize(("method", "path"), ENDPOINTS)
@@ -105,7 +115,8 @@ def test_the_page_shows_every_check_that_the_command_runs(client: APIClient) -> 
 
     assert response.status_code == 200
     body = response.json()
-    assert set(body) == {"generated_at", "checks", "checklist"}
+    assert set(body) == {"generated_at", "checks", "checklist", "latest_network_run"}
+    assert body["latest_network_run"] is None
     expected = [(check.id, result.page) for check, result in services.run_checks(network=False)]
     assert [(row["check"], row["message"]) for row in body["checks"]] == expected
     for row in [*body["checks"], *body["checklist"]]:
@@ -131,6 +142,22 @@ def test_the_page_still_loads_without_the_cache_table(client: APIClient, setting
     assert "no_such_table" not in row["message"]
 
 
+def test_the_page_still_loads_before_its_own_migration(
+    client: APIClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After an upgrade without migrations, the page must be able to say so."""
+    for model in (HealthCheckRun, SetupAcknowledgement):
+        monkeypatch.setattr(model._meta, "db_table", "no_such_table")
+
+    response = client.get(SETUP)
+
+    assert response.status_code == 200
+    assert response.json()["latest_network_run"] is None
+    states = {item["key"]: item["state"] for item in response.json()["checklist"]}
+    assert states["backups"] == "unknown"
+    assert states["clubs"] == "todo"
+
+
 def _text_fields(row: models.Model) -> Iterator[models.Field[Any, Any]]:
     """Yield the fields of a row that can hold free text."""
     for field in row._meta.concrete_fields:
@@ -142,6 +169,7 @@ def _text_fields(row: models.Model) -> Iterator[models.Field[Any, Any]]:
 def install(settings: Any, monkeypatch: pytest.MonkeyPatch) -> list[models.Model]:
     """Fill every table that a check reads, and return the rows."""
     settings.DEBUG = False
+    settings.ENGAGE_TIME_ZONE = ""  # so that the time zones of the events are read
     monkeypatch.setenv("TEST_HEALTH_SECRET", SECRET)
     now = timezone.now()
     registration = LTIRegistration.objects.create(
@@ -183,14 +211,15 @@ def install(settings: Any, monkeypatch: pytest.MonkeyPatch) -> list[models.Model
     )
     deployment = LTIDeployment.objects.create(registration=registration, deployment_id="1")
     officer = User.objects.create(display_name="Officer")
+    event = Event.objects.create(
+        organization=Organization.objects.create(name="Chess", slug="chess"),
+        title="Chess night",
+        creator=officer,
+        starts_at=now,
+        ends_at=now + timedelta(hours=1),
+    )
     line_item = EventLineItem.objects.create(
-        event=Event.objects.create(
-            organization=Organization.objects.create(name="Chess", slug="chess"),
-            title="Chess night",
-            creator=officer,
-            starts_at=now,
-            ends_at=now + timedelta(hours=1),
-        ),
+        event=event,
         context=LTIContext.objects.create(deployment=deployment, context_id="course"),
         resource_id="engage:event:1",
     )
@@ -217,14 +246,17 @@ def install(settings: Any, monkeypatch: pytest.MonkeyPatch) -> list[models.Model
         failed_sync,
         late_sync,
         deployment,
+        event,
         line_item,
         grade,
         key,
     ]
 
 
-# Staff typed these to be read: the name of a provider or a connector, and the LMS's course key.
+# These are there to be read: the name of a provider or a connector, the LMS's course key, and the
+# time zone that most events use.
 SHOWN_ON_PURPOSE = {
+    ("Event", "timezone"),
     ("LoginProvider", "name"),
     ("Connector", "name"),
     ("Course", "external_id"),
@@ -258,28 +290,64 @@ def test_no_text_of_a_row_reaches_the_page(client: APIClient, install: list[mode
 
 
 def test_no_setting_reaches_the_page(
-    client: APIClient, install: list[models.Model], monkeypatch: pytest.MonkeyPatch
+    install: list[models.Model], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Each text setting in turn holds an invented secret, and only the time zone is shown."""
+    """Each setting that is text or a list in turn holds an invented secret."""
     names = [
         name
         for name in dir(django_settings)
-        if name.startswith(("ENGAGE_", "EMAIL_", "AWS_", "LTI_", "STATIC_", "MEDIA_", "SECRET_"))
-        and isinstance(getattr(django_settings, name), str)
+        if name.isupper() and isinstance(getattr(django_settings, name), str | list | tuple)
     ]
-    assert {"SECRET_KEY", "EMAIL_HOST_PASSWORD", "ENGAGE_VAPID_PRIVATE_KEY"} <= set(names)
+    assert {
+        "SECRET_KEY",
+        "EMAIL_HOST_PASSWORD",
+        "DEFAULT_FROM_EMAIL",
+        "ENGAGE_SECRETS_KEYS",
+        "ENGAGE_VAPID_PRIVATE_KEY",
+        "ALLOWED_HOSTS",
+    } <= set(names)
     shown = set()
     for name in names:
+        is_text = isinstance(getattr(django_settings, name), str)
         for value in (SECRET, f"https://user:{SECRET}@engage.example.edu/{SECRET}"):
             with monkeypatch.context() as patch:
-                patch.setattr(django_settings, name, value)
+                patch.setattr(django_settings, name, value if is_text else [value])
                 if SECRET in json.dumps([local_check_rows(), services.doc_url("a.md")]):
                     shown.add(name)
+    # Django's own TIME_ZONE follows ENGAGE_TIME_ZONE, and only the second one is shown.
     assert shown == {"ENGAGE_TIME_ZONE"}
 
-    with monkeypatch.context() as patch:
-        patch.setattr(django_settings, "ENGAGE_SECRETS_KEYS", (SECRET,))
-        assert SECRET not in client.get(SETUP).content.decode()
+
+def test_no_connection_setting_or_proxy_reaches_the_page(
+    install: list[models.Model], settings: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The settings that hold credentials inside a dictionary, and the proxy variables."""
+    url = f"redis://user:{SECRET}@{SECRET}.internal:6379/0"
+    for backend in (
+        "django.core.cache.backends.redis.RedisCache",
+        "django.core.cache.backends.db.DatabaseCache",
+        "django.core.cache.backends.filebased.FileBasedCache",
+    ):
+        settings.CACHES = {"default": {"BACKEND": backend, "LOCATION": url}}
+        assert SECRET not in json.dumps(local_check_rows())
+    for backend in (
+        "whitenoise.storage.CompressedManifestStaticFilesStorage",
+        "storages.backends.s3.S3Storage",
+    ):
+        settings.STORAGES = {
+            name: {"BACKEND": backend, "OPTIONS": {"secret_key": SECRET, "bucket_name": SECRET}}
+            for name in ("default", "staticfiles")
+        }
+        assert SECRET not in json.dumps(local_check_rows())
+    for key in ("NAME", "USER", "PASSWORD", "HOST"):
+        monkeypatch.setitem(connection.settings_dict, key, SECRET)
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.setenv(name, f"http://user:{SECRET}@{SECRET}.internal:3128")
+
+    rows = local_check_rows()
+
+    assert any("HTTPS_PROXY" in row["message"] for row in rows)
+    assert SECRET not in json.dumps(rows)
 
 
 @pytest.mark.parametrize("error", [RuntimeError, DatabaseError])
@@ -322,6 +390,286 @@ def test_a_database_outage_is_described_without_the_server_or_the_role(
     assert (rows[0]["check"], rows[0]["level"]) == ("database", "fail")
     assert "db.internal" not in json.dumps(rows)
     assert SECRET not in json.dumps(rows)
+
+
+# --- Connection checks ---
+
+
+def _network_run(client: APIClient) -> dict[str, Any]:
+    """Return the latest connection check as the page gets it."""
+    return dict(client.get(SETUP).json()["latest_network_run"])
+
+
+@pytest.fixture
+def lms(
+    install: list[models.Model], local_server: Callable[..., LocalServer], settings: Any
+) -> LocalServer:
+    """Point every row that a connection check reads at a server on this machine."""
+    server = local_server()
+    server.responder = lambda _request: StubResponse(200, body=b"{}")
+    url = f"http://127.0.0.1:{server.port}"
+    settings.ENGAGE_DR_ALLOW_PRIVATE_HOSTS = settings.DEBUG = True  # for the OIDC provider
+    LoginProvider.objects.filter(kind="openedx").update(internal_base_url=url)
+    LoginProvider.objects.filter(kind="oidc").update(issuer=url)
+    Connector.objects.filter(kind="openedx").update(internal_base_url=url)
+    LTIRegistration.objects.update(trusted_internal_jwks_url=f"{url}/jwks")
+    return server
+
+
+def test_the_page_never_sends_a_request_itself(client: APIClient, lms: LocalServer) -> None:
+    """Loading the page and asking for a check only touch the database."""
+    client.get(SETUP)
+    assert client.post(NETWORK_CHECKS).status_code == 202
+    client.get(SETUP)
+
+    assert lms.requests == []
+    assert _network_run(client)["state"] == "waiting"
+
+
+def test_a_connection_check_runs_in_the_worker(
+    client: APIClient, staff: User, lms: LocalServer
+) -> None:
+    """The worker sends the requests once, stores the findings and drops the older run."""
+    now = timezone.now()
+    HealthCheckRun.objects.create(created_at=now - timedelta(days=1), finished_at=now)
+
+    response = client.post(NETWORK_CHECKS, {"url": "http://169.254.169.254/"}, format="json")
+    assert response.status_code == 202
+    assert response.json()["state"] == "waiting"
+    job = process_next_job("test")
+
+    assert job is not None and job.status == Job.Status.SUCCEEDED
+    run = HealthCheckRun.objects.get()
+    assert run.requested_by == staff
+    shown = _network_run(client)
+    assert shown["state"] == "finished"
+    assert [(row["check"], row["level"], row["message"]) for row in shown["results"]] == [
+        ("sign_in", "ok", "The LMS of login provider 'LMS' can be reached."),
+        ("sign_in", "ok", "The OIDC discovery address of login provider 'OIDC' can be reached."),
+        ("lti_registrations", "ok", "The LTI key set of lms.example.edu can be reached."),
+        # The signing key of this install cannot be read, and the LMS answers without a token.
+        (
+            "connectors",
+            "warn",
+            "Connector 'NRPS': the test of this connector found a problem. Run engage_doctor on "
+            "the server for the details.",
+        ),
+        (
+            "connectors",
+            "warn",
+            "Connector 'Open edX': the LMS does not accept its credentials. Run engage_doctor on "
+            "the server for the details.",
+        ),
+    ]
+
+
+def test_one_check_in_five_minutes_whoever_asks(client: APIClient, lms: LocalServer) -> None:
+    """The limit is for the whole install, so staff cannot overload the LMS together."""
+    colleague = APIClient()
+    colleague.force_login(User.objects.create(display_name="Colleague", is_staff=True))
+    assert client.post(NETWORK_CHECKS).status_code == 202
+
+    response = colleague.post(NETWORK_CHECKS)
+
+    assert response.status_code == 429
+    assert 0 < int(response["Retry-After"]) <= 300
+    assert HealthCheckRun.objects.count() == Job.objects.count() == 1
+
+    HealthCheckRun.objects.update(created_at=timezone.now() - timedelta(minutes=5, seconds=1))
+    Job.objects.update(dedupe_key="health.network_checks:earlier")
+    assert colleague.post(NETWORK_CHECKS).status_code == 202
+
+
+def test_two_people_who_ask_at_the_same_moment_start_one_check(
+    client: APIClient, staff: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The queue accepts one job for the five minutes, and the second run is undone."""
+    assert client.post(NETWORK_CHECKS).status_code == 202
+    first = HealthCheckRun.objects.get()
+    # The second request looked before the first one was saved.
+    monkeypatch.setattr(HealthCheckRun.objects, "first", lambda: None)
+
+    with pytest.raises(services.TooSoonError):
+        services.request_network_checks(staff)
+
+    assert list(HealthCheckRun.objects.all()) == [first]
+    assert Job.objects.count() == 1
+
+
+def test_a_worker_that_was_down_runs_only_the_newest_check(
+    client: APIClient, staff: User, lms: LocalServer
+) -> None:
+    """A long outage does not end in a burst of requests to the LMS."""
+    old = HealthCheckRun.objects.create(created_at=timezone.now() - timedelta(hours=1))
+    services.request_network_checks(staff)
+
+    services.run_network_checks({"run": old.pk})
+    assert lms.requests == []
+
+    process_next_job("test")
+    assert lms.requests
+    assert HealthCheckRun.objects.get().state == "finished"
+
+
+def test_a_connector_asks_once_and_the_check_stops_in_time(
+    client: APIClient, staff: User, lms: LocalServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slow or failing LMS cannot hold the worker for long."""
+    LoginProvider.objects.update(enabled=False)
+    LTIRegistration.objects.update(enabled=False)
+    lms.responder = lambda _request: StubResponse(503)
+    monkeypatch.setattr("engage.health.lms_checks.QUICK_TIMEOUT", (1.0, 0.2))
+    services.run_network_checks({"run": services.request_network_checks(staff).pk})
+    assert len(lms.requests) == 1
+
+    # A slow answer is given up on after the short time limit.
+    HealthCheckRun.objects.all().delete()
+    Job.objects.all().delete()
+    lms.requests.clear()
+    lms.responder = lambda _request: StubResponse(200, body=b"{}", delay=2.0)
+    started = time.monotonic()
+    services.run_network_checks({"run": services.request_network_checks(staff).pk})
+    assert time.monotonic() - started < 1.5
+    assert len(lms.requests) == 1
+
+    HealthCheckRun.objects.all().delete()
+    Job.objects.all().delete()
+    monkeypatch.setattr(services, "NETWORK_RUN_SECONDS", 0)
+    services.run_network_checks({"run": services.request_network_checks(staff).pk})
+
+    assert len(lms.requests) == 1
+    [row] = _network_run(client)["results"]
+    assert row["level"] == "warn"
+    assert "may have missed some connections" in row["message"]
+
+
+def test_a_check_that_breaks_does_not_wait_forever(
+    client: APIClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The page says that the check stopped, without the text of the error."""
+
+    def broken(**kwargs: Any) -> Iterator[Any]:
+        raise RuntimeError(SECRET)
+
+    monkeypatch.setattr(services, "run_checks", broken)
+    client.post(NETWORK_CHECKS)
+    process_next_job("test")
+    monkeypatch.undo()
+
+    run = _network_run(client)
+    assert run["state"] == "finished"
+    assert [row["level"] for row in run["results"]] == ["fail"]
+    assert SECRET not in json.dumps(run)
+
+
+def test_a_roster_connector_is_not_said_to_be_tested(
+    client: APIClient, install: list[models.Model]
+) -> None:
+    """The check of an LTI NRPS connector sends nothing, so the page must not claim an answer."""
+    Connector.objects.exclude(kind="lti_nrps").update(enabled=False)
+    LoginProvider.objects.update(enabled=False)
+    ToolKey.objects.all().delete()
+    rotate_tool_key()
+
+    client.post(NETWORK_CHECKS)
+    process_next_job("test")
+
+    [row] = [row for row in _network_run(client)["results"] if row["check"] == "connectors"]
+    assert (row["level"], row["message"]) == (
+        "ok",
+        "Connector 'NRPS': its settings are complete. Only a roster sync tests the connection.",
+    )
+
+
+@pytest.mark.parametrize("status", [200, 302, 401, 404, 503])
+def test_nothing_that_the_lms_answers_reaches_the_page(
+    status: int, client: APIClient, lms: LocalServer
+) -> None:
+    """An LMS, or whoever controls its address, cannot put text on the page."""
+    answer = {name: SECRET for name in ("error", "errorcode", "message", "detail", "exception")}
+    lms.responder = lambda _request: StubResponse(
+        status,
+        body=json.dumps({**answer, "access_token": SECRET, "token_type": SECRET}).encode(),
+        headers={"Location": f"https://{SECRET}.example.edu/", "WWW-Authenticate": SECRET},
+    )
+    client.post(NETWORK_CHECKS)
+    process_next_job("test")
+
+    assert lms.requests
+    assert len(_network_run(client)["results"]) == 5
+    assert SECRET not in client.get(SETUP).content.decode()
+
+
+def test_no_finding_of_an_adapter_is_repeated(
+    client: APIClient, lms: LocalServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A finding only picks one of the fixed texts, whatever else it says."""
+    findings = [f"{SECRET}: [auth_failed] {SECRET}", f"{SECRET} is new"]
+    monkeypatch.setattr(
+        "engage.connectors.adapters.openedx.OpenEdxConnectorAdapter.check", lambda _self: findings
+    )
+    client.post(NETWORK_CHECKS)
+    process_next_job("test")
+
+    messages = [row["message"] for row in _network_run(client)["results"]]
+    assert any("does not accept its credentials" in message for message in messages)
+    assert any("found a problem" in message for message in messages)
+    assert SECRET not in json.dumps(messages)
+
+
+def test_no_text_of_a_row_reaches_a_connection_check(
+    install: list[models.Model], lms: LocalServer, staff: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As for the page itself, and here also the LMS's own public host name is shown."""
+
+    def resolve(host: str, *args: Any, **kwargs: Any) -> Any:
+        if host == "127.0.0.1":
+            return lookup(host, *args, **kwargs)
+        raise OSError("no lookups in tests")
+
+    lookup = socket.getaddrinfo
+    monkeypatch.setattr("engage.http_guard.socket.getaddrinfo", resolve)
+    shown = set()
+    for row in install:
+        for field in _text_fields(row):
+            table = type(row)._base_manager.filter(pk=row.pk)
+            before = table.values_list(field.attname, flat=True).get()
+            for value in (SECRET, f"https://user:{SECRET}@{SECRET}.internal/{SECRET}"):
+                if field.max_length and len(value) > field.max_length:
+                    continue
+                try:
+                    with transaction.atomic():
+                        table.update(**{field.attname: value})
+                except IntegrityError:
+                    continue  # the database refuses such a row
+                run = HealthCheckRun.objects.create(requested_by=staff)
+                services.run_network_checks({"run": run.pk})
+                run.refresh_from_db()
+                assert run.results
+                if SECRET.lower() in json.dumps(run.results).lower():
+                    shown.add((type(row).__name__, field.name))
+            table.update(**{field.attname: before})
+    assert shown == {
+        ("LoginProvider", "name"),
+        ("Connector", "name"),
+        ("LTIRegistration", "issuer"),
+    }
+
+
+@pytest.mark.parametrize(
+    ("issuer", "shown"),
+    [
+        ("https://user:pass@lms.example.edu:8443/path", "lms.example.edu"),
+        ("http://lms:8000", "an LMS"),
+        ("http://10.1.2.3", "an LMS"),
+        ("http://[fd00::1]", "an LMS"),
+        ("http://[broken", "an LMS"),
+        ("", "an LMS"),
+    ],
+)
+def test_an_lms_is_named_by_its_public_host_name_only(issuer: str, shown: str) -> None:
+    """An address on the internal network stays out of the browser."""
+    assert _lms_host(issuer) == shown
 
 
 # --- Manual items ---

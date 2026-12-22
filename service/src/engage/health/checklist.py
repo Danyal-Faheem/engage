@@ -9,7 +9,7 @@ from datetime import timedelta
 from typing import Literal, get_args
 
 from django.conf import settings
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -210,19 +210,26 @@ def checklist_status() -> list[ItemStatus]:
     Returns:
         The items in order. An error while looking at one item makes only that item unknown.
     """
-    acknowledged = {
-        row.key: row for row in SetupAcknowledgement.objects.select_related("acknowledged_by")
-    }
+    acknowledged: dict[str, SetupAcknowledgement] | None
+    try:
+        # The savepoint keeps a failed query from breaking the queries after it.
+        with transaction.atomic():
+            rows = SetupAcknowledgement.objects.select_related("acknowledged_by")
+            acknowledged = {row.key: row for row in rows}
+    except DatabaseError as exc:
+        logger.warning("The checklist has no acknowledgements (%s)", type(exc).__name__)
+        acknowledged = None
     statuses = []
     for item in CHECKLIST:
+        state: ItemState
         if item.is_done is None:
-            row = acknowledged.get(item.key)
-            statuses.append(ItemStatus(item, "done" if row else "todo", row))
+            row = (acknowledged or {}).get(item.key)
+            state = "unknown" if acknowledged is None else "done" if row else "todo"
+            statuses.append(ItemStatus(item, state, row))
             continue
         try:
-            # The savepoint keeps a failed query from breaking the queries after it.
             with transaction.atomic():
-                state: ItemState = "done" if item.is_done() else "todo"
+                state = "done" if item.is_done() else "todo"
         except Exception as exc:
             logger.warning("Checklist item %s failed (%s)", item.key, type(exc).__name__)
             state = "unknown"

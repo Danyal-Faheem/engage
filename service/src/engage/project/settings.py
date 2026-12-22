@@ -590,6 +590,7 @@ SPECTACULAR_SETTINGS = {
         # The first name is older than the second "state" field, and the web app uses it.
         "StateEnum": "engage.organizations.models.Membership.State",
         "SetupItemStateEnum": "engage.health.checklist.ITEM_STATES",
+        "SetupRunStateEnum": "engage.health.models.RUN_STATES",
     },
 }
 

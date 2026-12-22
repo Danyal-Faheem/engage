@@ -2948,6 +2948,34 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/staff/setup/network-checks/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Queue one test. Its results come with the setup page once it is finished.
+     *
+     *     Args:
+     *         request: The incoming HTTP request. Its body is not used.
+     *
+     *     Returns:
+     *         Response with status 202, containing the waiting test.
+     *
+     *     Raises:
+     *         Throttled: Within five minutes of the last test, whoever asked for it.
+     */
+    post: operations["staff_setup_network_checks_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/staff/setup/test-email/": {
     parameters: {
       query?: never;
@@ -5243,6 +5271,7 @@ export interface components {
       generated_at: string;
       checks: components["schemas"]["SetupCheck"][];
       checklist: components["schemas"]["SetupChecklistItem"][];
+      latest_network_run: components["schemas"]["SetupNetworkRun"] | null;
     };
     /**
      * @description * `done` - done
@@ -5251,6 +5280,22 @@ export interface components {
      * @enum {string}
      */
     SetupItemStateEnum: "done" | "todo" | "unknown";
+    /** @description One test of the connections to the LMS. ``results`` stays empty until it is finished. */
+    SetupNetworkRun: {
+      state: components["schemas"]["SetupRunStateEnum"];
+      /** Format: date-time */
+      created_at: string;
+      /** Format: date-time */
+      finished_at: string | null;
+      results: components["schemas"]["SetupCheck"][];
+    };
+    /**
+     * @description * `waiting` - waiting
+     *     * `running` - running
+     *     * `finished` - finished
+     * @enum {string}
+     */
+    SetupRunStateEnum: "waiting" | "running" | "finished";
     /** @description Site-wide LMS group (a Moodle cohort) that a space mirrors. Name only, no LMS ids. */
     SiteGroupSummary: {
       /** Format: uuid */
@@ -8613,6 +8658,25 @@ export interface operations {
           [name: string]: unknown;
         };
         content?: never;
+      };
+    };
+  };
+  staff_setup_network_checks_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SetupNetworkRun"];
+        };
       };
     };
   };
