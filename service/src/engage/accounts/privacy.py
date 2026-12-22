@@ -228,15 +228,28 @@ def _pending_launch_filter(user: User) -> Q | None:
     return query if has_clause else None
 
 
-def _saml_attempt_filter(pending_ids: list[Any], email: str | None) -> Q | None:
-    """Build a Q filter matching SAMLAttempt rows linked via pending launch or resolved email."""
+def _saml_attempt_filter(user: User, pending_ids: list[Any]) -> Q | None:
+    """Build a Q filter matching SAMLAttempt rows that belong to the user.
+
+    A sign-in belongs to the user when it continues one of their pending launches, or when the
+    profile it holds has the user's email or one of their provider accounts. An identity provider
+    may release no email, so the email alone would miss some.
+    """
     query = Q()
     has_clause = False
     if pending_ids:
         query |= Q(pending_launch_id__in=pending_ids)
         has_clause = True
-    if email:
-        query |= Q(resolved_profile_json__email__iexact=email)
+    if user.email:
+        query |= Q(resolved_profile_json__email__iexact=user.email)
+        has_clause = True
+    accounts = ProviderAccount.objects.filter(user=user).values_list(
+        "provider_id", "external_user_id"
+    )
+    for provider_id, external_user_id in accounts:
+        query |= Q(
+            provider_id=provider_id, resolved_profile_json__external_user_id=external_user_id
+        )
         has_clause = True
     return query if has_clause else None
 
@@ -668,7 +681,16 @@ def export_user_data(user: User) -> dict[str, Any]:
             .select_related("provider")
             .order_by("created_at", "id")
         ]
-        saml_attempts = [
+        pending_ids = list(pending_launches_qs.values_list("pk", flat=True))
+    else:
+        pending_launches = []
+        oauth_attempts = []
+        pending_ids = []
+
+    # The same rows that erasure deletes, so a sign-in started outside a launch is listed too.
+    saml_filter = _saml_attempt_filter(user, pending_ids)
+    saml_attempts = (
+        [
             {
                 "id": str(sa.id),
                 "provider_name": sa.provider.name,
@@ -679,14 +701,13 @@ def export_user_data(user: User) -> dict[str, Any]:
                 "completed_at": _iso(sa.completed_at),
                 "created_at": _iso(sa.created_at),
             }
-            for sa in SAMLAttempt.objects.filter(pending_launch__in=pending_launches_qs)
+            for sa in SAMLAttempt.objects.filter(saml_filter)
             .select_related("provider")
             .order_by("created_at", "id")
         ]
-    else:
-        pending_launches = []
-        oauth_attempts = []
-        saml_attempts = []
+        if saml_filter is not None
+        else []
+    )
 
     audit_events = [
         {
@@ -1226,7 +1247,6 @@ def _tombstone_locked_user(
     actor = locked if (requested_by is not None and requested_by.pk == locked.pk) else requested_by
     _end_memberships_for_erasure(locked, actor=actor, now=now)
     _cancel_future_registrations_for_erasure(locked, actor=actor, now=now)
-    original_email = locked.email
     pending_filter = _pending_launch_filter(locked)
     pending_ids: list[Any] = []
     if pending_filter is not None:
@@ -1236,7 +1256,7 @@ def _tombstone_locked_user(
         if pending_ids:
             OAuthAttempt.objects.filter(pending_launch_id__in=pending_ids).delete()
 
-    saml_filter = _saml_attempt_filter(pending_ids, original_email)
+    saml_filter = _saml_attempt_filter(locked, pending_ids)
     if saml_filter is not None:
         SAMLAttempt.objects.filter(saml_filter).delete()
     if pending_ids:

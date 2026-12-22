@@ -674,6 +674,42 @@ def test_erase_user_cleans_unlinked_pending_launch_and_standalone_saml_attempt()
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("released_email", ["Saml.User@example.edu", None])
+def test_saml_sign_in_outside_a_launch_is_exported_and_erased(released_email: str | None) -> None:
+    """A SAML sign-in with no launch is matched by the email or the account it signed in to."""
+    user = User.objects.create_user(email="saml.user@example.edu", display_name="Saml User")
+    provider = LoginProvider.objects.create(
+        name="Campus SAML", kind="saml", base_url="https://idp.example.edu", client_id=""
+    )
+    if released_email is None:
+        ProviderAccount.objects.create(provider=provider, external_user_id="saml-1", user=user)
+
+    def attempt(suffix: str, external_user_id: str, email: str | None) -> SAMLAttempt:
+        return SAMLAttempt.objects.create(
+            provider=provider,
+            request_id=f"req-{suffix}",
+            relay_state_hash=suffix * 64,
+            browser_binding_hash="c" * 64,
+            expires_at=timezone.now() + timedelta(minutes=10),
+            resolved_profile_json={
+                "external_user_id": external_user_id,
+                "username": "someone",
+                "email": email,
+                "name": "Someone",
+            },
+        )
+
+    own = attempt("a", "saml-1", released_email)
+    other = attempt("b", "saml-2", None)
+
+    assert [row["id"] for row in export_user_data(user)["saml_attempts"]] == [str(own.pk)]
+
+    erase_user(user, reason="gdpr_saml")
+
+    assert list(SAMLAttempt.objects.all()) == [other]
+
+
+@pytest.mark.django_db
 def test_record_links_export_dates_only_and_erasure_removes_them() -> None:
     """A record link's export lists its dates and never its token. Erasure deletes the link."""
     user = User.objects.create_user(email="record-privacy@example.edu", display_name="Record Owner")
