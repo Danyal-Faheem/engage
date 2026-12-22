@@ -69,7 +69,10 @@ export const OfficerApprovalList: React.FC<OfficerApprovalListProps> = ({ headin
       {
         onSuccess: (decided) => {
           setDecision({ approve, sent: chosenIds.length, seats: decided });
-          setChosen(new Set());
+          // One that failed on the server still waits, and stays chosen for another try.
+          setChosen(
+            new Set(decided.flatMap((seat) => (seat.outcome === "pending" ? [seat.id] : []))),
+          );
         },
       },
     );
@@ -248,14 +251,15 @@ const DecisionResult: React.FC<{ decision: Decision }> = ({ decision }) => {
   const { approve, sent, seats } = decision;
   const wanted = approve ? "appointed" : "declined";
   const done = seats.filter((seat) => seat.outcome === wanted).length;
-  const others = seats.filter((seat) => seat.outcome !== wanted);
+  const unsaved = seats.filter((seat) => seat.outcome === "pending").length;
+  const others = seats.filter((seat) => seat.outcome !== wanted && seat.outcome !== "pending");
   const gone = sent - seats.length;
   const title =
     done === 0
       ? `No officer seat was ${approve ? "approved" : "declined"}`
       : `${done} officer ${pluralize(done, "seat")} ${approve ? "approved" : "declined"}`;
   return (
-    <Alert role="status" variant={others.length + gone > 0 ? "warning" : "success"} title={title}>
+    <Alert role="status" variant={done < sent ? "warning" : "success"} title={title}>
       {others.length > 0 && (
         <>
           <p>
@@ -270,6 +274,17 @@ const DecisionResult: React.FC<{ decision: Decision }> = ({ decision }) => {
             ))}
           </ul>
         </>
+      )}
+      {unsaved > 0 && (
+        <p>
+          {unsaved}{" "}
+          {pluralize(
+            unsaved,
+            "seat was not saved and still waits",
+            "seats were not saved and still wait",
+          )}
+          . Try again.
+        </p>
       )}
       {gone > 0 && (
         <p>
@@ -288,7 +303,7 @@ const DecisionResult: React.FC<{ decision: Decision }> = ({ decision }) => {
  */
 function seatReason(seat: ImportedSeat): string {
   if (seat.skip_reason) return seat.skip_reason;
-  if (seat.outcome === "appointed") return "A colleague approved it before.";
-  if (seat.outcome === "declined") return "A colleague declined it before.";
-  return "It still waits. Try again.";
+  return seat.outcome === "appointed"
+    ? "A colleague approved it before."
+    : "A colleague declined it before.";
 }

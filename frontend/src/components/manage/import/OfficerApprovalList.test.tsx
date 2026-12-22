@@ -106,6 +106,23 @@ describe("OfficerApprovalList", () => {
     expect(screen.getByText("1 seat no longer exists.")).toBeVisible();
   });
 
+  it("says how many seats were not saved, and keeps them chosen for another try", async () => {
+    const decide = stubSeats([makeSeat(1), makeSeat(2), makeSeat(3)]);
+    decide.mockImplementationOnce(async () => {
+      stubSeats([makeSeat(2), makeSeat(3)]);
+      return [makeSeat(1, { outcome: "appointed" }), makeSeat(2), makeSeat(3)];
+    });
+    renderWithProviders(<OfficerApprovalList headingLevel={2} />);
+
+    await userEvent.click(await screen.findByRole("checkbox", { name: "Choose all 3" }));
+    await userEvent.click(screen.getByRole("button", { name: "Approve 3 officers" }));
+
+    expect(await screen.findByText("1 officer seat approved")).toBeVisible();
+    expect(screen.getByText("2 seats were not saved and still wait. Try again.")).toBeVisible();
+    expect(screen.queryByText(/not approved/)).toBeNull();
+    expect(await screen.findByRole("button", { name: "Approve 2 officers" })).toBeEnabled();
+  });
+
   it("sends at most 200 seats, and shows the next ones afterwards", async () => {
     const decide = stubSeats(Array.from({ length: 210 }, (_, index) => makeSeat(index + 1)));
     renderWithProviders(<OfficerApprovalList headingLevel={1} />);
