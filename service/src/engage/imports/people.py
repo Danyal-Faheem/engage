@@ -29,6 +29,7 @@ from engage.identity.models import (
     ProviderAccount,
     SAMLProviderConfig,
 )
+from engage.identity.saml import identifies_by_mail_attribute
 from engage.identity.services import create_imported_account
 from engage.lti.models import LTIIdentity, LTIRegistration
 from engage.organizations.models import Membership, OfficerPosition, Organization, Term
@@ -100,11 +101,16 @@ def addresses_can_be_reused(provider: LoginProvider | None) -> bool:
 
 
 def _nameid_format(provider: LoginProvider | None) -> str | None:
-    """Return the format of the NameID that identifies people, or None when no NameID does."""
+    """Return the format of the NameID that identifies people, or None when no NameID does.
+
+    An attribute with the email address counts as the NameID that is one.
+    """
     config = SAMLProviderConfig.objects.filter(provider=provider).first() if provider else None
-    if config is None or config.subject_attribute.strip():
+    if config is None:
         return None
-    return config.nameid_format.strip()
+    if identifies_by_mail_attribute(config):
+        return EMAIL_ADDRESS_NAMEID_FORMAT
+    return None if config.subject_attribute.strip() else config.nameid_format.strip()
 
 
 # People

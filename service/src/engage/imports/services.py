@@ -156,7 +156,7 @@ def create_batch(
             {
                 "login_provider": (
                     "This sign-in identifies people by email address, which can be given to "
-                    "someone else later. Set a subject attribute for it first."
+                    "someone else later. Give it a subject attribute with a permanent ID first."
                 )
             }
         )

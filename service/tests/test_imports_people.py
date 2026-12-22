@@ -303,8 +303,21 @@ def test_a_sign_in_that_is_turned_off_stops_a_people_file_at_every_step(
     assert apply(staff, batch).counts["create"] == 1
 
 
-def test_a_sign_in_that_identifies_people_by_address_is_refused(staff: User) -> None:
-    provider = _saml(nameid_format=EMAIL_ADDRESS_NAMEID_FORMAT)
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"nameid_format": EMAIL_ADDRESS_NAMEID_FORMAT},
+        # The attribute decides, and these hold the address whatever the NameID is.
+        {"subject_attribute": "mail"},
+        {"subject_attribute": " Mail "},
+        {"subject_attribute": "urn:oid:0.9.2342.19200300.100.1.3"},
+        {"subject_attribute": "campusAddress", "email_attribute": "campusAddress"},
+    ],
+)
+def test_a_sign_in_that_identifies_people_by_address_is_refused(
+    staff: User, config: dict[str, str]
+) -> None:
+    provider = _saml(**config)
 
     with pytest.raises(ValidationError) as refused:
         check(staff, "people", SARA, login_provider=provider)
@@ -334,6 +347,7 @@ def test_an_address_as_sign_in_id_is_refused_when_nothing_says_it_is_permanent(
     [
         {"nameid_format": PERSISTENT_NAMEID_FORMAT},
         {"nameid_format": EMAIL_ADDRESS_NAMEID_FORMAT, "subject_attribute": "eduPersonUniqueId"},
+        {"subject_attribute": "eduPersonPrincipalName", "email_attribute": "mail"},
     ],
 )
 def test_a_permanent_sign_in_id_can_look_like_an_address(
