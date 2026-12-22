@@ -2602,11 +2602,12 @@ def import_membership(
         return existing, False
     if organization.status == Organization.Status.ARCHIVED:
         raise ValidationError("Archived organizations cannot accept members.")
-    joined_at = (
-        timezone.make_aware(datetime.combine(joined_on, time.min))
-        if joined_on is not None
-        else timezone.now()
-    )
+    joined_at = timezone.now()
+    if joined_on is not None:
+        # Noon stays on the same day when the campus time zone is corrected later. A time in the
+        # future would say that the person joined in Engage after the import.
+        noon = timezone.make_aware(datetime.combine(joined_on, time(12)))
+        joined_at = min(noon, joined_at)
     membership = Membership.objects.create(
         organization=organization,
         user=user,

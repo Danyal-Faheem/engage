@@ -223,6 +223,37 @@ def test_a_difference_with_a_live_membership_is_reported(
     assert outcome(run(staff, "memberships", {**MEMBER, **row}))[0] == action
 
 
+@pytest.mark.parametrize("corrected", ["America/Los_Angeles", "Asia/Karachi"])
+def test_a_join_date_is_the_same_day_after_the_campus_time_zone_is_corrected(
+    staff: User, campus: Organization, settings: Any, corrected: str
+) -> None:
+    settings.TIME_ZONE = "UTC"
+    run(staff, "memberships", {**MEMBER, "joined_on": "2023-09-01"})
+
+    settings.TIME_ZONE = corrected
+
+    joined_at = Membership.objects.get().decision_at
+    assert joined_at is not None
+    assert timezone.localdate(joined_at) == date(2023, 9, 1)
+
+
+def test_somebody_who_joined_this_morning_is_still_imported(
+    staff: User, campus: Organization, settings: Any
+) -> None:
+    """A join date after the row was made would say that the person joined in Engage."""
+    hour = timezone.now().astimezone(UTC).hour
+    # A zone in which it is not one o'clock at night yet. "GMT+5" is five hours behind.
+    settings.TIME_ZONE = f"Etc/GMT{hour if hour <= 12 else hour - 24:+d}"
+    today = timezone.localdate()
+
+    run(staff, "memberships", {**MEMBER, "joined_on": today.isoformat()})
+
+    membership = Membership.objects.get()
+    assert membership.is_imported_history
+    assert membership.decision_at is not None
+    assert timezone.localdate(membership.decision_at) == today
+
+
 def test_someone_who_left_the_club_elsewhere_stays_a_member_here(
     staff: User, campus: Organization
 ) -> None:
