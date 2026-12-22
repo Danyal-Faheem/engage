@@ -9,7 +9,7 @@ from typing import Any, cast
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
@@ -84,30 +84,37 @@ def rotate_tool_key(*, if_missing: bool = False) -> ToolKey | None:
 
     Raises:
         SecretStoreError: If ENGAGE_SECRETS_KEY is missing or invalid. Nothing is changed then.
+        IntegrityError: If another rotation finished first. This one changes nothing then.
     """
     now = timezone.now()
-    with transaction.atomic():
-        active_keys = list(ToolKey.objects.select_for_update().filter(is_active=True))
-        if if_missing and active_keys:
+    try:
+        with transaction.atomic():
+            active_keys = list(ToolKey.objects.select_for_update().filter(is_active=True))
+            if if_missing and active_keys:
+                return None
+
+            for key in active_keys:
+                key.is_active = False
+                key.retired_at = now
+                key.save(update_fields=["is_active", "retired_at"])
+            # Only the public half of a retired key is still served, so no private half is kept.
+            ToolKey.objects.filter(is_active=False).update(private_key_encrypted="")
+
+            kid = f"engage-{secrets.token_urlsafe(16)}"
+            pem, jwk = generate_tool_key_pair(kid=kid)
+
+            new_key = ToolKey.objects.create(
+                kid=kid,
+                private_key_encrypted=secret_store.encrypt(pem),
+                public_jwk=jwk,
+                is_active=True,
+                activated_at=now,
+            )
+    except IntegrityError:
+        # Another rotation activated its key first, so this one was undone.
+        if if_missing and ToolKey.objects.filter(is_active=True).exists():
             return None
-
-        for key in active_keys:
-            key.is_active = False
-            key.retired_at = now
-            key.save(update_fields=["is_active", "retired_at"])
-        # Only the public half of a retired key is still served, so no private half is kept.
-        ToolKey.objects.filter(is_active=False).update(private_key_encrypted="")
-
-        kid = f"engage-{secrets.token_urlsafe(16)}"
-        pem, jwk = generate_tool_key_pair(kid=kid)
-
-        new_key = ToolKey.objects.create(
-            kid=kid,
-            private_key_encrypted=secret_store.encrypt(pem),
-            public_jwk=jwk,
-            is_active=True,
-            activated_at=now,
-        )
+        raise
     return new_key
 
 

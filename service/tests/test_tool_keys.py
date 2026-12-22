@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import contextlib
 import io
+import threading
+import time
 import traceback
 from collections.abc import Callable, Iterator
 from datetime import timedelta
 from typing import Any
+from unittest.mock import patch
 
 import jwt
 import pytest
@@ -490,6 +493,75 @@ def test_migration_of_an_empty_table_needs_no_secrets_key(
     migrate_lti(BEFORE_ENCRYPTION)
     migrate_lti(ENCRYPTED)
     assert not ToolKey.objects.exists()
+
+
+def _wait_until_another_session_is_blocked() -> None:
+    """Return once some session waits for a lock, so two transactions really overlap.
+
+    Raises:
+        TimeoutError: If nothing waits for a lock within ten seconds.
+    """
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT count(*) FROM pg_locks WHERE NOT granted")
+            if cursor.fetchone()[0]:
+                return
+        time.sleep(0.02)
+    raise TimeoutError("no session waited for a lock")
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("key_exists", [True, False], ids=["rotation", "first key"])
+@pytest.mark.parametrize("if_missing", [False, True], ids=["plain", "if-missing"])
+def test_concurrent_rotations_leave_one_active_key(
+    race: Callable[..., list[BaseException | None]], key_exists: bool, if_missing: bool
+) -> None:
+    """The rotation that loses reports it, or counts the winner's key as already there."""
+    if connection.vendor != "postgresql":
+        pytest.skip("requires PostgreSQL row-lock semantics")
+    if key_exists:
+        rotate_tool_key()
+    both_generating = threading.Barrier(2)
+    first_holds_the_lock = threading.Event()
+
+    def slow_key_pair(kid: str) -> tuple[str, dict[str, str]]:
+        if not key_exists:
+            both_generating.wait(timeout=10)
+        elif not first_holds_the_lock.is_set():
+            first_holds_the_lock.set()
+            _wait_until_another_session_is_blocked()
+        return generate_tool_key_pair(kid=kid)
+
+    first_out, second_out = io.StringIO(), io.StringIO()
+
+    def first() -> None:
+        # With an active key, --if-missing alone would skip at once and never race.
+        call_command(
+            "engage_rotate_tool_key", if_missing=if_missing and not key_exists, stdout=first_out
+        )
+
+    def second() -> None:
+        if key_exists:
+            assert first_holds_the_lock.wait(timeout=10)
+        call_command("engage_rotate_tool_key", if_missing=if_missing, stdout=second_out)
+
+    with patch("engage.lti.tool_keys.generate_tool_key_pair", side_effect=slow_key_pair):
+        outcomes = race(first, second)
+
+    active = ToolKey.objects.get(is_active=True)
+    assert secret_store.decrypt(active.private_key_encrypted).startswith("-----BEGIN PRIVATE KEY")
+    assert not ToolKey.objects.filter(is_active=False).exclude(private_key_encrypted="").exists()
+    assert ToolKey.objects.count() == (2 if key_exists else 1)
+    output = first_out.getvalue() + second_out.getvalue()
+    assert f"Activated new LTI tool key: kid={active.kid}" in output
+    if if_missing:
+        assert outcomes == [None, None]
+        assert "Active LTI tool key already exists" in output
+    else:
+        [error] = [outcome for outcome in outcomes if outcome is not None]
+        assert isinstance(error, CommandError)
+        assert "Another rotation finished first" in str(error)
 
 
 def _doctor_output() -> str:
