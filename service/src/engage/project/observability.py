@@ -263,6 +263,9 @@ def _sentry_before_send(event: dict[str, Any], _hint: dict[str, Any]) -> dict[st
             req["url"] = scrub_sensitive_text(req["url"])
 
     # A log entry repeats its message in "formatted" and carries the arguments in "params".
+    if isinstance(event.get("logentry"), dict):
+        # A bare parameter has no name to recognise a secret by, and the log line repeats it anyway.
+        event["logentry"].pop("params", None)
     for section in ("extra", "tags", "contexts", "logentry"):
         if section in event:
             event[section] = _scrub_sentry_value(event[section])

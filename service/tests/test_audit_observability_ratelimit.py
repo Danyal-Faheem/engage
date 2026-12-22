@@ -829,12 +829,12 @@ def test_init_sentry_optional_and_before_send_scrubbing() -> None:
 
 
 def test_sentry_log_entries_tags_and_contexts_are_scrubbed() -> None:
-    """The formatted log line, its parameters, tags and contexts can all repeat a secret."""
+    """The log line, tags and contexts are scrubbed, and the raw log parameters are dropped."""
     event = {
         "logentry": {
             "message": "sent %s",
             "formatted": "sent token=SENSITIVE-2",
-            "params": ["token=SENSITIVE-3", "Bearer SENSITIVE-4", {"secret": "SENSITIVE-5"}, 7],
+            "params": ["token=SENSITIVE-3", "SENSITIVE-4 without a name", 7],
         },
         "tags": {"token": "SENSITIVE-1", "server": "web-1"},
         "contexts": {"lms": {"token": "SENSITIVE-6", "url": "/x?code=SENSITIVE-7", "page": 2}},
@@ -842,7 +842,7 @@ def test_sentry_log_entries_tags_and_contexts_are_scrubbed() -> None:
     sent = _sentry_before_send(event, {})
     assert "SENSITIVE" not in json.dumps(sent)
     assert sent["tags"]["server"] == "web-1"
-    assert sent["logentry"]["params"][3] == 7
+    assert set(sent["logentry"]) == {"message", "formatted"}
     assert sent["contexts"]["lms"]["page"] == 2
 
 
