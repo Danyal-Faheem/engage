@@ -1503,7 +1503,8 @@ def _report_csv_response(columns: list[str], rows: list[list[Any]], filename: st
 class CampusReportView(APIView):
     """Campus analytics for staff: totals, a series, clubs by activity and events by category.
 
-    ``?format=csv&table=series|clubs|categories`` downloads one table.
+    ``?format=csv&table=series|clubs|categories`` downloads one table. The clubs table has every
+    club with a check-in, and the JSON has the first 20.
     """
 
     permission_classes = [IsAuthenticated]
@@ -1532,7 +1533,7 @@ class CampusReportView(APIView):
             return Response(CampusReportSerializer(campus_report(window)).data)
         table = _report_table(request, CAMPUS_CSV_TABLES)
         _throttle_csv_export(request, self)
-        columns, rows = campus_csv_table(campus_report(window), table)
+        columns, rows = campus_csv_table(campus_report(window, every_row=True), table)
         return _report_csv_response(
             columns, rows, f"campus-{table}-{window.start}-{window.end}.csv"
         )
@@ -1541,7 +1542,8 @@ class CampusReportView(APIView):
 class OrganizationReportView(APIView):
     """Analytics for one club or course space, for its staff and its officers.
 
-    ``?format=csv&table=series|events`` downloads one table. Students and members get 403.
+    ``?format=csv&table=series|events`` downloads one table. The events table has every event, and
+    the JSON has the last 20. Students and members get 403.
     """
 
     permission_classes = [IsAuthenticated]
@@ -1576,7 +1578,8 @@ class OrganizationReportView(APIView):
             )
         table = _report_table(request, ORGANIZATION_CSV_TABLES)
         _throttle_csv_export(request, self)
-        columns, rows = organization_csv_table(organization_report(organization, window), table)
+        report = organization_report(organization, window, every_row=True)
+        columns, rows = organization_csv_table(report, table)
         slug = organization.slug
         return _report_csv_response(
             columns, rows, f"{slug}-{table}-{window.start}-{window.end}.csv"

@@ -192,8 +192,11 @@ export const ReportsPage: React.FC = () => {
             <h2 id="clubs-heading" className="text-heading text-text">
               Clubs by check-ins
             </h2>
+            <p className="text-small text-muted">
+              Up to 20 clubs are listed here. The CSV file has every club with a check-in.
+            </p>
             <DataTable<ClubRow>
-              caption="Clubs by check-ins, top 20"
+              caption="Clubs by check-ins"
               columns={[
                 { key: "name", header: "Club", cell: (row) => row.name, rowHeader: true },
                 {

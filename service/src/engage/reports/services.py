@@ -604,7 +604,7 @@ def _breakdown(rows: Sequence[tuple[str, int, dict[str, Any]]]) -> list[dict[str
     ]
 
 
-def campus_report(window: ReportWindow) -> dict[str, Any]:
+def campus_report(window: ReportWindow, *, every_row: bool = False) -> dict[str, Any]:
     """Build the campus report for a window.
 
     Totals and the series come from the rollups. Unique people, clubs by activity and events by
@@ -612,6 +612,7 @@ def campus_report(window: ReportWindow) -> dict[str, Any]:
 
     Args:
         window: The report window.
+        every_row: List every active club, for a CSV. Otherwise the list stops at ``TOP_CLUBS``.
 
     Returns:
         A dict shaped like ``CampusReportSerializer``.
@@ -644,7 +645,7 @@ def campus_report(window: ReportWindow) -> dict[str, Any]:
         .values("organization_id", "organization__name")
         .annotate(attendances=Sum("attendances"))
         .filter(attendances__gt=0)
-        .order_by("-attendances", "organization__name", "organization_id")[:TOP_CLUBS]
+        .order_by("organization_id")
     )
     clubs = _breakdown(
         [
@@ -690,17 +691,20 @@ def campus_report(window: ReportWindow) -> dict[str, Any]:
             {row["date"]: row for row in rows},
             ("active_members",),
         ),
-        "clubs_by_activity": clubs,
+        "clubs_by_activity": clubs if every_row else clubs[:TOP_CLUBS],
         "events_by_category": categories,
     }
 
 
-def organization_report(organization: Organization, window: ReportWindow) -> dict[str, Any]:
+def organization_report(
+    organization: Organization, window: ReportWindow, *, every_row: bool = False
+) -> dict[str, Any]:
     """Build the report for one organization. A course space is an organization too.
 
     Args:
         organization: The organization to report on.
         window: The report window.
+        every_row: List every event, for a CSV. Otherwise the list stops at ``RECENT_EVENTS``.
 
     Returns:
         A dict shaped like ``OrganizationReportSerializer``.
@@ -721,10 +725,9 @@ def organization_report(organization: Organization, window: ReportWindow) -> dic
             "date", flat=True
         )
     )
+    registrations = _counted_registrations(start, end).filter(event__organization=organization)
     per_user = (
-        _counted_registrations(start, end)
-        .filter(event__organization=organization)
-        .filter(ATTENDED)
+        registrations.filter(ATTENDED)
         .order_by()
         .values("user_id")
         .annotate(n=Count("event_id", distinct=True))
@@ -737,26 +740,20 @@ def organization_report(organization: Organization, window: ReportWindow) -> dic
     totals["unique_attendees"] = per_user.count()
     totals["repeat_attendees"] = per_user.filter(n__gte=2).count()
 
-    events = list(
-        Event.objects.filter(
-            organization=organization,
-            status=Event.Status.PUBLISHED,
-            starts_at__gte=start,
-            starts_at__lt=end,
-        )
+    events = (
+        _published_events_between(start, end)
+        .filter(organization=organization)
         .order_by("-starts_at", "id")
-        .values("id", "title", "starts_at")[:RECENT_EVENTS]
+        .values("id", "title", "starts_at")
     )
     per_event = {
         row["event_id"]: row
-        for row in _countable_registrations()
-        .filter(event_id__in=[event["id"] for event in events])
-        .order_by()
+        for row in registrations.order_by()
         .values("event_id")
         .annotate(rsvps=Count("id"), attendances=Count("id", filter=ATTENDED))
     }
     event_rows = []
-    for event in events:
+    for event in events if every_row else events[:RECENT_EVENTS]:
         counts = per_event.get(event["id"], {"rsvps": 0, "attendances": 0})
         event_rows.append(
             {

@@ -1,6 +1,6 @@
 /**
  * Reports for one club, for its officers and for campus staff: headline numbers, a members-over
- * time line chart, attendance for the last 20 events, and CSV downloads. Students and other
+ * time line chart, attendance for up to 20 events, and CSV downloads. Students and other
  * members never see it. The server enforces the same rule.
  */
 
@@ -52,7 +52,7 @@ const MEMBER_COLUMNS: DataTableColumn<ReportSeriesPoint>[] = [
   },
 ];
 
-/** The events table columns, built from the report's last 20 events. */
+/** The events table columns, one row per event of the report. */
 type EventRow = OrganizationReport["events"][number];
 const EVENT_COLUMNS: DataTableColumn<EventRow>[] = [
   { key: "title", header: "Event", cell: (row) => row.title, rowHeader: true },
@@ -206,7 +206,10 @@ export const ClubReportsPage: React.FC = () => {
             <h2 id="events-heading" className="text-heading text-text">
               Attendance per event
             </h2>
-            <p className="text-small text-muted">The last 20 events in this range.</p>
+            <p className="text-small text-muted">
+              Up to 20 events are listed here, newest first. The CSV file has every event in this
+              range.
+            </p>
             <DataTable
               caption="Attendance per event"
               columns={EVENT_COLUMNS}

@@ -28,6 +28,7 @@ from engage.organizations.services import (
     create_membership_for_staff,
     create_organization,
 )
+from engage.reports.models import OrgDailyStats
 from engage.reports.services import _breakdown, roll_up_day
 
 DAY = datetime.date(2026, 10, 5)
@@ -403,6 +404,62 @@ def test_csv_escapes_formulas_and_suppresses_small_counts(
     names = {row[0]: row[1] for row in rows[1:]}
     assert names['\'=HYPERLINK("x")'] == "6"
     assert names["Chess Club"] == names["Film Club"] == "Hidden"
+
+
+@pytest.mark.django_db
+def test_club_csv_has_every_club_and_the_screen_does_not_give_one_away(
+    api_client: APIClient, staff: User
+) -> None:
+    """21 active clubs, the last with 3 check-ins: the CSV has all 21 and the screen shows 20.
+
+    The 3 is not on the screen, but it hides the 11 above it in both. Otherwise the screen would
+    show the 11 that the CSV hides, and the total would give the 3 away.
+    """
+    counts = [*range(30, 10, -1), 3]
+    clubs = Organization.objects.bulk_create(
+        Organization(slug=f"club-{n:02}", name=f"Club {n:02}", kind=Organization.Kind.CLUB)
+        for n in range(1, 22)
+    )
+    OrgDailyStats.objects.bulk_create(
+        OrgDailyStats(organization=club, date=DAY, attendances=count)
+        for club, count in zip(clubs, counts, strict=True)
+    )
+    api_client.force_authenticate(user=staff)
+
+    screen = api_client.get(CAMPUS_URL, _window()).json()["clubs_by_activity"]
+    resp = api_client.get(CAMPUS_URL, _window(format="csv", table="clubs"))
+    rows = list(csv.reader(io.StringIO(resp.content.decode("utf-8"))))[1:]
+
+    assert [row[1] for row in rows] == [*map(str, range(30, 11, -1)), "Hidden", "Hidden"]
+    assert [row["name"] for row in screen] == [row[0] for row in rows[:20]]
+    assert [row["attendances"] for row in screen] == [*range(30, 11, -1), None]
+
+
+@pytest.mark.django_db
+def test_events_csv_has_every_event_and_the_screen_has_the_last_twenty(
+    api_client: APIClient, staff: User, other_club: Organization
+) -> None:
+    """22 events: the CSV has all of them, with the counts of the oldest one."""
+    first = DAY - datetime.timedelta(days=21)
+    for number in range(22):
+        _event_with_attendees(
+            staff,
+            other_club,
+            title=f"Film {number}",
+            attendees=[_user("early@campus.edu")] if number == 0 else [],
+            day=first + datetime.timedelta(days=number),
+        )
+    url = f"/api/v1/reports/organizations/{other_club.pk}/"
+    api_client.force_authenticate(user=staff)
+
+    screen = api_client.get(url, _window(**{"from": str(first)})).json()["events"]
+    resp = api_client.get(url, _window(**{"from": str(first)}, format="csv", table="events"))
+    rows = list(csv.reader(io.StringIO(resp.content.decode("utf-8"))))[1:]
+
+    assert [row[1] for row in rows] == [f"Film {number}" for number in range(21, -1, -1)]
+    assert [row["title"] for row in screen] == [row[1] for row in rows[:20]]
+    assert rows[-1][3:] == ["1", "1"]
+    assert rows[0][3:] == ["0", "0"]
 
 
 @pytest.mark.django_db
