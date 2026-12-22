@@ -29,6 +29,7 @@ from django.db.models import (
     When,
 )
 from django.utils import timezone
+from django.utils.text import slugify
 
 from engage.accounts.models import User
 from engage.accounts.services import lock_user_for_write
@@ -706,6 +707,64 @@ def update_organization(actor: User, organization: Organization, **changes: Any)
             changes={"member_chat_url": [previous_chat_url, locked.member_chat_url]},
         )
     return locked
+
+
+def slug_for_club_name(name: str) -> str:
+    """Make a web address from a club's name.
+
+    Args:
+        name: The club name.
+
+    Returns:
+        The slug, or an empty string for a name with no Latin letters or digits.
+    """
+    limit = Organization._meta.get_field("slug").max_length
+    return slugify(name)[:limit].strip("-")
+
+
+@transaction.atomic
+def import_organization(
+    actor: User, organization: Organization | None, fields: Mapping[str, str]
+) -> Organization:
+    """Create a club from another system, or write new values to one imported before.
+
+    No one is told. The rules for names and web addresses are those of a club application.
+
+    Args:
+        actor: Campus staff member who runs the import.
+        organization: The club to change, or None to create one.
+        fields: The values to write. A new club needs ``name``, and gets the default for each
+            field that is not here and a web address made from its name.
+
+    Returns:
+        The saved club.
+
+    Raises:
+        PermissionDenied: If the actor is not campus staff.
+        ValidationError: If a value is refused, or the name or web address is taken.
+    """
+    if not _is_staff(actor):
+        raise PermissionDenied("Only campus staff can import clubs.")
+    changes = dict(fields)
+    status = changes.pop("status", None)
+    if organization is None:
+        slug = changes.pop("slug", "") or slug_for_club_name(changes["name"])
+        if not slug:
+            raise ValidationError({"slug": "Give this club a web address, such as chess-club."})
+        _require_unique_name(changes["name"], slug, exclude_pk=None)
+        club = create_organization(actor, slug=slug, **changes)
+    else:
+        if changes.keys() & {"name", "slug"}:
+            _require_unique_name(
+                changes.get("name", organization.name),
+                changes.get("slug", organization.slug),
+                exclude_pk=organization.pk,
+            )
+        club = update_organization(actor, organization, **changes)
+    if status is not None and status != club.status:
+        club.status = status
+        club.save(update_fields=("status", "updated_at"))
+    return club
 
 
 @transaction.atomic
@@ -3306,18 +3365,20 @@ def _duplicate_name_message(name: str, slug: str, *, exclude_pk: uuid.UUID | Non
     Args:
         name: The proposed club name.
         slug: The proposed web address.
-        exclude_pk: An application to ignore, the one being edited.
+        exclude_pk: An application or club to ignore, the one being edited.
 
     Returns:
         A plain-language refusal, or None.
     """
+    clubs = Organization.objects.all()
     open_applications = OrganizationApplication.objects.filter(
         status__in=OrganizationApplication.OPEN_STATUSES
     )
     if exclude_pk is not None:
+        clubs = clubs.exclude(pk=exclude_pk)
         open_applications = open_applications.exclude(pk=exclude_pk)
     taken = (
-        Organization.objects.filter(Q(name__iexact=name) | Q(slug__iexact=slug)).exists()
+        clubs.filter(Q(name__iexact=name) | Q(slug__iexact=slug)).exists()
         or open_applications.filter(
             Q(proposed_name__iexact=name) | Q(proposed_slug__iexact=slug)
         ).exists()
@@ -3333,7 +3394,7 @@ def _require_unique_name(name: str, slug: str, *, exclude_pk: uuid.UUID | None) 
     Args:
         name: The proposed club name.
         slug: The proposed web address.
-        exclude_pk: An application to ignore, the one being edited.
+        exclude_pk: An application or club to ignore, the one being edited.
 
     Raises:
         ValidationError: If the name or web address is taken.

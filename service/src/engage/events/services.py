@@ -57,6 +57,7 @@ from .models import (
     EventQuestion,
     EventReview,
     EventSeries,
+    RecordSource,
     Registration,
     RegistrationAnswer,
 )
@@ -112,6 +113,7 @@ _LIVE_STATUSES: tuple[str, ...] = (
 
 # Frontend keypad length mirrors this in frontend/src/lib/checkin.ts; change both together.
 CHECKIN_PIN_LENGTH = 6
+UPCOMING_EVENT_REFUSAL = "Create upcoming events in Engage so members are notified."
 
 # What an officer sees when no usable ENGAGE_SECRETS_KEY is set on the server.
 CHECKIN_KEY_NEEDS_ADMIN = (
@@ -1078,6 +1080,51 @@ def create_event(
             required=question.get("required", False),
         )
     return event
+
+
+@transaction.atomic
+def import_past_event(
+    actor: User, organization: Organization, event: Event | None, fields: Mapping[str, Any]
+) -> Event:
+    """Record an event that another system ran, or write new values to one recorded before.
+
+    The event is published at once, because it is history. No one is told, and it gets no check-in
+    PIN. A club that is inactive or archived today can still have past events.
+
+    Args:
+        actor: Campus staff member who runs the import.
+        organization: The club that ran the event.
+        event: The imported event to change, or None to record a new one.
+        fields: The values to write. A new event needs ``title``, ``starts_at`` and ``ends_at``.
+
+    Returns:
+        The saved event.
+
+    Raises:
+        PermissionDenied: If the actor is not campus staff.
+        ValidationError: If a value is refused or the event has not ended yet.
+    """
+    if not _is_staff(actor):
+        raise PermissionDenied("Only campus staff can import events.")
+    if event is None:
+        locked = Event(
+            organization=organization,
+            creator=actor,
+            source=RecordSource.IMPORTED,
+            status=Event.Status.PUBLISHED,
+            audience=_audience_for(organization, None),
+            timezone=settings.TIME_ZONE,
+        )
+    else:
+        locked = Event.objects.select_for_update().get(pk=event.pk)
+        locked.calendar_sequence += 1
+    for field, value in fields.items():
+        setattr(locked, field, value)
+    locked.full_clean()
+    if locked.ends_at > timezone.now():
+        raise ValidationError({"ends_at": UPCOMING_EVENT_REFUSAL})
+    locked.save()
+    return locked
 
 
 def _transition_status(locked: Event, actor: User, requested: str, *, audience: str) -> None:
