@@ -111,10 +111,10 @@ const DocLink: React.FC<{ href: string; label: string; about: string }> = ({
     href={href}
     target="_blank"
     rel="noopener noreferrer"
+    aria-label={`${label}: ${about} (opens in a new tab)`}
     className="inline-flex min-h-11 items-center gap-1.5 text-body text-link hover:underline"
   >
     {label}
-    <span className="sr-only">: {about} (opens in a new tab)</span>
     <ExternalLink className="size-4" aria-hidden="true" />
   </a>
 );
@@ -386,15 +386,18 @@ const ChecklistRow: React.FC<ChecklistRowProps> = ({ item, isBusy, onMark, onUnd
           {!isDone && <DocLink href={item.doc_url} label="How to do this" about={item.title} />}
           {item.key === "email" && !isDone && <TestEmailButton />}
           {item.manual && item.state === "todo" && (
-            <Button variant="outline" onClick={onMark}>
+            <Button variant="outline" aria-label={`Mark as done: ${item.title}`} onClick={onMark}>
               Mark as done
-              <span className="sr-only">: {item.title}</span>
             </Button>
           )}
           {item.manual && isDone && (
-            <Button variant="tertiary" isLoading={isBusy} onClick={onUndo}>
+            <Button
+              variant="tertiary"
+              aria-label={`Undo: ${item.title}`}
+              isLoading={isBusy}
+              onClick={onUndo}
+            >
               Undo
-              <span className="sr-only">: {item.title}</span>
             </Button>
           )}
         </>
