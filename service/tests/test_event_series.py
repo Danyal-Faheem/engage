@@ -479,7 +479,7 @@ def test_widening_a_published_series_to_campus_sends_its_later_dates_to_review(
 
 @pytest.mark.django_db
 def test_widening_refuses_while_an_upcoming_published_date_is_not_detached(
-    settings: Any, officer: User, club: Organization
+    settings: Any, officer: User, club: Organization, clock: Callable[[datetime], None]
 ) -> None:
     """A published, shared date is reviewed under the per-date guard, so the widening is refused."""
     settings.ENGAGE_EVENT_APPROVAL = "campus_audience"

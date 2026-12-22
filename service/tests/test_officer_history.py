@@ -23,6 +23,12 @@ from engage.organizations.services import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _clock_in_fall(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hold the clock inside Fall 2026, so the fixed term dates never expire."""
+    monkeypatch.setattr("django.utils.timezone.now", lambda: datetime(2026, 10, 1, 12, tzinfo=UTC))
+
+
 @pytest.fixture
 def staff(db: Any) -> User:
     """Return a staff user who appoints and demotes officers."""
