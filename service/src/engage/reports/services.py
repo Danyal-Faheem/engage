@@ -4,14 +4,14 @@ Campus days are the days of ``settings.TIME_ZONE``. A day is the half-open inter
 local midnight to the next one, so the filters never depend on database time-zone support.
 Events count on their start day, and RSVPs and attendance count on the day of their event.
 
-Counts are small-number suppressed in the campus breakdowns: a count from 1 to 4 is returned as
-null, and so is the next smallest count when the total would give a small one away. Totals are not
-suppressed. Organization reports show exact counts, because only campus staff and that
-organization's managers read them, and those readers can already see each attendee in the
-organization's attendance export. Course spaces leave out learners who opted out of course signals
-(``share_course_signals``), in the rollups and in the live queries alike. A rollup keeps the
-choices as they were when it was last computed, and days older than ``REVISE_DAYS`` are not
-recomputed.
+Check-ins by club are small-number suppressed in the campus report: a count from 1 to 4 is returned
+as null, and so is the next smallest count when the total would give a small one away. Totals are
+not suppressed, and neither are events by category, which count events and not people. Organization
+reports show exact counts, because only campus staff and that organization's managers read them, and
+those readers can already see each attendee in the organization's attendance export. Course spaces
+leave out learners who opted out of course signals (``share_course_signals``), in the rollups and
+in the live queries alike. A rollup keeps the choices as they were when it was last computed, and
+days older than ``REVISE_DAYS`` are not recomputed.
 """
 
 from __future__ import annotations
@@ -121,8 +121,8 @@ def complete_days_end(today: date | None = None) -> date:
 def suppress_small_count(count: int) -> tuple[int | None, bool]:
     """Apply the small-number rule to one count that could identify a student.
 
-    Zero stays zero. A count from 1 to 4 becomes null and is flagged, so that a campus breakdown
-    cannot single out a student. Campus totals and organization reports do not use this rule.
+    Zero stays zero. A count from 1 to 4 becomes null and is flagged, so that the campus breakdown
+    by club cannot single out a student. Nothing else uses this rule.
 
     Args:
         count: The count to test.
@@ -658,27 +658,22 @@ def campus_report(window: ReportWindow, *, every_row: bool = False) -> dict[str,
             for club in club_activity
         ]
     )
-    category_labels = dict(Event.Category.choices)
-    category_counts = (
-        _published_events_between(start, end).order_by().values("category").annotate(n=Count("id"))
-    )
-    categories = _breakdown(
-        [
-            (
-                str(row["category"]),
-                row["n"],
-                {
-                    "category": row["category"],
-                    "label": category_labels.get(row["category"], "No category"),
-                },
-            )
-            for row in category_counts
-        ]
-    )
     for club in clubs:
         club["attendances"] = club.pop("value")
-    for category in categories:
-        category["events"] = category.pop("value")
+    category_labels = dict(Event.Category.choices)
+    # Published events, not people, so these counts are never suppressed.
+    categories = [
+        {
+            "category": row["category"],
+            "label": category_labels.get(row["category"], "No category"),
+            "events": row["n"],
+            "suppressed": False,
+        }
+        for row in _published_events_between(start, end)
+        .values("category")
+        .annotate(n=Count("id"))
+        .order_by("-n", "category")
+    ]
 
     return {
         "start": window.start,
@@ -893,8 +888,7 @@ def campus_csv_table(report: Mapping[str, Any], table: str) -> tuple[list[str], 
         ]
     if table == "categories":
         return ["category", "events"], [
-            [row["label"], _count_cell(row["events"], row["suppressed"])]
-            for row in report["events_by_category"]
+            [row["label"], row["events"]] for row in report["events_by_category"]
         ]
     raise ValueError(f"Unknown campus table: {table}")
 

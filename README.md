@@ -77,9 +77,9 @@ Open http://localhost:8000 and choose **Try as a student**, **Try as an officer*
 ### For staff and IT
 
 - **Approve clubs, renewals and events.** Staff review club applications and renewals, with a renewal grace period, and review events when approval is on. Three reports from active members hide an update until staff review it. Events and clubs are never hidden automatically.
-- **Read campus reports.** Reports are built from daily rollups, and campus breakdowns hide counts from 1 to 4. Attendance can be exported as CSV.
+- **Read campus reports.** Reports are built from daily rollups, and the campus breakdown by club hides counts from 1 to 4. Attendance can be exported as CSV.
 
-  ![Staff reports page on a 1280-pixel screen in the light theme, showing campus activity by day, with counts of 1 to 4 shown as fewer than 5](docs/images/reports-1280-light.png)
+  ![Staff reports page on a 1280-pixel screen in the light theme, showing campus activity by day and events by category](docs/images/reports-1280-light.png)
 
 - **Connect the LMS.** For Moodle, an administrator pastes an invite into the Connect page and presses Connect, with no shell needed. For Open edX, the Tutor plugin sets up the tool, sign-in and the demo course. Rosters sync every six hours by default, and a platform's membership change can queue an earlier sync.
 

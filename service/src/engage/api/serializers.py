@@ -2540,14 +2540,14 @@ class ClubActivitySerializer(serializers.Serializer[dict[str, Any]]):
 
 
 class EventCategoryCountSerializer(serializers.Serializer[dict[str, Any]]):
-    """One event category in the events-by-category breakdown. A suppressed count is null.
+    """One event category in the events-by-category breakdown, with its exact count.
 
-    It is from 1 to 4, or a larger count that would give a small one away. Nothing says which.
+    The count is of published events and not of people, so ``suppressed`` is always false.
     """
 
     category = serializers.CharField(allow_blank=True)
     label = serializers.CharField()  # type: ignore[assignment]
-    events = serializers.IntegerField(allow_null=True)
+    events = serializers.IntegerField()
     suppressed = serializers.BooleanField()
 
 

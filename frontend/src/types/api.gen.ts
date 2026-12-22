@@ -3513,14 +3513,14 @@ export interface components {
       expires_at: string;
     };
     /**
-     * @description One event category in the events-by-category breakdown. A suppressed count is null.
+     * @description One event category in the events-by-category breakdown, with its exact count.
      *
-     *     It is from 1 to 4, or a larger count that would give a small one away. Nothing says which.
+     *     The count is of published events and not of people, so ``suppressed`` is always false.
      */
     EventCategoryCount: {
       category: string;
       label: string;
-      events: number | null;
+      events: number;
       suppressed: boolean;
     };
     /**

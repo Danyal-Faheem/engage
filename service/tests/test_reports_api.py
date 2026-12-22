@@ -310,18 +310,6 @@ def test_zero_repeat_attendees_is_shown_as_zero(
     assert body["totals"]["repeat_attendees"] == 0
 
 
-@pytest.mark.django_db
-def test_category_breakdown_suppresses_small_counts(
-    api_client: APIClient, staff: User, club: Organization, rolled_up: None
-) -> None:
-    """A category with one to four events is shown as null."""
-    api_client.force_authenticate(user=staff)
-    body = api_client.get(CAMPUS_URL, _window()).json()
-    assert body["events_by_category"] == [
-        {"category": "workshop", "label": "Workshop", "events": None, "suppressed": True}
-    ]
-
-
 @pytest.mark.parametrize(
     ("counts", "visible"),
     [
@@ -346,10 +334,10 @@ def test_breakdown_hides_one_more_row_when_a_small_count_could_be_worked_out(
 
 
 @pytest.mark.django_db
-def test_events_by_category_does_not_give_away_the_hidden_categories(
+def test_events_by_category_shows_exact_small_counts(
     api_client: APIClient, staff: User, other_club: Organization
 ) -> None:
-    """17 events, 15 of them workshops: 17 - 15 = 2 would show that both other counts are 1."""
+    """The counts are of published events and not of people, so 1 is shown as 1."""
     for category, held in (
         (Event.Category.WORKSHOP, 15),
         (Event.Category.SOCIAL, 1),
@@ -364,19 +352,18 @@ def test_events_by_category_does_not_give_away_the_hidden_categories(
 
     body = api_client.get(CAMPUS_URL, _window()).json()
     assert body["totals"]["events_held"] == 17
-    assert [(row["label"], row["events"]) for row in body["events_by_category"]] == [
-        ("Social", None),
-        ("Speaker", None),
-        ("Workshop", None),
+    assert body["events_by_category"] == [
+        {"category": "workshop", "label": "Workshop", "events": 15, "suppressed": False},
+        {"category": "social", "label": "Social", "events": 1, "suppressed": False},
+        {"category": "speaker", "label": "Speaker", "events": 1, "suppressed": False},
     ]
 
     resp = api_client.get(CAMPUS_URL, _window(format="csv", table="categories"))
-    # The hidden 15 is not under 5, so the cells must not say so.
     assert list(csv.reader(io.StringIO(resp.content.decode("utf-8")))) == [
         ["category", "events"],
-        ["Social", "Hidden"],
-        ["Speaker", "Hidden"],
-        ["Workshop", "Hidden"],
+        ["Workshop", "15"],
+        ["Social", "1"],
+        ["Speaker", "1"],
     ]
 
 

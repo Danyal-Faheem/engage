@@ -85,12 +85,12 @@ export const ReportsPage: React.FC = () => {
       <header className="space-y-1">
         <h1 className="text-title text-text">Reports</h1>
         <p className="text-body text-muted">
-          Campus activity for complete days. Totals and daily figures are exact, because staff can
-          already see every roster.
+          Campus activity for complete days. Totals, daily figures and events by category are exact,
+          because staff can already open every event and roster.
         </p>
         <p className="text-body text-muted">
-          The breakdowns by club and by category hide counts of 1 to 4. If the total would give a
-          hidden count away, the next smallest count is hidden too.
+          The clubs by check-ins table hides counts of 1 to 4. If the total would give a hidden
+          count away, the next smallest count is hidden too.
         </p>
       </header>
 
@@ -172,7 +172,7 @@ export const ReportsPage: React.FC = () => {
               bars={data.events_by_category.map((row) => ({
                 label: row.label,
                 value: row.events,
-                valueText: formatCount(row.events, row.suppressed),
+                valueText: formatCount(row.events),
               }))}
               emptyText="No events in this range yet."
             />
@@ -183,7 +183,7 @@ export const ReportsPage: React.FC = () => {
                 {
                   key: "events",
                   header: "Events",
-                  cell: (row) => formatCount(row.events, row.suppressed),
+                  cell: (row) => formatCount(row.events),
                   align: "right",
                 },
               ]}

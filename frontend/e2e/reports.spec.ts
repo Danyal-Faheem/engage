@@ -58,8 +58,8 @@ test.describe("analytics reports", () => {
   test("staff read the campus report at phone and desktop widths", async ({ page }) => {
     await signInAs(page, "Admin", "/manage/reports");
     await expect(page.getByRole("heading", { level: 1, name: "Reports" })).toBeVisible();
-    await expect(page.getByText(/Totals and daily figures are exact/)).toBeVisible();
-    await expect(page.getByText(/hide counts of 1 to 4/)).toBeVisible();
+    await expect(page.getByText(/events by category are exact/)).toBeVisible();
+    await expect(page.getByText(/hides counts of 1 to 4/)).toBeVisible();
     await expect(page.getByRole("button", { name: "Last 90 days" })).toHaveAttribute(
       "aria-pressed",
       "false",

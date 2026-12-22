@@ -22,10 +22,13 @@ const REPORT: CampusReport = {
     active_members: 0,
   },
   series: [],
-  clubs_by_activity: [],
+  clubs_by_activity: [
+    { organization_id: "1", name: "Chess", attendances: null, suppressed: true },
+    { organization_id: "2", name: "Film", attendances: null, suppressed: true },
+  ],
   events_by_category: [
-    { category: "social", label: "Social", events: null, suppressed: true },
-    { category: "workshop", label: "Workshop", events: null, suppressed: true },
+    { category: "workshop", label: "Workshop", events: 15, suppressed: false },
+    { category: "social", label: "Social", events: 1, suppressed: false },
   ],
 };
 
@@ -38,10 +41,16 @@ describe("ReportsPage", () => {
     );
     renderWithProviders(<ReportsPage />);
 
-    expect(screen.getByText(/Totals and daily figures are exact/)).toBeInTheDocument();
-    expect(screen.getByText(/hide counts of 1 to 4/)).toBeInTheDocument();
-    const table = await screen.findByRole("table", { name: "Events by category" });
-    expect(table).toHaveTextContent("SocialHiddenWorkshopHidden");
+    expect(
+      screen.getByText(/Totals, daily figures and events by category are exact/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/The clubs by check-ins table hides counts of 1 to 4/),
+    ).toBeInTheDocument();
+    const categories = await screen.findByRole("table", { name: "Events by category" });
+    expect(categories).toHaveTextContent("Workshop15Social1");
+    const clubs = screen.getByRole("table", { name: "Clubs by check-ins" });
+    expect(clubs).toHaveTextContent("ChessHiddenFilmHidden");
     // One of the two is a larger count, so nothing on the page may call it under 5.
     expect(document.body).not.toHaveTextContent("<5");
   });
