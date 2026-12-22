@@ -9,7 +9,7 @@ description = "Engage campus platform web service"
 requires-python = ">=3.11,<3.12"
 license = { text = "GNU Affero General Public License v3.0 or later" }
 dependencies = [
-    "Django>=5.2,<5.3",
+    "Django>=5.2.20,<5.3",
     "PyLTI1p3==2.0.0",
     "authlib>=1.6.9,<2",
     "cryptography>=45",
@@ -20,7 +20,7 @@ dependencies = [
     "gunicorn>=23,<24",
     "icalendar>=6.1,<7",
     "lxml>=6.1,<7",
-    "pillow>=11,<12",
+    "pillow>=13,<14",
     "psycopg[binary]>=3.2,<4",
     "pyjwt>=2.9,<3",
     "python-dateutil>=2.9,<3",
