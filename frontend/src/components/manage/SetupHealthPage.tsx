@@ -468,7 +468,7 @@ const MarkDoneForm: React.FC<MarkDoneFormProps> = ({ error, isSaving, onCancel, 
         id={noteId}
         label="Note"
         optional
-        hint="For example, who looks after it. All campus staff can read it, so leave out passwords."
+        hint="For example, when you last checked it. All campus staff can read it, so leave out names and passwords."
       >
         {(a11y) => (
           <textarea
