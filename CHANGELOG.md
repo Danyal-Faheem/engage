@@ -26,6 +26,8 @@ This release contains security updates only. There are no feature changes.
 - Django 5.2.20, from 5.2.18.
 - certifi 2026.11.20, from 2026.7.22. It removes a certificate authority whose keys were compromised (CVE-2026-144304). Engage now requires a fixed version, so `pip` upgrades it as well.
 - urllib3 2.8.1, from 2.8.0. A very small compressed answer from an LMS or a login provider could use up the server's memory (CVE-2026-141413). The release fixes three more problems, CVE-2026-141412, CVE-2026-141414 and CVE-2026-141415. Engage now requires a fixed version, so `pip` upgrades it as well.
+- lxml 6.2.1, from 6.1.3. Engage reads SAML answers with it before it can tell who sent them. The new version corrects memory errors in the XML library that it includes. Engage now requires it, so `pip` upgrades it as well.
+- jwcrypto 1.6.4 (CVE-2026-142105) and PyYAML 6.0.5 (CVE-2026-142207). Both could be kept busy by crafted input. Engage gives them only data from an LMS that you registered and its own files.
 - The container image uses Python 3.11.18, from 3.11.11, on a current Debian 12. This brings OpenSSL fixes, and removes the same certificate authority from the image, where email over TLS still trusted it.
 - PostgreSQL 16.16, from 16.4, in Compose and the Tutor plugin.
 - oauthlib 4.0.1, from 4.0.0. Only the Tutor plugin's environment installs it.
