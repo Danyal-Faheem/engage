@@ -206,7 +206,7 @@ interface SeatRowProps {
 }
 
 /**
- * One seat: who, in which role at which club, and until when.
+ * One seat: who, in which role at which club, from which system, and until when.
  *
  * @param props - The seat and whether it is chosen.
  * @returns A checkbox with its label.
@@ -226,6 +226,7 @@ const SeatRow: React.FC<SeatRowProps> = ({ seat, isChosen, onChange }) => (
       </span>
       <span className="block text-small text-muted">
         {[
+          `From ${seat.source_label}`,
           seat.term_name,
           seat.ends_on ? `Ends ${formatDay(seat.ends_on)}` : "No end date",
           !seat.has_signed_in && "Not signed in yet",

@@ -51,10 +51,10 @@ describe("OfficerApprovalList", () => {
     const first = await screen.findByRole("checkbox", { name: /Person 1/ });
     expect(first).not.toBeChecked();
     expect(first).toHaveAccessibleName(
-      /^Person 1.*President, Chess Circle.*Spring 2027 · Ends 31 May 2027$/,
+      /^Person 1.*President, Chess Circle.*From CampusGroups · Spring 2027 · Ends 31 May 2027$/,
     );
     expect(screen.getByRole("checkbox", { name: /Person 2/ })).toHaveAccessibleName(
-      /^Person 2.*Officer, Chess Circle.*No end date · Not signed in yet$/,
+      /^Person 2.*Officer, Chess Circle.*From CampusGroups · No end date · Not signed in yet$/,
     );
     expect(screen.getByRole("button", { name: "Approve officers" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Decline" })).toBeDisabled();
