@@ -48,7 +48,7 @@ Open http://localhost:8000 and choose **Try as a student**, **Try as an officer*
 
   ![Club page on a 1280-pixel screen in the light theme, full page, as a member sees it: the meeting time, the Member badge, club updates, and the About section with a build log link and the group chat link](docs/images/club-page-1280-light.png)
 
-- **Keep an involvement record.** `/me/record` lists clubs, attended events and officer seats by term, with a print view. A learner can share a read-only link, up to five at a time. Badges appear there once a daily job awards them.
+- **Keep an involvement record.** `/me/record` lists clubs, attended events and officer seats by term, with a print view. A learner can share a read-only link, up to five at a time. It leaves out unlisted clubs and members-only events unless the learner includes them. Badges appear there once a daily job awards them.
 
   ![Involvement record on a 1280-pixel screen in the light theme, listing a badge and a learner's clubs and officer seats by term](docs/images/involvement-record-1280-light.png)
 
