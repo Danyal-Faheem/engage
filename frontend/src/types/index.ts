@@ -176,6 +176,10 @@ export interface Organization {
   is_officer?: boolean;
   /** Whether current authenticated user has administrative management privileges. */
   can_manage?: boolean;
+  /** Whether the viewer may appoint officers and end their seats. The server decides. */
+  can_appoint_officers?: boolean;
+  /** Only staff can appoint, because the club's primary contact seat is vacant. Managers only. */
+  needs_primary_contact?: boolean;
   /** Current user's membership state in this organization. */
   membership_status?: string | null;
   /** Whether the signed-in student follows this club without being a member. */
@@ -229,6 +233,18 @@ export type OfficerPositionWrite = components["schemas"]["OfficerPositionWrite"]
 
 /** Fields that change an officer position. Every field is optional. */
 export type OfficerPositionEdit = components["schemas"]["PatchedOfficerPositionEdit"];
+
+/** The seat an appointment gives: a club position or a title, with an optional term and last day. */
+export interface OfficerAppointment {
+  /** The club position to fill, or null for a seat with only a title. */
+  positionId: string | null;
+  /** Title for a seat without a position. Ignored when a position is chosen. */
+  title: string;
+  /** The academic term the seat belongs to, or null for none. */
+  termId: string | null;
+  /** Last day (YYYY-MM-DD), or null to end with the term, or never when there is no term. */
+  endsOn: string | null;
+}
 
 /** Fields that an author may change after posting. The audience is fixed at posting. */
 export interface AnnouncementEdit {

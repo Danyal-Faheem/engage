@@ -169,3 +169,77 @@ describe("api.organizations.reactivate", () => {
     expect(init.method).toBe("POST");
   });
 });
+
+describe("officer seats", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** Answers every request with an empty object and returns the mock, to read what was sent. */
+  function stubFetch() {
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(
+        async () =>
+          new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+
+  it("appoints to a position with a term and an end date", async () => {
+    const fetchMock = stubFetch();
+
+    await api.organizations.appointOfficer("chess-club", "member-1", {
+      positionId: "position-1",
+      title: "",
+      termId: "term-1",
+      endsOn: "2027-05-31",
+    });
+
+    const [path, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(path).toBe("/api/v1/organizations/chess-club/appoint-officer/");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({
+      membership_id: "member-1",
+      position: "position-1",
+      officer_title: "",
+      term: "term-1",
+      ends_on: "2027-05-31",
+    });
+  });
+
+  it("sends a title only for a seat without a position, because the server refuses both", async () => {
+    const fetchMock = stubFetch();
+    const seat = { title: "Webmaster", termId: null, endsOn: null };
+
+    await api.organizations.appointOfficer("chess-club", "member-1", { ...seat, positionId: null });
+    await api.organizations.appointOfficer("chess-club", "member-1", { ...seat, positionId: "p1" });
+
+    const titles = fetchMock.mock.calls.map(
+      ([, init]) => JSON.parse(String((init as RequestInit).body)).officer_title,
+    );
+    expect(titles).toEqual(["Webmaster", ""]);
+  });
+
+  it("ends a seat by membership", async () => {
+    const fetchMock = stubFetch();
+
+    await api.organizations.endOfficerSeat("chess-club", "member-1");
+
+    const [path, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(path).toBe("/api/v1/organizations/chess-club/remove-officer/");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({ membership_id: "member-1" });
+  });
+
+  it("escapes the member search text", async () => {
+    const fetchMock = stubFetch();
+
+    await api.organizations.getMembers("chess-club", undefined, "sam+club@campus.edu");
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      "/api/v1/organizations/chess-club/members/?search=sam%2Bclub%40campus.edu",
+    );
+  });
+});

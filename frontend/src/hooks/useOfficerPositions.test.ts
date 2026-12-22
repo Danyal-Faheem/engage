@@ -1,3 +1,4 @@
+import { QueryClient } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const getOfficerPositions = vi.fn();
@@ -10,7 +11,9 @@ vi.mock("../lib/api", () => ({
   },
 }));
 
-const { officerPositionsQueryOptions } = await import("./useOfficerPositions");
+const { invalidateOfficerQueries, officerPositionsQueryOptions } = await import(
+  "./useOfficerPositions"
+);
 
 describe("officerPositionsQueryOptions", () => {
   beforeEach(() => {
@@ -34,5 +37,26 @@ describe("officerPositionsQueryOptions", () => {
   it("does not request positions before the club is known", () => {
     expect(officerPositionsQueryOptions(null).enabled).toBe(false);
     expect(officerPositionsQueryOptions(undefined).enabled).toBe(false);
+  });
+});
+
+describe("invalidateOfficerQueries", () => {
+  it("refreshes the club, its positions and members, and who the viewer is", () => {
+    const queryClient = new QueryClient();
+    const changed = [
+      ["organizations", "detail", "robotics"],
+      ["organizations", "positions", "club-1"],
+      ["organizations", "members", "robotics", { status: undefined, search: undefined }],
+      ["involvement"],
+      ["auth", "me"],
+    ];
+    for (const queryKey of [...changed, ["terms"]]) queryClient.setQueryData(queryKey, []);
+
+    invalidateOfficerQueries(queryClient);
+
+    for (const queryKey of changed) {
+      expect(queryClient.getQueryState(queryKey)?.isInvalidated).toBe(true);
+    }
+    expect(queryClient.getQueryState(["terms"])?.isInvalidated).toBe(false);
   });
 });

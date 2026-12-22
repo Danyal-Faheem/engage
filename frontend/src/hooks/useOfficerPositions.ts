@@ -3,9 +3,15 @@
  * the club's officer list too, because a rename changes the title shown beside each officer.
  */
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
-import type { OfficerPosition, OfficerPositionEdit, OfficerPositionWrite } from "../types";
+import type {
+  Membership,
+  OfficerAppointment,
+  OfficerPosition,
+  OfficerPositionEdit,
+  OfficerPositionWrite,
+} from "../types";
 
 /** Query key prefix shared by every position list. */
 const POSITIONS_KEY = ["organizations", "positions"] as const;
@@ -80,5 +86,46 @@ export function useDeleteOfficerPosition(orgId: string) {
   return useMutation<void, Error, string>({
     mutationFn: (id) => api.organizations.deleteOfficerPosition(orgId, id),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: POSITIONS_KEY }),
+  });
+}
+
+/**
+ * Refreshes everything an officer change touches: the club, its members and positions, the
+ * involvement page, and the signed-in user's own list of clubs they manage.
+ *
+ * @param queryClient - The client to invalidate queries on.
+ */
+export function invalidateOfficerQueries(queryClient: QueryClient): void {
+  queryClient.invalidateQueries({ queryKey: ["organizations"] });
+  queryClient.invalidateQueries({ queryKey: ["involvement"] });
+  queryClient.invalidateQueries({ queryKey: ["auth", "me"] });
+}
+
+/**
+ * Appoints a member to an officer seat.
+ *
+ * @param orgId - Organization id.
+ * @returns Mutation taking the membership id and the seat's details.
+ */
+export function useAppointOfficer(orgId: string) {
+  const queryClient = useQueryClient();
+  return useMutation<Membership, Error, { membershipId: string } & OfficerAppointment>({
+    mutationFn: ({ membershipId, ...appointment }) =>
+      api.organizations.appointOfficer(orgId, membershipId, appointment),
+    onSuccess: () => invalidateOfficerQueries(queryClient),
+  });
+}
+
+/**
+ * Ends an officer's seat. They stay a member of the club.
+ *
+ * @param orgId - Organization id.
+ * @returns Mutation taking the officer's membership id.
+ */
+export function useEndOfficerSeat(orgId: string) {
+  const queryClient = useQueryClient();
+  return useMutation<Membership, Error, string>({
+    mutationFn: (membershipId) => api.organizations.endOfficerSeat(orgId, membershipId),
+    onSuccess: () => invalidateOfficerQueries(queryClient),
   });
 }

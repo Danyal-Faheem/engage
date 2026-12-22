@@ -54,6 +54,7 @@ import type {
   MyInvolvementData,
   NotificationPreferenceChange,
   NotificationPreferencesResponse,
+  OfficerAppointment,
   OfficerPosition,
   OfficerPositionEdit,
   OfficerPositionWrite,
@@ -532,9 +533,23 @@ export const api = {
       return request<Organization>(`/api/v1/organizations/${idOrSlug}/${qs}`);
     },
 
-    getMembers: async (idOrSlug: string, status?: string): Promise<PublicMember[]> => {
+    /**
+     * Lists a club's members.
+     *
+     * @param idOrSlug - Club UUID or slug.
+     * @param status - Membership state to list, for managers. The default is active members.
+     * @param search - Text to find in names, and in email addresses for managers. The server
+     *   ignores fewer than 2 characters.
+     * @returns The matching members.
+     */
+    getMembers: async (
+      idOrSlug: string,
+      status?: string,
+      search?: string,
+    ): Promise<PublicMember[]> => {
       const query = new URLSearchParams();
       if (status) query.set("status", status);
+      if (search) query.set("search", search);
       const qs = query.toString() ? `?${query.toString()}` : "";
       return request<PublicMember[]>(`/api/v1/organizations/${idOrSlug}/members/${qs}`);
     },
@@ -643,6 +658,47 @@ export const api = {
       });
     },
 
+    /**
+     * Makes an active member an officer, or moves an officer to another seat. For campus staff,
+     * and for the club's primary contact when the campus setting allows it.
+     *
+     * @param idOrSlug - Club UUID or slug.
+     * @param membershipId - Membership UUID of the person to appoint.
+     * @param appointment - The seat: a position or a title, with an optional term and last day.
+     * @returns The updated membership.
+     */
+    appointOfficer: async (
+      idOrSlug: string,
+      membershipId: string,
+      { positionId, title, termId, endsOn }: OfficerAppointment,
+    ): Promise<Membership> => {
+      return request<Membership>(`/api/v1/organizations/${idOrSlug}/appoint-officer/`, {
+        method: "POST",
+        body: JSON.stringify({
+          membership_id: membershipId,
+          position: positionId,
+          // A position brings its own title, and the server refuses both together.
+          officer_title: positionId ? "" : title,
+          term: termId,
+          ends_on: endsOn,
+        }),
+      });
+    },
+
+    /**
+     * Ends an officer's seat. They stay a member, and the seat stays on their record.
+     *
+     * @param idOrSlug - Club UUID or slug.
+     * @param membershipId - Membership UUID of the officer.
+     * @returns The updated membership.
+     */
+    endOfficerSeat: async (idOrSlug: string, membershipId: string): Promise<Membership> => {
+      return request<Membership>(`/api/v1/organizations/${idOrSlug}/remove-officer/`, {
+        method: "POST",
+        body: JSON.stringify({ membership_id: membershipId }),
+      });
+    },
+
     join: async (idOrSlug: string): Promise<Membership> => {
       return request<Membership>(`/api/v1/organizations/${idOrSlug}/join/`, { method: "POST" });
     },
@@ -697,16 +753,14 @@ export const api = {
 
     updateMemberStatus: async (
       idOrSlug: string,
-      action: "approve" | "decline" | "remove" | "restore" | "appoint_officer" | "remove_officer",
-      payload: { userId?: string; membershipId?: string; title?: string },
+      action: "approve" | "decline" | "remove" | "restore",
+      payload: { userId?: string; membershipId?: string },
     ): Promise<Membership> => {
       const actionMap: Record<string, string> = {
         approve: "approve-membership",
         decline: "decline-membership",
         remove: "remove-member",
         restore: "restore-membership",
-        appoint_officer: "appoint-officer",
-        remove_officer: "remove-officer",
       };
       const pathSuffix = actionMap[action] ?? action;
       return request<Membership>(`/api/v1/organizations/${idOrSlug}/${pathSuffix}/`, {
@@ -714,8 +768,6 @@ export const api = {
         body: JSON.stringify({
           user_id: payload.userId,
           membership_id: payload.membershipId,
-          title: payload.title,
-          ...(action === "appoint_officer" ? { officer_title: payload.title } : {}),
         }),
       });
     },

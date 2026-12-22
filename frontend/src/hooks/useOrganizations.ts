@@ -91,13 +91,15 @@ export function useOrganization(slugOrId?: string | null, context?: string) {
  *
  * @param slugOrId - Organization slug or UUID.
  * @param status - Optional membership status filter (e.g. 'active', 'pending', 'removed').
+ * @param search - Optional search text. The previous matches stay on screen while new ones load.
  */
-export function useOrganizationMembers(slugOrId?: string | null, status?: string) {
+export function useOrganizationMembers(slugOrId?: string | null, status?: string, search?: string) {
   return useQuery<PublicMember[]>({
-    queryKey: ["organizations", "members", slugOrId, { status }],
+    queryKey: ["organizations", "members", slugOrId, { status, search }],
     queryFn: () =>
-      slugOrId ? api.organizations.getMembers(slugOrId, status) : Promise.resolve([]),
+      slugOrId ? api.organizations.getMembers(slugOrId, status, search) : Promise.resolve([]),
     enabled: Boolean(slugOrId),
+    placeholderData: search ? keepPreviousData : undefined,
   });
 }
 
@@ -287,20 +289,20 @@ export function useReactivateOrganization() {
  */
 export interface UpdateMemberStatusParams {
   orgId: string;
-  action: "approve" | "decline" | "remove" | "restore" | "appoint_officer" | "remove_officer";
+  action: "approve" | "decline" | "remove" | "restore";
   userId?: string;
   membershipId?: string;
-  title?: string;
 }
 
 /**
- * Mutation hook for managing membership intake and roles.
+ * Mutation hook for managing membership intake. Officer seats have their own hooks in
+ * `useOfficerPositions`.
  */
 export function useUpdateMemberStatus() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ orgId, action, userId, membershipId, title }: UpdateMemberStatusParams) =>
-      api.organizations.updateMemberStatus(orgId, action, { userId, membershipId, title }),
+    mutationFn: ({ orgId, action, userId, membershipId }: UpdateMemberStatusParams) =>
+      api.organizations.updateMemberStatus(orgId, action, { userId, membershipId }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["organizations"] });
       queryClient.invalidateQueries({ queryKey: ["involvement"] });
