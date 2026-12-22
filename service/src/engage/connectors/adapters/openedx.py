@@ -19,8 +19,8 @@ Platform Findings & Architecture Notes (Open edX Tutor 22 / Verawood):
      for everything else. JWT is the default because it is the Open edX DRF default, so a view
      that does not override authentication accepts it. Teams is the one view that opts out.
    - Each token type has its own cache entry and its own refresh. A 401 refreshes only the
-     token type that was refused. Tokens live in the Django cache and are never written to
-     the database.
+     token type that was refused. Tokens live in the Django cache until they expire. The
+     default production cache is a database table.
 
 2. Courses API:
    - Metadata endpoint: `GET /api/courses/v1/courses/{course_key}`. Returns 404 if not found.

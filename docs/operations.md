@@ -104,12 +104,19 @@ Roster requests of the Open edX, Moodle and Canvas connectors follow these rules
 - **What the form accepts:** a host name with a dot, `localhost` or an IP address. It refuses a one-word name such as `http://lms:8000`. Do not put a user name or password in the URL, or a dot at the end of the host name.
 - **Redirects are refused.** Enter the final address of the LMS.
 - **Proxies are ignored.** Connectors connect directly, also when `HTTPS_PROXY` is set. An LMS that is reachable only through a proxy cannot be synced. When direct access works, add the LMS host to `NO_PROXY` to clear the doctor's warning.
-- **Private certificate authority:** set `REQUESTS_CA_BUNDLE` to a bundle that contains it.
+- **Private certificate authority:** set `REQUESTS_CA_BUNDLE` to a bundle that contains it. The bundle replaces the public list, so include the public authorities too if any LMS uses one.
 - **Limits:** 3 seconds to connect, 20 seconds for each read and 33 seconds for a whole request. A request that fails this way is tried four times. Compressed responses are refused.
 
 A refused sync job says what to change in its *Error detail*, for example "The LMS address is private. Set the internal URL on this connector."
 
-LTI Advantage (NRPS) connectors have no internal URL. They use the token and roster URLs of their LTI registration.
+LTI Advantage (NRPS) connectors and grade passback have no internal URL. They use the token and service URLs of their LTI registration, which must be `https://` outside `DJANGO_DEBUG`. The other rules depend on where the registration came from:
+
+| LTI registration | Private address | Whole request |
+|---|---|---|
+| Entered by staff in the admin | Allowed, because staff chose the URLs. Link-local addresses are refused. | 30 seconds |
+| Dynamic Registration | Refused | 20 seconds |
+
+For both, redirects are refused, proxies are ignored and `REQUESTS_CA_BUNDLE` applies.
 
 ### Running the Worker & Sync
 

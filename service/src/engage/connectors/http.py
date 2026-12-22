@@ -501,7 +501,8 @@ class ConnectorHttpClient:
     ) -> str:
         """Retrieve the cached token of one type, or fetch and cache a new one.
 
-        Tokens live only in the Django cache. They are never written to the database.
+        Tokens live only in the Django cache, until they expire. The default production cache is a
+        database table, so a database dump can contain them.
 
         Args:
             token_type: "bearer" or "jwt".
