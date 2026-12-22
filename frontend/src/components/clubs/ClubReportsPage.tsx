@@ -54,16 +54,17 @@ const PEOPLE_WORDS = {
 };
 
 /**
- * Counts imported history, such as "3 events and 45 check-ins".
+ * Counts imported history, such as "3 events and 45 attendance records". They are not called
+ * check-ins, because Engage did not check anybody in.
  *
- * @param history - The imported events and check-ins in the range.
- * @returns The counts in words. Check-ins are left out when there are none.
+ * @param history - The imported events and attendance in the range.
+ * @returns The counts in words. Attendance is left out when there is none.
  */
 function importedHistoryText(history: OrganizationReport["imported_history"]): string {
   const { events, attendances } = history;
   const text = `${formatCount(events)} imported ${pluralize(events, "event")}`;
   return attendances > 0
-    ? `${text} and ${formatCount(attendances)} imported ${pluralize(attendances, "check-in")}`
+    ? `${text} and ${formatCount(attendances)} imported ${pluralize(attendances, "attendance record")}`
     : text;
 }
 

@@ -48,8 +48,8 @@ A file never makes anyone an officer. A person with the role officer joins as a 
 
 ## Where imported history does not count
 
-- **Reports** leave out imported events, attendance and memberships from the figures about activity. Imported members do count as active members. A club's report says how many imported events and check-ins it has.
-- **Badges:** imported check-ins earn none, and an imported membership or officer seat counts only for terms that start after the import. `ENGAGE_IMPORT_COUNTS_FOR_BADGES` changes both.
+- **Reports** leave out imported events, attendance and memberships from the figures about activity. Imported members do count as active members. A club's report says how many imported events and attendance records it has.
+- **Badges:** imported attendance earns none, and an imported membership or officer seat counts only for terms that start after the import. `ENGAGE_IMPORT_COUNTS_FOR_BADGES` changes both.
 - **Feedback:** nobody can rate an imported event.
 - **Course spaces:** an import never puts anyone in one.
 
