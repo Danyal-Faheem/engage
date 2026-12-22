@@ -1,0 +1,321 @@
+import { act, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { IMPORT_POLL_MS } from "../../../hooks/useImports";
+import { IMPORT_CHOICES, makeBatch } from "../../../test/imports";
+import { renderWithProviders } from "../../../test/render";
+import type { ImportBatch, ImportRow } from "../../../types";
+import { ImportBatchPage } from "./ImportBatchPage";
+
+/** What the server has, what it refuses, and the requests that the page sent. */
+let batch: ImportBatch;
+let rows: ImportRow[];
+let refusal: { status: number; body: unknown } | null;
+let requests: { method: string; path: string; body: unknown }[];
+
+/** The status that a step leads to. */
+const AFTER_STEP: Record<string, Partial<ImportBatch>> = {
+  mapping: { status: "validating", validated_at: null },
+  apply: { status: "applying", error_message: "" },
+  reread: { status: "reading", error_message: "" },
+  cancel: { status: "cancelled" },
+};
+
+function stubApi(): void {
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+    const { pathname, search } = new URL(url, "http://engage.test");
+    const method = init.method ?? "GET";
+    const path = `${pathname}${search}`.replace("/api/v1/imports/", "");
+    requests.push({ method, path, body: init.body ? JSON.parse(String(init.body)) : null });
+    if (refusal && (method !== "GET" || refusal.status >= 500)) {
+      return Response.json(refusal.body, { status: refusal.status });
+    }
+    if (path === "choices/") return Response.json(IMPORT_CHOICES);
+    if (path.startsWith("seats/")) return Response.json({ count: 0, next: null, results: [] });
+    if (path.includes("/rows/")) {
+      return Response.json({ count: rows.length, next: null, results: rows });
+    }
+    if (method !== "GET") {
+      const step = path.split("/")[1] ?? "";
+      batch = { ...batch, ...AFTER_STEP[step] };
+      return Response.json(batch, { status: 202 });
+    }
+    return Response.json(batch);
+  });
+}
+
+function open(extra: Partial<ImportBatch>): void {
+  batch = makeBatch(extra);
+  renderWithProviders(<ImportBatchPage batchId="batch-1" />);
+}
+
+/** The requests that change something, as "METHOD path". */
+function writes(): string[] {
+  return requests.filter(({ method }) => method !== "GET").map((r) => `${r.method} ${r.path}`);
+}
+
+/** How often the page asked for the import itself. */
+function polls(): number {
+  return requests.filter(({ path }) => path === "batch-1/").length;
+}
+
+beforeEach(() => {
+  requests = [];
+  refusal = null;
+  rows = [
+    {
+      row_number: 4,
+      action: "error",
+      values: { source_id: "club-103" },
+      errors: [{ field: "name", code: "required", message: "This field is required." }],
+      applied_at: null,
+    },
+  ];
+  stubApi();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("choosing the columns", () => {
+  const uploaded = { status: "uploaded", validated_at: null, counts: {} } as const;
+
+  it("fills in the suggestion and sends the columns, with the ones that are left out", async () => {
+    open(uploaded);
+
+    expect(await screen.findByLabelText("Club ID")).toHaveValue("source_id");
+    expect(screen.getByLabelText("Club name")).toHaveValue("name");
+    expect(screen.getByLabelText("Founded")).toHaveValue("");
+    await userEvent.click(screen.getByRole("button", { name: "Check the rows" }));
+
+    expect(await screen.findByText("Checking the rows")).toBeVisible();
+    expect(requests.find(({ method }) => method === "PUT")).toMatchObject({
+      path: "batch-1/mapping/",
+      body: { mapping: { "Club ID": "source_id", "Club name": "name", Founded: "" } },
+    });
+  });
+
+  it("names the needed fields without a column, and sends nothing", async () => {
+    open({ ...uploaded, mapping: { "Club ID": "source_id" } });
+
+    await userEvent.click(await screen.findByRole("button", { name: "Check the rows" }));
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Fix 1 field to continue");
+    expect(alert).toHaveTextContent("Name (name): Choose a column for it.");
+    const needed = within(screen.getByRole("region", { name: "Needed fields" }));
+    expect(needed.getByText(/Name \(name\): no column chosen/).closest("li")).toHaveFocus();
+    expect(writes()).toEqual([]);
+
+    await userEvent.selectOptions(screen.getByLabelText("Club name"), "name");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(needed.getByText("Club name")).toBeVisible();
+  });
+
+  it("puts the message at the second column when two have the same field", async () => {
+    open(uploaded);
+
+    await userEvent.selectOptions(await screen.findByLabelText("Founded"), "name");
+    await userEvent.click(screen.getByRole("button", { name: "Check the rows" }));
+
+    const founded = screen.getByLabelText("Founded");
+    expect(founded).toHaveFocus();
+    expect(founded).toHaveAccessibleDescription(
+      'The column "Club name" has this field too. Choose another field for one of them.',
+    );
+    expect(screen.getByLabelText("Club name")).toBeValid();
+    expect(writes()).toEqual([]);
+  });
+
+  it("asks before it cancels, and does not check the rows", async () => {
+    open(uploaded);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Cancel import" }));
+    const dialog = screen.getByRole("dialog", { name: "Cancel this import?" });
+    expect(dialog).toHaveTextContent("Nothing was imported");
+    expect(writes()).toEqual([]);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel import" }));
+
+    expect(await screen.findByText("Nothing was imported from this file")).toBeVisible();
+    expect(writes()).toEqual(["POST batch-1/cancel/"]);
+  });
+
+  it("shows why the server refused the columns", async () => {
+    refusal = { status: 400, body: { mapping: ["One of these fields does not exist."] } };
+    open(uploaded);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Check the rows" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "One of these fields does not exist.",
+    );
+  });
+});
+
+describe("the steps of an import", () => {
+  it("asks for the state only while a job runs, and goes on by itself", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    open({ status: "validating", validated_at: null, counts: {} });
+    expect(await screen.findByText("Checking the rows")).toBeVisible();
+
+    const before = polls();
+    await act(() => vi.advanceTimersByTimeAsync(IMPORT_POLL_MS));
+    expect(polls()).toBe(before + 1);
+
+    batch = makeBatch();
+    await act(() => vi.advanceTimersByTimeAsync(IMPORT_POLL_MS));
+    expect(await screen.findByRole("heading", { name: "Review the rows" })).toBeVisible();
+    const after = polls();
+    await act(() => vi.advanceTimersByTimeAsync(IMPORT_POLL_MS * 5));
+    expect(polls()).toBe(after);
+  });
+
+  it("stops asking after a failed request, and asks again on request", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    open({ status: "applying" });
+    expect(await screen.findByText("Importing")).toBeVisible();
+
+    refusal = { status: 503, body: { detail: "Down." } };
+    await act(() => vi.advanceTimersByTimeAsync(IMPORT_POLL_MS));
+    expect(await screen.findByText("This page could not update")).toBeVisible();
+    const failed = polls();
+    await act(() => vi.advanceTimersByTimeAsync(IMPORT_POLL_MS * 5));
+    expect(polls()).toBe(failed);
+
+    refusal = null;
+    batch = makeBatch({ status: "applied", applied_at: "2026-10-05T11:00:00Z" });
+    await userEvent
+      .setup({ advanceTimers: vi.advanceTimersByTime })
+      .click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("2 created, 1 error")).toBeVisible();
+  });
+
+  it("shows the errors first, by the column names of the file, and applies after a question", async () => {
+    open({});
+
+    expect(await screen.findByText(/2 to create, 1 error\. Nothing is imported/)).toBeVisible();
+    expect(await screen.findByText("Row 4")).toBeVisible();
+    expect(screen.getByText("Club name:")).toBeVisible();
+    expect(requests.at(-1)?.path).toBe("batch-1/rows/?page=1&action=error");
+    await userEvent.selectOptions(screen.getByLabelText("Show"), "create");
+    await waitFor(() => expect(requests.at(-1)?.path).toBe("batch-1/rows/?page=1&action=create"));
+
+    await userEvent.click(screen.getByRole("button", { name: "Apply import" }));
+    const dialog = screen.getByRole("dialog", { name: "Import clubs?" });
+    expect(dialog).toHaveTextContent("This creates 2 clubs.");
+    expect(dialog).toHaveTextContent("An import cannot be undone.");
+    expect(writes()).toEqual([]);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Apply import" }));
+
+    expect(await screen.findByText("Importing")).toBeVisible();
+    expect(writes()).toEqual(["POST batch-1/apply/"]);
+    expect(screen.queryByRole("button", { name: "Cancel import" })).toBeNull();
+  });
+
+  it("offers no import when every row has an error", async () => {
+    open({ counts: { create: 0, error: 3 } });
+
+    expect(await screen.findByText(/there is nothing to import/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Apply import" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Upload a corrected file" })).toBeVisible();
+  });
+
+  it("goes back from the columns to the review", async () => {
+    open({});
+
+    await userEvent.click(await screen.findByRole("button", { name: "Change the columns" }));
+    expect(await screen.findByLabelText("Club ID")).toHaveValue("source_id");
+    await userEvent.click(screen.getByRole("button", { name: "Back to the review" }));
+
+    expect(screen.getByRole("heading", { name: "Review the rows" })).toBeVisible();
+    expect(writes()).toEqual([]);
+  });
+
+  it("says that the rows were deleted when an old import is opened", async () => {
+    open({ status: "applied", headers: [], mapping: {} });
+
+    expect(await screen.findByText("2 created, 1 error")).toBeVisible();
+    expect(screen.getByText(/The rows of this import were deleted/)).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Rows" })).toBeNull();
+  });
+});
+
+describe("a failed import", () => {
+  it("reads a file again, and offers only a new upload once the file is gone", async () => {
+    open({
+      status: "failed",
+      headers: [],
+      mapping: {},
+      counts: {},
+      validated_at: null,
+      error_message: "The file could not be read because of a technical problem. Try again.",
+    });
+    expect(await screen.findByText(/because of a technical problem/)).toBeVisible();
+
+    refusal = {
+      status: 400,
+      body: ["The data of this import was deleted. Upload the file again."],
+    };
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(/The data of this import was deleted/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Upload a corrected file" })).toBeVisible();
+    expect(writes()).toEqual(["POST batch-1/reread/"]);
+  });
+
+  it("keeps the columns when the check failed, so the rows can be checked again", async () => {
+    open({
+      status: "failed",
+      validated_at: null,
+      counts: {},
+      error_message: "The rows could not be checked because of a technical problem. Try again.",
+    });
+
+    expect(await screen.findByText("The rows were not checked")).toBeVisible();
+    expect(await screen.findByLabelText("Club ID")).toHaveValue("source_id");
+    await userEvent.click(screen.getByRole("button", { name: "Check the rows" }));
+    expect(await screen.findByText("Checking the rows")).toBeVisible();
+  });
+
+  it("goes on where the import stopped, without another question", async () => {
+    rows = [
+      { row_number: 2, action: "create", values: { name: "Chess" }, errors: [], applied_at: "x" },
+      { row_number: 3, action: "create", values: { name: "Film" }, errors: [], applied_at: null },
+    ];
+    open({ status: "failed", counts: { create: 2 }, error_message: "The import stopped." });
+
+    const list = await screen.findByRole("list", { name: "Rows of the file" });
+    const [first, second] = within(list).getAllByRole("listitem");
+    expect(first).toHaveTextContent("Created");
+    expect(second).toHaveTextContent("Not imported");
+    await userEvent.click(screen.getByRole("button", { name: "Import the rest" }));
+    expect(await screen.findByText("Importing")).toBeVisible();
+    expect(writes()).toEqual(["POST batch-1/apply/"]);
+  });
+
+  it("says before and after cancelling that the imported rows stay", async () => {
+    open({
+      status: "failed",
+      counts: { create: 4, written: 2 },
+      error_message: "Not enough memory.",
+    });
+
+    await userEvent.click(await screen.findByRole("button", { name: "Cancel import" }));
+    const dialog = screen.getByRole("dialog", { name: "Cancel this import?" });
+    expect(dialog).toHaveTextContent("2 rows were imported before that, and they stay.");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel import" }));
+
+    expect(await screen.findByText("This import was cancelled after it had started")).toBeVisible();
+    expect(screen.getByText(/^2 rows were imported before that/)).toBeVisible();
+  });
+
+  it("cannot go on once its rows were deleted", async () => {
+    open({ status: "failed", headers: [], mapping: {}, error_message: "The import stopped." });
+
+    expect(await screen.findByText("The import stopped, and it cannot go on")).toBeVisible();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByRole("link", { name: "Upload the file again" })).toBeVisible();
+  });
+});

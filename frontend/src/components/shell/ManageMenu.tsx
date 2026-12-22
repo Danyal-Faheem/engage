@@ -12,6 +12,7 @@ import {
   Flag,
   HeartPulse,
   Settings2,
+  Upload,
   Users,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
@@ -165,6 +166,15 @@ export const ManageMenu: React.FC = () => {
                 icon={<ChartNoAxesColumn className="h-4 w-4" aria-hidden="true" />}
                 title="Reports"
                 description="Campus activity, check-ins and downloads"
+                onSelect={menu.close}
+              />
+            )}
+            {isStaff && (
+              <ManageMenuItem
+                to="/manage/import"
+                icon={<Upload className="h-4 w-4" aria-hidden="true" />}
+                title="Import data"
+                description="Clubs, people and history from another system"
                 onSelect={menu.close}
               />
             )}

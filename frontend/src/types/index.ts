@@ -829,3 +829,20 @@ export type SetupChecklistItem = components["schemas"]["SetupChecklistItem"];
 export type SetupNetworkRun = components["schemas"]["SetupNetworkRun"];
 /** Input for marking a manual checklist item as done. */
 export type SetupAcknowledge = components["schemas"]["SetupAcknowledge"];
+
+/** One uploaded file and how far its import has got. Campus staff only. */
+export type ImportBatch = components["schemas"]["ImportBatch"];
+/** What the rows of an import file describe. */
+export type ImportKind = components["schemas"]["ImportKindEnum"];
+/** What staff can choose for an import: kinds of file with their fields, sources and sign-ins. */
+export type ImportChoices = components["schemas"]["ImportChoices"];
+/** A field that a column of an import file can be set to. */
+export type ImportColumn = components["schemas"]["ImportColumn"];
+/** One row of an import file, with its result and the remarks about it. */
+export type ImportRow = components["schemas"]["ImportRow"];
+/** What an import does, or did, with a row. */
+export type ImportRowAction = components["schemas"]["ImportRowActionEnum"];
+/** An officer seat from a file. It gives no rights until campus staff approve it. */
+export type ImportedSeat = components["schemas"]["ImportedSeat"];
+/** Input for approving or declining imported officer seats. */
+export type ImportSeatDecision = components["schemas"]["ImportSeatDecision"];

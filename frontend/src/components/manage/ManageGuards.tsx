@@ -40,7 +40,7 @@ export const RequireStaff: React.FC<{ children: React.ReactNode }> = ({ children
     return (
       <ForbiddenPage
         title="Staff access required"
-        description="Only campus staff can create clubs. If you need this access, ask a campus administrator."
+        description="Only campus staff can open this page. If you need this access, ask a campus administrator."
       />
     );
   }
