@@ -179,18 +179,21 @@ describe("SetupHealthPage", () => {
     }
   });
 
-  it("sends a test email and says what to do when it does not arrive", async () => {
-    const user = userEvent.setup();
-    health.checklist = [item("email", { state: "todo" })];
-    renderWithProviders(<SetupHealthPage />);
+  it.each(["todo", "done"] as const)(
+    "sends a test email while the item is %s, and says what to do when it does not arrive",
+    async (state) => {
+      const user = userEvent.setup();
+      health.checklist = [item("email", { state })];
+      renderWithProviders(<SetupHealthPage />);
 
-    await user.click(await screen.findByRole("button", { name: "Send a test email" }));
+      await user.click(await screen.findByRole("button", { name: "Send a test email" }));
 
-    expect(await screen.findByText(/on its way\. If it does not arrive/)).toBeInTheDocument();
-    expect(writes()).toEqual([
-      { method: "POST", path: "/api/v1/staff/setup/test-email/", body: null },
-    ]);
-  });
+      expect(await screen.findByText(/on its way\. If it does not arrive/)).toBeInTheDocument();
+      expect(writes()).toEqual([
+        { method: "POST", path: "/api/v1/staff/setup/test-email/", body: null },
+      ]);
+    },
+  );
 
   it("shows why the server refused a connection check", async () => {
     const user = userEvent.setup();

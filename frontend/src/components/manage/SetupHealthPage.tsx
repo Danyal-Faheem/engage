@@ -384,7 +384,7 @@ const ChecklistRow: React.FC<ChecklistRowProps> = ({ item, isBusy, onMark, onUnd
       actions={
         <>
           {!isDone && <DocLink href={item.doc_url} label="How to do this" about={item.title} />}
-          {item.key === "email" && !isDone && <TestEmailButton />}
+          {item.key === "email" && <TestEmailButton />}
           {item.manual && item.state === "todo" && (
             <Button variant="outline" aria-label={`Mark as done: ${item.title}`} onClick={onMark}>
               Mark as done
