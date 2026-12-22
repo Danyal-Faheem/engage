@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 import re
-import urllib.error
-import urllib.request
+import ssl
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from http.client import HTTPMessage
-from typing import IO
 from urllib.parse import urlsplit
 
+import urllib3
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
@@ -24,7 +22,16 @@ from requests.utils import get_environ_proxies, select_proxy
 from engage.connectors.adapters import get_adapter
 from engage.connectors.http import operator_hint
 from engage.connectors.models import Connector, SyncJob
-from engage.http_guard import GuardError, parse_target
+from engage.http_guard import (
+    REASON_HOST_REFUSED,
+    REASON_UNRESOLVABLE,
+    REASON_URL,
+    EgressPolicy,
+    GuardError,
+    egress_policy_for,
+    guarded_request,
+    parse_target,
+)
 from engage.identity.adapters import get_adapter as get_login_adapter
 from engage.identity.models import LoginProvider, SAMLProviderConfig, is_loopback_host
 from engage.identity.saml import build_sp_urls
@@ -39,6 +46,8 @@ from .results import CheckResult, exception_label, fail, ok, warn
 REPEATED_FAILURE_ATTEMPTS = 3
 # How many failing courses the job-queue warning names in full.
 FAILING_JOBS_SHOWN = 5
+# Seconds a probe may take to connect, and again to answer.
+PROBE_TIMEOUT = 3.0
 
 _ERROR_CODE = re.compile(r"[a-z0-9_]{1,64}")
 # What the page says about each error code of a connector request.
@@ -50,6 +59,14 @@ _CONNECTOR_PROBLEMS = {
     "too_large": "the LMS sends more data than Engage accepts.",
     "invalid_payload": "the LMS sends an answer that Engage cannot read.",
     "upstream_error": "the LMS does not answer correctly.",
+}
+# Why the guard sent no request, by its reason. The advice is the same in the browser.
+_REFUSED_PROBES = {
+    REASON_HOST_REFUSED: (
+        "its address is private, and Engage connects to those only through an internal URL"
+    ),
+    REASON_UNRESOLVABLE: "its host name does not resolve from the Engage server",
+    REASON_URL: "its URL uses plain http:// or is not valid",
 }
 _MORE_DETAIL = "Run engage_doctor on the server for the details."
 
@@ -67,72 +84,91 @@ class Subject:
     command: str
 
 
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Return a 3xx response to the caller instead of following it.
-
-    The probe checks the URL it was given. An LMS root often redirects to its public name, which
-    may not resolve from the Engage container, so following the redirect would report a
-    reachable LMS as unreachable.
-    """
-
-    def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: IO[bytes],
-        code: int,
-        msg: str,
-        headers: HTTPMessage,
-        newurl: str,
-    ) -> urllib.request.Request | None:
-        """Decline every redirect, so urllib raises HTTPError with the 3xx status.
-
-        Args:
-            req: The request that was redirected.
-            fp: The response body stream.
-            code: The 3xx status code.
-            msg: The reason phrase.
-            headers: The response headers.
-            newurl: The redirect target, which is never requested.
-
-        Returns:
-            None, always.
-        """
-        return None
-
-
-def _probe(url: str, subject: Subject, *, is_jwks: bool = False) -> CheckResult:
-    """Probe an external HTTP(S) endpoint with a short timeout.
-
-    Any HTTP response, including a 3xx, shows the endpoint is reachable. Redirects are not
-    followed, so the probe only ever requests the URL it was given.
+def _request_status(url: str, policy: EgressPolicy) -> int:
+    """Ask one URL for an answer and return only its HTTP status.
 
     Args:
-        url: Target URL to probe.
+        url: The URL to request.
+        policy: Which addresses and schemes the request may use.
+
+    Returns:
+        The status, also of a redirect, which is never followed.
+
+    Raises:
+        GuardError: If the guard refuses the address or no answer arrives.
+    """
+    try:
+        return guarded_request(
+            "GET",
+            url,
+            max_bytes=0,  # the guard gives up on the body as soon as it knows the status
+            headers={"Accept": "*/*", "User-Agent": "Engage-Doctor/1.0"},
+            allow_http=policy.allow_http,
+            allow_private=policy.allow_private,
+            timeout=(PROBE_TIMEOUT, PROBE_TIMEOUT),
+            total_deadline=2 * PROBE_TIMEOUT,
+            decode_content=True,
+        ).status_code
+    except GuardError as error:
+        if error.status_code is None:
+            raise
+        return error.status_code
+
+
+def _no_answer_reason(error: GuardError, policy: EgressPolicy) -> tuple[str, str]:
+    """Say why a probe got no answer, without the text of the exception.
+
+    Args:
+        error: What the guard raised.
+        policy: The policy of the refused or failed request.
+
+    Returns:
+        The reason for the page, then for the command line, which gets the class name of a
+        connection error (``ConnectionRefusedError``).
+    """
+    reason = _REFUSED_PROBES.get(error.reason)
+    if error.reason == REASON_HOST_REFUSED and policy.allow_private:
+        reason = "its address is link-local, and Engage never connects to those"
+    if reason is not None:
+        return reason, reason
+    cause: BaseException = error
+    while cause.__cause__ is not None:
+        cause = cause.__cause__
+    if isinstance(cause, TimeoutError):
+        page = "it does not answer in time"
+    elif isinstance(cause, (ssl.SSLError, urllib3.exceptions.SSLError)):
+        page = "the HTTPS connection to it fails, for example because of its certificate"
+    else:
+        page = "Engage gets no answer"
+    return page, type(cause).__name__
+
+
+def _probe(
+    url: str, subject: Subject, policy: EgressPolicy, *, is_jwks: bool = False
+) -> CheckResult:
+    """Probe an external HTTP(S) endpoint with a short timeout.
+
+    Any HTTP response, including a 3xx, shows the endpoint is reachable. An LMS root often
+    redirects to its public name, which may not resolve from the Engage container, so redirects are
+    not followed.
+
+    Args:
+        url: Target URL to probe. It comes from a row that staff saved, never from a request.
         subject: The endpoint's name.
+        policy: Which addresses and schemes the request may use. It must match what the real
+            requests to this endpoint may use.
         is_jwks: Whether this probe is for a JWKS endpoint requiring HTTP 200.
 
     Returns:
         The finding. The page text never holds the URL.
     """
     try:
-        req = urllib.request.Request(
-            url,
-            headers={"User-Agent": "Engage-Doctor/1.0"},
-            method="GET",
-        )
-        opener = urllib.request.build_opener(
-            urllib.request.ProxyHandler({}),
-            _NoRedirectHandler(),
-        )
-        try:
-            with opener.open(req, timeout=3.0) as resp:
-                code: int = getattr(resp, "status", None) or resp.getcode()
-        except urllib.error.HTTPError as exc:
-            code = exc.code
-    except Exception as exc:
+        code = _request_status(url, policy)
+    except GuardError as error:
+        page, command = _no_answer_reason(error, policy)
         return warn(
-            f"{subject.page} cannot be reached.",
-            command=f"{subject.command} unreachable at {url} ({exception_label(exc)}).",
+            f"{subject.page} cannot be reached: {page}.",
+            command=f"{subject.command} unreachable at {url} ({command}).",
             network=True,
         )
     if 200 <= code < 300 or (not is_jwks and (300 <= code < 400 or code in {401, 403, 405})):
@@ -260,13 +296,17 @@ def _check_oidc_provider(
         )
 
     if network and urls_valid and provider.issuer.strip():
-        yield _probe(
+        probe_url = (
             provider.discovery_url
-            or f"{provider.issuer.rstrip('/')}/.well-known/openid-configuration",
+            or f"{provider.issuer.rstrip('/')}/.well-known/openid-configuration"
+        )
+        yield _probe(
+            probe_url,
             Subject(
-                f"The OIDC discovery address of {page}",
+                f"The OIDC discovery address of login provider '{provider.name}'",
                 f"LoginProvider '{provider.name}' OIDC discovery",
             ),
+            egress_policy_for(probe_url),
         )
 
 
@@ -455,7 +495,12 @@ def _check_login_provider(provider: LoginProvider, *, network: bool) -> Iterator
     probe_url = provider.internal_base_url or provider.base_url
     if network and probe_url:
         yield _probe(
-            probe_url, Subject(f"The LMS of {name}", f"LoginProvider '{provider.name}' endpoint")
+            probe_url,
+            Subject(
+                f"The LMS of login provider '{provider.name}'",
+                f"LoginProvider '{provider.name}' endpoint",
+            ),
+            egress_policy_for(probe_url, internal_base_url=provider.internal_base_url),
         )
 
 
@@ -511,15 +556,24 @@ def check_lti_registrations(network: bool) -> Iterator[CheckResult]:
         return
     for registration in LTIRegistration.objects.filter(enabled=True):
         jwks_url = registration.trusted_internal_jwks_url or registration.platform_jwks_url
-        if jwks_url:
-            yield _probe(
-                jwks_url,
-                Subject(
-                    f"The LTI key set of {_lms_host(registration.issuer)}",
-                    f"LTIRegistration '{registration}' JWKS endpoint",
-                ),
-                is_jwks=True,
-            )
+        if not jwks_url:
+            continue
+        # A launch reads the key set from any address that staff typed. Only an address that came
+        # from the platform, through Dynamic Registration, must be public.
+        typed_by_staff = bool(registration.trusted_internal_jwks_url) or (
+            registration.source == LTIRegistration.Source.MANUAL
+        )
+        yield _probe(
+            jwks_url,
+            Subject(
+                f"The LTI key set of {_lms_host(registration.issuer)}",
+                f"LTIRegistration '{registration}' JWKS endpoint",
+            ),
+            EgressPolicy(allow_private=True, allow_http=True)
+            if typed_by_staff
+            else egress_policy_for(jwks_url),
+            is_jwks=True,
+        )
 
 
 def _check_nrps_connector(connector: Connector) -> CheckResult:
