@@ -277,8 +277,8 @@ const Batch: React.FC<BatchProps> = ({ batch, isUpToDate }) => {
       >
         <div className="space-y-5">
           <p className="text-body text-text">
-            {stage === "apply_failed"
-              ? `The import stopped. ${writtenText(batch.counts)} Cancelling does not undo anything. The other rows are not imported, and the uploaded file is deleted.`
+            {stage === "apply_failed" || (batch.counts.written ?? 0) > 0
+              ? `${writtenText(batch.counts)} Cancelling does not undo anything. The other rows are not imported, and the uploaded file is deleted.`
               : "Nothing was imported, and the uploaded file is deleted. To import it later, upload it again."}
           </p>
           <div className="flex flex-wrap justify-end gap-2">
@@ -330,7 +330,7 @@ const MappingStep: React.FC<MappingStepProps> = ({
       {batch.status === "failed" && (
         <Alert variant="danger" title="The rows were not checked">
           <p>{batch.error_message}</p>
-          <p>Nothing was imported. Your columns are kept, so you can check the rows again.</p>
+          <p>{writtenText(batch.counts)} Your columns are kept, so you can check the rows again.</p>
         </Alert>
       )}
       <section aria-labelledby="import-columns" className="space-y-4">
@@ -439,6 +439,7 @@ const StageBody: React.FC<StageBodyProps> = ({
 
     case "review": {
       const canApply = hasRowsToApply(batch.counts);
+      const hasWritten = (batch.counts.written ?? 0) > 0;
       return (
         <>
           <section aria-labelledby="import-review" className="space-y-4">
@@ -447,8 +448,8 @@ const StageBody: React.FC<StageBodyProps> = ({
                 Review the rows
               </h2>
               <p className="text-body text-text">
-                {countsText(batch.counts, false) || "The file has no rows"}. Nothing is imported
-                yet.
+                {countsText(batch.counts, false) || "The file has no rows"}.{" "}
+                {hasWritten ? writtenText(batch.counts) : "Nothing is imported yet."}
               </p>
               {errors > 0 && (
                 <p className="text-body text-text">
@@ -465,9 +466,11 @@ const StageBody: React.FC<StageBodyProps> = ({
                 <UploadLink label="Upload a corrected file" />
               )}
               {downloadErrors}
-              <Button variant="outline" onClick={onChangeColumns}>
-                Change the columns
-              </Button>
+              {!hasWritten && (
+                <Button variant="outline" onClick={onChangeColumns}>
+                  Change the columns
+                </Button>
+              )}
               {cancelButton}
             </div>
           </section>

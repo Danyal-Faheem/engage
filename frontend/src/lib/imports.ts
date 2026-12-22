@@ -81,32 +81,25 @@ export function isImportRunning(batch: Pick<ImportBatch, "status">): boolean {
 }
 
 /**
- * Whether a cancelled import had written rows. Cancelling does not undo them. When the server does
- * not say how many, the message of the failed import tells: it is cleared before every other step.
+ * Whether a cancelled import had written rows. Cancelling does not undo them.
  *
  * @param batch - The import.
  * @returns True when an import was cancelled after it stopped while importing.
  */
-export function cancelledHalfway(
-  batch: Pick<ImportBatch, "status" | "validated_at" | "error_message" | "counts">,
-): boolean {
-  if (batch.status !== "cancelled") return false;
-  const { written } = batch.counts;
-  if (written !== undefined) return written > 0;
-  return Boolean(batch.validated_at && batch.error_message);
+export function cancelledHalfway(batch: Pick<ImportBatch, "status" | "counts">): boolean {
+  return batch.status === "cancelled" && (batch.counts.written ?? 0) > 0;
 }
 
 /**
- * Says how many rows an import wrote before it stopped, and that they stay.
+ * Says how many rows an import wrote, and that they stay.
  *
- * @param counts - Rows by result. `written` is missing when the number is not known.
+ * @param counts - Rows by result. It is empty until the rows were checked.
  * @returns One sentence.
  */
 export function writtenText(counts: ImportBatch["counts"]): string {
-  const { written } = counts;
-  if (written === undefined) return "The rows that were imported before that stay.";
-  if (written === 0) return "No row was imported before that.";
-  return `${written.toLocaleString("en-US")} ${pluralize(written, "row was", "rows were")} imported before that, and ${pluralize(written, "it stays", "they stay")}.`;
+  const written = counts.written ?? 0;
+  if (written === 0) return "No row was imported.";
+  return `${written.toLocaleString("en-US")} ${pluralize(written, "row was", "rows were")} imported, and ${pluralize(written, "it stays", "they stay")}.`;
 }
 
 /** Names and one-line explanations of the kinds of file. */

@@ -19,7 +19,7 @@ const AFTER_STEP: Record<string, Partial<ImportBatch>> = {
   mapping: { status: "validating", validated_at: null },
   apply: { status: "applying", error_message: "" },
   reread: { status: "reading", error_message: "" },
-  cancel: { status: "cancelled" },
+  cancel: { status: "cancelled", error_message: "" },
 };
 
 function stubApi(): void {
@@ -247,6 +247,20 @@ describe("the steps of an import", () => {
     expect(screen.getByText("Ready to import")).toBeVisible();
   });
 
+  it("never says that nothing is imported once rows are written", async () => {
+    open({ counts: { create: 4, written: 2 } });
+
+    const review = await screen.findByRole("region", { name: "Review the rows" });
+    expect(review).toHaveTextContent("4 to create. 2 rows were imported, and they stay.");
+    expect(review).not.toHaveTextContent("Nothing");
+    // The server keeps the columns from then on.
+    expect(screen.queryByRole("button", { name: "Change the columns" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel import" }));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("2 rows were imported, and they stay.");
+    expect(dialog).not.toHaveTextContent("Nothing");
+  });
+
   it("offers no import when every row has an error", async () => {
     open({ counts: { create: 0, error: 3 } });
 
@@ -402,11 +416,11 @@ describe("a failed import", () => {
 
     await userEvent.click(await screen.findByRole("button", { name: "Cancel import" }));
     const dialog = screen.getByRole("dialog", { name: "Cancel this import?" });
-    expect(dialog).toHaveTextContent("2 rows were imported before that, and they stay.");
+    expect(dialog).toHaveTextContent("2 rows were imported, and they stay.");
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel import" }));
 
     expect(await screen.findByText("This import was cancelled after it had started")).toBeVisible();
-    expect(screen.getByText(/^2 rows were imported before that/)).toBeVisible();
+    expect(screen.getByText(/^2 rows were imported, and they stay/)).toBeVisible();
   });
 
   it("says that Engage cancelled an import which nobody finished", async () => {

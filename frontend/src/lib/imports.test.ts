@@ -34,27 +34,18 @@ describe("importStage", () => {
   });
 
   it("knows a cancelled import that had started to write", () => {
-    const stopped = { validated_at: CHECKED, error_message: "Stopped.", counts: { create: 4 } };
-
-    expect(cancelledHalfway({ ...stopped, status: "cancelled" })).toBe(true);
-    expect(cancelledHalfway({ ...stopped, status: "cancelled", error_message: "" })).toBe(false);
-    // A failed check leaves a message too, but nothing was written.
-    expect(cancelledHalfway({ ...stopped, status: "cancelled", validated_at: null })).toBe(false);
-    expect(cancelledHalfway({ ...stopped, status: "failed" })).toBe(false);
-    // The server's own number wins.
-    const written = (n: number) =>
-      cancelledHalfway({ ...stopped, status: "cancelled", counts: { written: n } });
-    expect(written(2)).toBe(true);
-    expect(written(0)).toBe(false);
+    expect(cancelledHalfway({ status: "cancelled", counts: { create: 4, written: 2 } })).toBe(true);
+    expect(cancelledHalfway({ status: "cancelled", counts: { written: 0 } })).toBe(false);
+    // It was cancelled before its rows were checked.
+    expect(cancelledHalfway({ status: "cancelled", counts: {} })).toBe(false);
+    expect(cancelledHalfway({ status: "failed", counts: { written: 2 } })).toBe(false);
   });
 
-  it("says how many rows were written, when that is known", () => {
-    expect(writtenText({ create: 4, written: 2 })).toBe(
-      "2 rows were imported before that, and they stay.",
-    );
-    expect(writtenText({ written: 1 })).toBe("1 row was imported before that, and it stays.");
-    expect(writtenText({ written: 0 })).toBe("No row was imported before that.");
-    expect(writtenText({ create: 4 })).toBe("The rows that were imported before that stay.");
+  it("says how many rows were written", () => {
+    expect(writtenText({ create: 4, written: 2 })).toBe("2 rows were imported, and they stay.");
+    expect(writtenText({ written: 1 })).toBe("1 row was imported, and it stays.");
+    expect(writtenText({ written: 0 })).toBe("No row was imported.");
+    expect(writtenText({})).toBe("No row was imported.");
   });
 });
 
