@@ -41,7 +41,7 @@ Course spaces are created when `create_course_spaces` is on, and named after the
 - **Reason:** `course` when peers from the viewer's own tracked courses meet the threshold, otherwise `program`.
 - **Candidates:** active, listed clubs that are not closed to new members and that the viewer is not already an active member of.
 
-The opt-out is the switch "Count me in course recommendations" on My Involvement, or `PATCH /api/v1/me/preferences/` with `{"share_course_signals": false}`. Both change the same field.
+The opt-out is the switch "Include me in course recommendations" on My Involvement, or `PATCH /api/v1/me/preferences/` with `{"share_course_signals": false}`. Both change the same field.
 
 - The field defaults to `true`.
 - When it is `false`, the user is left out of other users' peer counts. The change applies on the next request.
