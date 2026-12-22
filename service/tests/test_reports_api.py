@@ -28,7 +28,7 @@ from engage.organizations.services import (
     create_membership_for_staff,
     create_organization,
 )
-from engage.reports.services import roll_up_day
+from engage.reports.services import _breakdown, roll_up_day
 
 DAY = datetime.date(2026, 10, 5)
 CAMPUS_URL = "/api/v1/reports/campus/"
@@ -286,7 +286,7 @@ def test_organization_report_shows_exact_small_counts(
 def test_organization_csv_shows_exact_small_counts(
     api_client: APIClient, club: Organization, officer: User, rolled_up: None
 ) -> None:
-    """The club's events CSV shows the three check-ins as 3, not as ``<5``."""
+    """The club's events CSV shows the three check-ins as 3, not as ``Hidden``."""
     api_client.force_authenticate(user=officer)
     resp = api_client.get(
         f"/api/v1/reports/organizations/{club.pk}/", _window(format="csv", table="events")
@@ -319,20 +319,79 @@ def test_category_breakdown_suppresses_small_counts(
     ]
 
 
+@pytest.mark.parametrize(
+    ("counts", "visible"),
+    [
+        ({"a": 15, "b": 9, "c": 3}, {"a": 15}),  # one hidden count is the total minus the rest
+        ({"a": 15, "b": 1, "c": 1}, {}),  # the rest is 2, so both are 1
+        ({"a": 15, "b": 9, "c": 4, "d": 4}, {"a": 15}),  # the rest is 8, so both are 4
+        ({"a": 15, "b": 9, "c": 2, "d": 1}, {"a": 15, "b": 9}),  # the rest is 3: which is 2?
+        ({"a": 15, "b": 9}, {"a": 15, "b": 9}),  # nothing to protect
+        ({"a": 3}, {}),  # nothing else to hide
+        ({}, {}),
+    ],
+)
+def test_breakdown_hides_one_more_row_when_a_small_count_could_be_worked_out(
+    counts: dict[str, int], visible: dict[str, int]
+) -> None:
+    """The total is shown, so subtracting the visible rows must not give away a small count."""
+    rows = _breakdown([(name, count, {"name": name}) for name, count in counts.items()])
+    assert {row["name"]: row["value"] for row in rows if not row["suppressed"]} == visible
+    hidden = [row for row in rows if row["suppressed"]]
+    assert all(row["value"] is None for row in hidden)
+    assert [row["name"] for row in hidden] == sorted(set(counts) - set(visible))
+
+
+@pytest.mark.django_db
+def test_events_by_category_does_not_give_away_the_hidden_categories(
+    api_client: APIClient, staff: User, other_club: Organization
+) -> None:
+    """17 events, 15 of them workshops: 17 - 15 = 2 would show that both other counts are 1."""
+    for category, held in (
+        (Event.Category.WORKSHOP, 15),
+        (Event.Category.SOCIAL, 1),
+        (Event.Category.SPEAKER, 1),
+    ):
+        for number in range(held):
+            _event_with_attendees(
+                staff, other_club, title=f"{category} {number}", attendees=[], category=category
+            )
+    roll_up_day(DAY)
+    api_client.force_authenticate(user=staff)
+
+    body = api_client.get(CAMPUS_URL, _window()).json()
+    assert body["totals"]["events_held"] == 17
+    assert [(row["label"], row["events"]) for row in body["events_by_category"]] == [
+        ("Social", None),
+        ("Speaker", None),
+        ("Workshop", None),
+    ]
+
+    resp = api_client.get(CAMPUS_URL, _window(format="csv", table="categories"))
+    # The hidden 15 is not under 5, so the cells must not say so.
+    assert list(csv.reader(io.StringIO(resp.content.decode("utf-8")))) == [
+        ["category", "events"],
+        ["Social", "Hidden"],
+        ["Speaker", "Hidden"],
+        ["Workshop", "Hidden"],
+    ]
+
+
 @pytest.mark.django_db
 def test_csv_escapes_formulas_and_suppresses_small_counts(
-    api_client: APIClient, staff: User, club: Organization, rolled_up: None
+    api_client: APIClient, staff: User, club: Organization, other_club: Organization
 ) -> None:
-    """A club name that starts with a formula is escaped, and a small count reads ``<5``."""
+    """A club name that starts with a formula is escaped, and small counts read ``Hidden``."""
     evil = create_organization(
         staff, slug="evil", name='=HYPERLINK("x")', kind=Organization.Kind.CLUB
     )
-    _event_with_attendees(
-        staff,
-        evil,
-        title="Stunt",
-        attendees=[_user(f"e{i}@campus.edu") for i in range(6)],
-    )
+    for org, attending in ((evil, 6), (other_club, 2)):
+        _event_with_attendees(
+            staff,
+            org,
+            title="Stunt",
+            attendees=[_user(f"{org.slug}{i}@campus.edu") for i in range(attending)],
+        )
     roll_up_day(DAY)
     api_client.force_authenticate(user=staff)
     resp = api_client.get(CAMPUS_URL, _window(format="csv", table="clubs"))
@@ -343,7 +402,7 @@ def test_csv_escapes_formulas_and_suppresses_small_counts(
     assert rows[0] == ["organization", "attendances"]
     names = {row[0]: row[1] for row in rows[1:]}
     assert names['\'=HYPERLINK("x")'] == "6"
-    assert names["Chess Club"] == "<5"
+    assert names["Chess Club"] == names["Film Club"] == "Hidden"
 
 
 @pytest.mark.django_db

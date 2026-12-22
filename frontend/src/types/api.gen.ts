@@ -3119,7 +3119,11 @@ export interface components {
       readonly pin: string;
       readonly seconds_remaining: number;
     };
-    /** @description A club in the clubs-by-activity breakdown. Suppressed counts are null. */
+    /**
+     * @description A club in the clubs-by-activity breakdown. A suppressed count is null.
+     *
+     *     It is from 1 to 4, or a larger count that would give a small one away. Nothing says which.
+     */
     ClubActivity: {
       /** Format: uuid */
       organization_id: string;
@@ -3508,7 +3512,11 @@ export interface components {
       /** Format: date-time */
       expires_at: string;
     };
-    /** @description One event category in the events-by-category breakdown. Suppressed counts are null. */
+    /**
+     * @description One event category in the events-by-category breakdown. A suppressed count is null.
+     *
+     *     It is from 1 to 4, or a larger count that would give a small one away. Nothing says which.
+     */
     EventCategoryCount: {
       category: string;
       label: string;

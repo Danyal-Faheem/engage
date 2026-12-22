@@ -4,12 +4,14 @@ Campus days are the days of ``settings.TIME_ZONE``. A day is the half-open inter
 local midnight to the next one, so the filters never depend on database time-zone support.
 Events count on their start day, and RSVPs and attendance count on the day of their event.
 
-Counts about students are small-number suppressed in the campus breakdowns: a count from 1 to 4
-is returned as null, and totals are not suppressed. Organization reports show exact counts, because
-only campus staff and that organization's managers read them, and those readers can already see
-each attendee in the organization's attendance export. Course spaces leave out learners who opted
-out of course signals (``share_course_signals``), in the rollups and in the live queries alike, so
-the two always agree.
+Counts are small-number suppressed in the campus breakdowns: a count from 1 to 4 is returned as
+null, and so is the next smallest count when the total would give a small one away. Totals are not
+suppressed. Organization reports show exact counts, because only campus staff and that
+organization's managers read them, and those readers can already see each attendee in the
+organization's attendance export. Course spaces leave out learners who opted out of course signals
+(``share_course_signals``), in the rollups and in the live queries alike. A rollup keeps the
+choices as they were when it was last computed, and days older than ``REVISE_DAYS`` are not
+recomputed.
 """
 
 from __future__ import annotations
@@ -554,29 +556,52 @@ def _missing_days(window: ReportWindow, present: Sequence[date]) -> int:
     return sum(1 for day in _days_in(window) if day not in present_set)
 
 
+def _total_gives_away(hidden: Sequence[int]) -> bool:
+    """Decide whether the hidden counts can be worked out from the total.
+
+    A reader can subtract the visible rows from the total, and knows that each hidden count is
+    from 1 to 4. One hidden count is then exact. Several are exact when all are 1, or all are 4.
+
+    Args:
+        hidden: The true counts that are hidden, each from 1 to 4.
+
+    Returns:
+        True when subtracting the visible rows leaves only one possible answer.
+    """
+    if not hidden:
+        return False
+    fewest, most = len(hidden), len(hidden) * (SMALL_COUNT_THRESHOLD - 1)
+    return len(hidden) == 1 or sum(hidden) in (fewest, most)
+
+
 def _breakdown(rows: Sequence[tuple[str, int, dict[str, Any]]]) -> list[dict[str, Any]]:
     """Turn (sort name, count, fields) triples into ranked, suppressed breakdown rows.
 
-    Visible counts rank from largest to smallest. Suppressed counts are all under the threshold,
-    so their order would reveal which was larger. They are listed by name instead.
+    Visible counts rank from largest to smallest. Hidden counts are listed by name instead, because
+    their order would reveal which was larger. When the total would give the small counts away, the
+    smallest visible count is hidden with them, and nothing marks it as the larger one. If no row
+    is visible, there is nothing more to hide.
+
+    Pass every row, and shorten the list afterwards. A row left out here is not protected.
 
     Args:
-        rows: Triples of a name to sort by, the true count, and the row's own fields.
+        rows: Triples of a name to sort by, the true count (1 or more), and the row's own fields.
 
     Returns:
         The rows, each with ``value`` (null when suppressed) and ``suppressed``.
     """
     shown: list[tuple[int, str, dict[str, Any]]] = []
-    hidden: list[tuple[str, dict[str, Any]]] = []
+    hidden: list[tuple[int, str, dict[str, Any]]] = []
     for name, count, fields in rows:
-        value, suppressed = suppress_small_count(count)
-        if suppressed:
-            hidden.append((name, {**fields, "value": value, "suppressed": True}))
-        else:
-            shown.append((count, name, {**fields, "value": value, "suppressed": False}))
+        _, suppressed = suppress_small_count(count)
+        (hidden if suppressed else shown).append((count, name, fields))
     shown.sort(key=lambda item: (-item[0], item[1]))
-    hidden.sort(key=lambda item: item[0])
-    return [row for _, _, row in shown] + [row for _, row in hidden]
+    if shown and _total_gives_away([count for count, _, _ in hidden]):
+        hidden.append(shown.pop())
+    hidden.sort(key=lambda item: item[1])
+    return [{**fields, "value": count, "suppressed": False} for count, _, fields in shown] + [
+        {**fields, "value": None, "suppressed": True} for _, _, fields in hidden
+    ]
 
 
 def campus_report(window: ReportWindow) -> dict[str, Any]:
@@ -763,7 +788,8 @@ def organization_report(organization: Organization, window: ReportWindow) -> dic
 
 CAMPUS_CSV_TABLES = ("series", "clubs", "categories")
 ORGANIZATION_CSV_TABLES = ("series", "events")
-SUPPRESSED_CELL = "<5"
+# Not "<5": a larger count is hidden too when the total would give a small one away.
+SUPPRESSED_CELL = "Hidden"
 _SERIES_COLUMNS = (
     "start",
     "available",
@@ -798,7 +824,7 @@ def _series_rows(series: Sequence[Mapping[str, Any]]) -> list[list[Any]]:
 
 
 def _count_cell(value: int | None, suppressed: bool) -> str | int:
-    """Return a count for a CSV cell: ``<5`` when suppressed, an empty cell when missing.
+    """Return a count for a CSV cell: ``Hidden`` when suppressed, an empty cell when missing.
 
     Args:
         value: The count, or None.

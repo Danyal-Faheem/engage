@@ -1,6 +1,6 @@
 /**
  * Pieces shared by the staff and club report screens: the date range presets, stat tiles, the
- * CSV download button and the number formats. Counts that are suppressed show as "<5".
+ * CSV download button and the number formats. Counts that are suppressed show as "Hidden".
  */
 
 import type React from "react";
@@ -61,15 +61,16 @@ export const ReportRangePresets: React.FC<ReportRangePresetsProps> = ({
 );
 
 /**
- * Formats a count for a tile or a table cell. A suppressed count shows as "<5", and a count
- * that has no rollup yet shows as a dash with a note.
+ * Formats a count for a tile or a table cell. A suppressed count shows as "Hidden" and not as
+ * "<5", because a larger count is withheld too when the total would give a small one away. A count
+ * that has no rollup yet shows as "Not counted yet".
  *
  * @param value - The count, or null.
  * @param suppressed - True when the count was withheld under the small-number rule.
  * @returns The text to show.
  */
 export function formatCount(value: number | null, suppressed = false): string {
-  if (suppressed) return "<5";
+  if (suppressed) return "Hidden";
   if (value === null) return "Not counted yet";
   return value.toLocaleString("en-GB");
 }

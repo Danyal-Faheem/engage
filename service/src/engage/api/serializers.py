@@ -2528,7 +2528,10 @@ class CampusTotalsSerializer(serializers.Serializer[dict[str, Any]]):
 
 
 class ClubActivitySerializer(serializers.Serializer[dict[str, Any]]):
-    """A club in the clubs-by-activity breakdown. Suppressed counts are null."""
+    """A club in the clubs-by-activity breakdown. A suppressed count is null.
+
+    It is from 1 to 4, or a larger count that would give a small one away. Nothing says which.
+    """
 
     organization_id = serializers.UUIDField()
     name = serializers.CharField()
@@ -2537,7 +2540,10 @@ class ClubActivitySerializer(serializers.Serializer[dict[str, Any]]):
 
 
 class EventCategoryCountSerializer(serializers.Serializer[dict[str, Any]]):
-    """One event category in the events-by-category breakdown. Suppressed counts are null."""
+    """One event category in the events-by-category breakdown. A suppressed count is null.
+
+    It is from 1 to 4, or a larger count that would give a small one away. Nothing says which.
+    """
 
     category = serializers.CharField(allow_blank=True)
     label = serializers.CharField()  # type: ignore[assignment]
