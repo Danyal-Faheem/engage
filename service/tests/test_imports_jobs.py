@@ -244,6 +244,26 @@ def test_a_job_stops_when_the_person_who_started_it_is_no_longer_staff(
     assert not Organization.objects.exists()
 
 
+@pytest.mark.parametrize("who_left", ["uploader", "colleague"])
+def test_the_check_runs_in_the_name_of_the_person_who_chose_the_columns(
+    staff: User, who_left: str
+) -> None:
+    colleague = User.objects.create_user(email="colleague@example.edu", is_staff=True)
+    batch = advance(upload(staff))
+    batch = set_mapping(colleague, batch, batch.mapping)
+    left = staff if who_left == "uploader" else colleague
+    User.objects.filter(pk=left.pk).update(is_staff=False)
+
+    batch = advance(batch)
+
+    checked = AuditEvent.objects.filter(action="import.validated", actor=colleague)
+    if who_left == "uploader":
+        assert (batch.status, checked.count()) == ("validated", 1)
+    else:
+        assert (batch.status, checked.count()) == ("failed", 0)
+        assert "no longer campus staff" in batch.error_message
+
+
 # Failures
 
 
@@ -398,7 +418,7 @@ def test_a_check_that_was_overtaken_writes_nothing(
 ) -> None:
     batch = advance(upload(staff))
     batch = set_mapping(staff, batch, {"source_id": "source_id", "about": "name"})
-    stale = {"batch_id": str(batch.pk), "attempt": batch.attempt}
+    stale = {"batch_id": str(batch.pk), "attempt": batch.attempt, "actor_id": str(staff.pk)}
     real = jobs._checked_rows
 
     def overtaken(*args: Any) -> list[ImportRow]:

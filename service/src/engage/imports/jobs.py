@@ -272,13 +272,14 @@ def validate_batch(payload: dict[str, Any]) -> None:
     marks the batch as checked, so staff never see half of a check.
 
     Args:
-        payload: The batch and attempt number of the job.
+        payload: The batch and attempt number of the job, and who chose the columns.
     """
     batch_id, attempt = _job(payload)
-    batch = ImportBatch.objects.select_related("created_by").get(pk=batch_id)
+    batch = ImportBatch.objects.get(pk=batch_id)
     if batch.status != _Status.VALIDATING or batch.attempt != attempt:
         return
-    if not is_import_staff(batch.created_by):
+    actor = User.objects.filter(pk=payload["actor_id"]).first()
+    if not is_import_staff(actor):
         _fail(batch_id, attempt, _Status.VALIDATING, _NOT_STAFF)
         return
     try:
@@ -297,7 +298,7 @@ def validate_batch(payload: dict[str, Any]) -> None:
         owned.status = _Status.VALIDATED
         owned.validated_at = timezone.now()
         owned.save(update_fields=["counts", "status", "validated_at"])
-        record("import.validated", owned, actor=batch.created_by, changes=_audited(owned))
+        record("import.validated", owned, actor=actor, changes=_audited(owned))
 
 
 def _audited(batch: ImportBatch) -> dict[str, Any]:

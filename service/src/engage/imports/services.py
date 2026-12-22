@@ -86,7 +86,11 @@ def job_key(status: ImportBatch.Status, batch_id: UUID, attempt: int) -> str:
 
 
 def queue_step(
-    batch: ImportBatch, status: ImportBatch.Status, *, not_before: datetime | None = None
+    batch: ImportBatch,
+    status: ImportBatch.Status,
+    *,
+    not_before: datetime | None = None,
+    **extra: str,
 ) -> ImportBatch:
     """Move a locked batch to a working status and queue the job that does the work.
 
@@ -97,6 +101,7 @@ def queue_step(
         batch: The locked batch.
         status: ``reading``, ``validating`` or ``applying``.
         not_before: When the job may start. At once when omitted.
+        **extra: What else the job needs to know.
 
     Returns:
         The saved batch.
@@ -108,7 +113,7 @@ def queue_step(
     batch.save()
     enqueue(
         _JOBS[status],
-        {"batch_id": str(batch.pk), "attempt": batch.attempt},
+        {"batch_id": str(batch.pk), "attempt": batch.attempt, **extra},
         dedupe_key=job_key(status, batch.pk, batch.attempt),
         not_before=not_before,
     )
@@ -256,7 +261,7 @@ def set_mapping(actor: User, batch: ImportBatch, mapping: Mapping[str, str]) -> 
     """Choose which column is which field, and queue the check of the rows.
 
     Args:
-        actor: Campus staff member.
+        actor: Campus staff member. The rows are checked in their name.
         batch: A batch whose columns were read.
         mapping: Column name to field. An empty field leaves the column out.
 
@@ -276,7 +281,7 @@ def set_mapping(actor: User, batch: ImportBatch, mapping: Mapping[str, str]) -> 
         raise ValidationError("This file has not been read yet.")
     locked.mapping = _checked_mapping(locked, mapping)
     locked.validated_at = None
-    return queue_step(locked, _Status.VALIDATING)
+    return queue_step(locked, _Status.VALIDATING, actor_id=str(actor.pk))
 
 
 @transaction.atomic
