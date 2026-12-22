@@ -74,6 +74,11 @@ def locked_batch(batch_id: UUID) -> ImportBatch:
     return ImportBatch.objects.select_for_update().get(pk=batch_id)
 
 
+def job_key(status: ImportBatch.Status, batch_id: UUID, attempt: int) -> str:
+    """Return the queue's key for the job that works in a status."""
+    return f"{_JOBS[status]}:{batch_id}:{attempt}"
+
+
 def queue_step(batch: ImportBatch, status: ImportBatch.Status) -> ImportBatch:
     """Move a locked batch to a working status and queue the job that does the work.
 
@@ -92,11 +97,10 @@ def queue_step(batch: ImportBatch, status: ImportBatch.Status) -> ImportBatch:
     batch.error_message = ""
     batch.finished_at = None
     batch.save()
-    kind = _JOBS[status]
     enqueue(
-        kind,
+        _JOBS[status],
         {"batch_id": str(batch.pk), "attempt": batch.attempt},
-        dedupe_key=f"{kind}:{batch.pk}:{batch.attempt}",
+        dedupe_key=job_key(status, batch.pk, batch.attempt),
     )
     return batch
 

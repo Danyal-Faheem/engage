@@ -652,6 +652,8 @@ ENGAGE_EVENT_ANSWER_RETENTION_DAYS: int = _validated_positive_int(
 )
 # The most rows one import file may have.
 ENGAGE_IMPORT_MAX_ROWS: int = _validated_positive_int("ENGAGE_IMPORT_MAX_ROWS", 20000)
+# Days to keep the rows of a finished import, which hold what the file says about people.
+ENGAGE_IMPORT_RETENTION_DAYS: int = _validated_positive_int("ENGAGE_IMPORT_RETENTION_DAYS", 30)
 # Whether check-ins, seats and memberships from an import earn badges for the time before it.
 ENGAGE_IMPORT_COUNTS_FOR_BADGES: bool = _env_bool("ENGAGE_IMPORT_COUNTS_FOR_BADGES", False)
 # Which officer-published events wait for a staff review before they go live. Staff publishing

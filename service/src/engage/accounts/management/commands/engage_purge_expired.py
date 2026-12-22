@@ -16,6 +16,7 @@ from engage.audit.models import AuditEvent
 from engage.connectors.models import Course, Enrollment, ExternalUser, SyncJob
 from engage.events.models import CheckInAttempt, RegistrationAnswer
 from engage.identity.models import OAuthAttempt, SAMLAttempt, SAMLReplay
+from engage.imports.purge import purge_import_data
 from engage.jobs.models import Job
 from engage.lti.models import (
     AgsScoreJob,
@@ -40,7 +41,7 @@ class Command(BaseCommand):
 
     help = (
         "Purge expired or consumed transient records (sessions, OAuth, LTI, CheckIn, Connectors, "
-        "unreferenced media)."
+        "import files and rows, unreferenced media)."
     )
 
     def add_arguments(self, parser: CommandParser) -> None:
@@ -206,6 +207,12 @@ class Command(BaseCommand):
                     model_count += len(pks)
                 total_count += model_count
                 self.stdout.write(f"{name}: {model_count} row(s) purged.")
+
+        for name, count in purge_import_data(now=now, dry_run=dry_run).items():
+            total_count += count
+            self.stdout.write(
+                f"{prefix}{name}: {count} row(s) {'would be purged' if dry_run else 'purged'}."
+            )
 
         media_count = purge_unreferenced_media(now=now, dry_run=dry_run)
         total_count += media_count
