@@ -1407,7 +1407,11 @@ def test_request_id_rejects_trailing_newline(client: Client) -> None:
 @pytest.mark.django_db
 def test_database_cache_rate_limit_preserves_long_ttl(monkeypatch: pytest.MonkeyPatch) -> None:
     fixed_epoch = 1_800_000_000  # Exact multiple of 3600 so ~3600s remain in the hour bucket.
-    monkeypatch.setattr("engage.project.ratelimit.time.time", lambda: float(fixed_epoch))
+    # Only the rate limiter's clock is fixed. The cache keeps the real one, which the time left is
+    # measured with, so the result does not depend on today's date.
+    monkeypatch.setattr(
+        "engage.project.ratelimit.time", types.SimpleNamespace(time=lambda: fixed_epoch)
+    )
     with override_settings(
         CACHES={
             "default": {
@@ -1431,7 +1435,7 @@ def test_database_cache_rate_limit_preserves_long_ttl(monkeypatch: pytest.Monkey
                 expires_dt = raw_expires
             if timezone.is_naive(expires_dt):
                 expires_dt = expires_dt.replace(tzinfo=UTC)
-            remaining = (expires_dt - timezone.now()).total_seconds()
+            remaining = expires_dt.timestamp() - time.time()
             # 10/hour bucket must preserve >3500s TTL (DatabaseCache.incr shrinks to 300s).
             assert remaining > 3500
         finally:
