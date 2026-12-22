@@ -166,4 +166,4 @@ def test_an_erased_contact_address_cannot_come_back_from_an_import(staff: User) 
     waiting.refresh_from_db()
     # Null, not empty: an empty value would equal the club's own and look unchanged by officers.
     assert record.imported_values == {"name": "Contact Club", "contact_email": None}
-    assert waiting.values == {"source_id": "c-1", "contact_email": ""}
+    assert waiting.values == {"source_id": "c-1", "contact_email": None}

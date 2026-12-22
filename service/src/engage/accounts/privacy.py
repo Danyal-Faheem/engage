@@ -362,17 +362,19 @@ def _import_rows_for(user: User) -> QuerySet[ImportRow]:
 def _forget_imported_contact(email: str) -> None:
     """Take a person's address out of the imported club data, so a later import cannot restore it.
 
-    The stored value becomes null, which an import reads as "never write this field again". An
-    empty value would equal the club's own, and the next file would put the address back.
+    The value becomes null, which an import reads as "never write this field". An empty value would
+    equal the club's own, and the next file would put the address back.
 
     Args:
         email: The address of the account being erased.
     """
-    for imported in ImportedRecord.objects.filter(imported_values__contact_email__iexact=email):
+    for imported in ImportedRecord.objects.select_for_update().filter(
+        imported_values__contact_email__iexact=email
+    ):
         imported.imported_values["contact_email"] = None
         imported.save(update_fields=["imported_values", "updated_at"])
-    for row in ImportRow.objects.filter(values__contact_email__iexact=email):
-        row.values["contact_email"] = ""
+    for row in ImportRow.objects.select_for_update().filter(values__contact_email__iexact=email):
+        row.values["contact_email"] = None
         row.save(update_fields=["values"])
 
 

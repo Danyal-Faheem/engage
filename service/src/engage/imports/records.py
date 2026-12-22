@@ -1,0 +1,337 @@
+"""What an import does with a club or past event: create it, change it or leave it alone.
+
+Each kind has two halves that follow the same rules. A check decides for the whole file at once,
+from what it reads up front, and writes nothing. An apply step repeats the decision for one row
+under locks, because Engage can have changed since the check.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, TypeVar
+
+from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.db.models import Model
+from django.utils import timezone
+
+from engage.accounts.models import User
+from engage.events.models import Event
+from engage.events.services import UPCOMING_EVENT_REFUSAL, import_past_event
+from engage.organizations.models import Organization, OrganizationApplication
+from engage.organizations.services import import_organization, slug_for_club_name
+
+from .models import ImportBatch, ImportedRecord, ImportKind, ImportRow
+from .rows import error, stored_value
+
+_EVENT_TIMES = ("starts_at", "ends_at")
+_KEPT = "This was changed in Engage, so the file does not change it."
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """What happens, or happened, to one row.
+
+    Attributes:
+        action: The action to store on the row.
+        target: The record the row created or matched.
+        notes: Entries for ``ImportRow.errors`` that do not stop the row.
+    """
+
+    action: ImportRow.Action
+    target: Model | None = None
+    notes: list[dict[str, str]] = field(default_factory=list)
+
+    @property
+    def target_ref(self) -> str:
+        """Return the target as ``app.Model:<pk>``, or an empty string."""
+        if self.target is None:
+            return ""
+        return f"{self.target._meta.label}:{self.target.pk}"
+
+
+RowCheck = Callable[[Mapping[str, Any]], Outcome]
+_Target = TypeVar("_Target", bound=Model)
+
+
+def _refusal(field_name: str, code: str, message: str) -> ValidationError:
+    """Build the error that turns a row into an error row."""
+    return ValidationError({field_name: ValidationError(message, code=code)})
+
+
+def _records(source_key: str, kind: str) -> dict[str, ImportedRecord]:
+    """Return everything one source has imported of a kind, by source id."""
+    return {
+        record.source_id: record
+        for record in ImportedRecord.objects.filter(source_key=source_key, kind=kind)
+    }
+
+
+def _targets(model: type[_Target], records: Iterable[ImportedRecord]) -> dict[str, _Target]:
+    """Return the records' targets that still exist, by primary key as text."""
+    found = model._default_manager.in_bulk([record.target_pk for record in records])
+    return {str(pk): target for pk, target in found.items()}
+
+
+def _compare(
+    record: ImportedRecord, target: Model | None, fields: Mapping[str, Any]
+) -> tuple[dict[str, Any], Outcome]:
+    """Find what a file changes on a record that was imported before.
+
+    A field changes only when the file has a new value and nobody edited the field since the last
+    import. A field that no import has written counts as edited unless it still has the default. A
+    null means that an erasure removed the value. No import writes over a stored one, and one in
+    the row is not written.
+
+    Args:
+        record: What the last import wrote.
+        target: The live record, or None when it was deleted in Engage.
+        fields: The values in the file.
+
+    Returns:
+        The changes to write, and the outcome.
+    """
+    if target is None:
+        deleted = error("", "deleted", "This was deleted in Engage, so the file does not add it.")
+        return {}, Outcome(ImportRow.Action.SKIP, notes=[deleted])
+    changes: dict[str, Any] = {}
+    kept: list[dict[str, str]] = []
+    for name, value in fields.items():
+        if name in record.imported_values:
+            previous = record.imported_values[name]
+        else:
+            model_field: Any = target._meta.get_field(name)
+            previous = stored_value(model_field.get_default())
+        live = stored_value(getattr(target, name))
+        if value is None or value in (previous, live):
+            continue
+        if live == previous:
+            changes[name] = value
+        else:
+            kept.append(error(name, "kept", _KEPT))
+    action = ImportRow.Action.UPDATE if changes else ImportRow.Action.UNCHANGED
+    return changes, Outcome(action, target, kept)
+
+
+def _remember(
+    batch: ImportBatch, source_id: str, target: Model, written: Mapping[str, Any]
+) -> None:
+    """Store which record a source id became, and the values the import wrote."""
+    ImportedRecord.objects.create(
+        source_key=batch.source_key,
+        kind=batch.kind,
+        source_id=source_id,
+        target_model=target._meta.label,
+        target_pk=str(target.pk),
+        imported_values=dict(written),
+        first_batch=batch,
+        last_batch=batch,
+    )
+
+
+def _locked_record(record: ImportedRecord) -> ImportedRecord:
+    """Lock the stored values. The caller has locked the target first, as an erasure does."""
+    return ImportedRecord.objects.select_for_update().get(pk=record.pk)
+
+
+def _update_record(batch: ImportBatch, record: ImportedRecord, changes: Mapping[str, Any]) -> None:
+    """Store the values that were written and the batch that did it."""
+    record.imported_values = {**record.imported_values, **changes}
+    record.last_batch = batch
+    record.save(update_fields=["imported_values", "last_batch", "updated_at"])
+
+
+# Clubs
+
+
+def check_clubs(batch: ImportBatch, rows: Iterable[Mapping[str, Any]]) -> RowCheck:
+    """Prepare the check of a club file.
+
+    Args:
+        batch: The import.
+        rows: The values of every row without errors.
+
+    Returns:
+        The check for one row.
+    """
+    records = _records(batch.source_key, ImportKind.CLUBS)
+    in_file = {row["source_id"] for row in rows}
+    clubs = _targets(Organization, (record for key, record in records.items() if key in in_file))
+    taken: dict[tuple[str, str], str] = {}
+    for pk, name, slug in Organization.objects.values_list("pk", "name", "slug"):
+        taken[("name", name.lower())] = taken[("slug", slug.lower())] = str(pk)
+    applications = OrganizationApplication.objects.filter(
+        status__in=OrganizationApplication.OPEN_STATUSES
+    )
+    for pk, name, slug in applications.values_list("pk", "proposed_name", "proposed_slug"):
+        taken[("name", name.lower())] = taken[("slug", slug.lower())] = str(pk)
+
+    def claim(name: str, value: str, owner: str) -> None:
+        """Reserve a name or web address for a row, or refuse one that is in use."""
+        holder = taken.setdefault((name, value.lower()), owner)
+        if holder != owner:
+            raise _refusal(
+                name,
+                "taken",
+                "Another club, application or row already has this "
+                + ("name." if name == "name" else "web address."),
+            )
+
+    def check(values: Mapping[str, Any]) -> Outcome:
+        """Decide what one row does."""
+        source_id = values["source_id"]
+        fields = {name: value for name, value in values.items() if name != "source_id"}
+        record = records.get(source_id)
+        if record is None:
+            slug = values.get("slug") or slug_for_club_name(values["name"])
+            if not slug:
+                raise _refusal(
+                    "slug", "required", "Give this club a web address, such as chess-club."
+                )
+            claim("name", values["name"], source_id)
+            claim("slug", slug, source_id)
+            return Outcome(ImportRow.Action.CREATE)
+        changes, outcome = _compare(record, clubs.get(record.target_pk), fields)
+        for name in ("name", "slug"):
+            if name in changes:
+                claim(name, changes[name], record.target_pk)
+        return outcome
+
+    return check
+
+
+def apply_club(actor: User, batch: ImportBatch, values: Mapping[str, Any]) -> Outcome:
+    """Create or change the club of one row.
+
+    Args:
+        actor: The staff member who applied the import.
+        batch: The import, locked.
+        values: The stored values of the row.
+
+    Returns:
+        What happened.
+    """
+    source_id = values["source_id"]
+    fields = {name: value for name, value in values.items() if name != "source_id"}
+    record = ImportedRecord.objects.filter(
+        source_key=batch.source_key, kind=batch.kind, source_id=source_id
+    ).first()
+    if record is None:
+        club = import_organization(actor, None, {k: v for k, v in fields.items() if v is not None})
+        _remember(batch, source_id, club, fields)
+        return Outcome(ImportRow.Action.CREATE, club)
+    target = Organization.objects.select_for_update().filter(pk=record.target_pk).first()
+    record = _locked_record(record)
+    changes, outcome = _compare(record, target, fields)
+    if changes:
+        import_organization(actor, target, changes)
+    _update_record(batch, record, changes)
+    return outcome
+
+
+# Past events
+
+
+def check_events(batch: ImportBatch, rows: Iterable[Mapping[str, Any]]) -> RowCheck:
+    """Prepare the check of a past-event file.
+
+    Args:
+        batch: The import.
+        rows: The values of every row without errors.
+
+    Returns:
+        The check for one row.
+    """
+    records = _records(batch.source_key, ImportKind.EVENTS)
+    in_file = {row["source_id"] for row in rows}
+    events = _targets(Event, (record for key, record in records.items() if key in in_file))
+    clubs = _records(batch.source_key, ImportKind.CLUBS)
+    live_clubs = _targets(Organization, clubs.values())
+    now = timezone.now()
+
+    def check(values: Mapping[str, Any]) -> Outcome:
+        """Decide what one row does."""
+        club = clubs.get(values["club_source_id"])
+        if club is None:
+            raise _refusal("club_source_id", "unknown", "Import clubs first.")
+        if club.target_pk not in live_clubs:
+            raise _refusal("club_source_id", "deleted", "This club was deleted in Engage.")
+        if datetime.fromisoformat(values["ends_at"]) > now:
+            raise _refusal("ends_at", "upcoming", UPCOMING_EVENT_REFUSAL)
+        record = records.get(values["source_id"])
+        if record is None:
+            return Outcome(ImportRow.Action.CREATE)
+        _, outcome = _compare(
+            record, events.get(record.target_pk), _event_fields(values, record.imported_values)
+        )
+        return outcome
+
+    return check
+
+
+def _event_fields(values: Mapping[str, Any], imported: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the event fields of a row, or refuse a row that moves an event to another club."""
+    if imported and imported["club_source_id"] != values["club_source_id"]:
+        raise _refusal(
+            "club_source_id", "changed", "This event was imported for another club before."
+        )
+    return {k: v for k, v in values.items() if k not in {"source_id", "club_source_id"}}
+
+
+def apply_event(actor: User, batch: ImportBatch, values: Mapping[str, Any]) -> Outcome:
+    """Create or change the past event of one row.
+
+    Args:
+        actor: The staff member who applied the import.
+        batch: The import, locked.
+        values: The stored values of the row.
+
+    Returns:
+        What happened.
+    """
+    source_id = values["source_id"]
+    club_record = ImportedRecord.objects.filter(
+        source_key=batch.source_key, kind=ImportKind.CLUBS, source_id=values["club_source_id"]
+    ).first()
+    club = Organization.objects.filter(pk=club_record.target_pk).first() if club_record else None
+    if club is None:
+        raise _refusal("club_source_id", "unknown", "Import clubs first.")
+
+    def write(event: Event | None, fields: Mapping[str, Any]) -> Event:
+        """Save the event, with its stored times read back as dates."""
+        times = {k: datetime.fromisoformat(fields[k]) for k in _EVENT_TIMES if k in fields}
+        return import_past_event(actor, club, event, {**fields, **times})
+
+    record = ImportedRecord.objects.filter(
+        source_key=batch.source_key, kind=batch.kind, source_id=source_id
+    ).first()
+    if record is None:
+        # The zone that the times were read in. A later file with another zone is then a change.
+        fields = {"timezone": settings.TIME_ZONE, **_event_fields(values, {})}
+        event = write(None, fields)
+        _remember(batch, source_id, event, {**fields, "club_source_id": values["club_source_id"]})
+        return Outcome(ImportRow.Action.CREATE, event)
+    target = Event.objects.select_for_update().filter(pk=record.target_pk).first()
+    record = _locked_record(record)
+    changes, outcome = _compare(record, target, _event_fields(values, record.imported_values))
+    if changes:
+        write(target, changes)
+    _update_record(batch, record, changes)
+    return outcome
+
+
+@dataclass(frozen=True)
+class KindRules:
+    """How the rows of one kind of file are checked and applied."""
+
+    check: Callable[[ImportBatch, Iterable[Mapping[str, Any]]], RowCheck]
+    apply: Callable[[User, ImportBatch, Mapping[str, Any]], Outcome]
+
+
+# The kinds that can be imported. A kind that is not here is refused at upload.
+KINDS: dict[str, KindRules] = {
+    ImportKind.CLUBS: KindRules(check=check_clubs, apply=apply_club),
+    ImportKind.EVENTS: KindRules(check=check_events, apply=apply_event),
+}

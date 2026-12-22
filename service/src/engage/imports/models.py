@@ -31,7 +31,6 @@ class ImportBatch(models.Model):
 
         READING = "reading", "Reading the file"
         UPLOADED = "uploaded", "Waiting for the columns"
-        MAPPED = "mapped", "Columns chosen"
         VALIDATING = "validating", "Checking the rows"
         VALIDATED = "validated", "Ready to import"
         APPLYING = "applying", "Importing"

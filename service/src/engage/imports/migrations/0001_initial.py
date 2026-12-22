@@ -48,7 +48,6 @@ class Migration(migrations.Migration):
                         choices=[
                             ("reading", "Reading the file"),
                             ("uploaded", "Waiting for the columns"),
-                            ("mapped", "Columns chosen"),
                             ("validating", "Checking the rows"),
                             ("validated", "Ready to import"),
                             ("applying", "Importing"),
