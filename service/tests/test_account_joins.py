@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import io
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -716,6 +717,22 @@ def test_an_account_erased_in_the_meantime_takes_nothing_over(campus: Campus) ->
     assert Membership.objects.get().user == launched
 
 
+@pytest.mark.parametrize("closed_by", ["erasure", "staff"])
+def test_an_account_closed_in_the_meantime_gets_no_identity(campus: Campus, closed_by: str) -> None:
+    """The next launch of this person would find a closed account, and they could not get in."""
+    user = campus.sign_in()
+    if closed_by == "erasure":
+        erase_user(User.objects.get(pk=user.pk))
+    else:
+        User.objects.filter(pk=user.pk).update(is_active=False)
+
+    with pytest.raises(IdentityConflictError, match="Open the link again"):
+        attach_lti_identity(campus.launch(), user)
+
+    assert not LTIIdentity.objects.exists()
+    assert not AuditEvent.objects.filter(action="identity.linked").exists()
+
+
 # --- What stays under the account that goes ------------------------------------------------------
 
 
@@ -977,6 +994,34 @@ def test_a_join_racing_an_erasure_ends_in_one_of_the_two_orders(
         assert launched.deleted_at is not None
     assert not Membership.objects.filter(user=accounts[erased], state=State.ACTIVE).exists()
     assert not LTIIdentity.objects.filter(user=accounts[erased]).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+@needs_row_locks
+def test_a_first_launch_waits_for_an_erasure_that_is_still_running(
+    campus: Campus, race: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The erasure has deleted the identities already, so it would miss a new one."""
+    user = campus.sign_in()
+    launch = campus.launch()
+    at_the_end = threading.Event()
+
+    def slow_record(action: str, *args: Any, **kwargs: Any) -> AuditEvent:
+        if action == "user.erased":
+            at_the_end.set()
+            time.sleep(0.3)
+        return record(action, *args, **kwargs)
+
+    def link() -> None:
+        assert at_the_end.wait(5)
+        attach_lti_identity(launch, user)
+
+    monkeypatch.setattr("engage.accounts.privacy.record", slow_record)
+    linked, erasure = race(link, lambda: erase_user(user))
+
+    assert erasure is None
+    assert isinstance(linked, IdentityConflictError)
+    assert not LTIIdentity.objects.exists()
 
 
 @pytest.mark.django_db(transaction=True)

@@ -120,7 +120,7 @@ def test_accounts_that_no_import_made_sign_in_with_the_same_queries(
         "provider, known account": 6,
         "launch, new account": 7,
         "launch, known account": 3,
-        "attach, new identity": 10,
+        "attach, new identity": 11,
         "attach, known identity": 6,
         "launch link, new account": 26,
         "launch link, known account": 22,

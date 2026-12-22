@@ -37,6 +37,8 @@ from engage.organizations.services import MembershipConflictError, join_membersh
 
 logger = logging.getLogger(__name__)
 
+_ACCOUNT_CHANGED = "This account changed while you were signing in. Open the link again."
+
 
 class IdentityError(Exception):
     """Base exception for identity service operations."""
@@ -409,9 +411,7 @@ def _join_accounts(identity: LTIIdentity, user: User, pending: PendingLaunch) ->
         .first()
     )
     if locked_identity is None or not user.is_active:
-        raise IdentityConflictError(
-            "This account changed while you were signing in. Open the link again."
-        )
+        raise IdentityConflictError(_ACCOUNT_CHANGED)
     if locked_identity.user_id == user.pk:
         # The same person opened the launch twice, and the other request joined the accounts.
         return []
@@ -507,6 +507,12 @@ def attach_lti_identity(pending: PendingLaunch, oauth_user: User) -> User:
         if identity is None:
             try:
                 with transaction.atomic():
+                    # An erasure deletes the identities it finds, so a later one would stay. When
+                    # the create fails, this lock goes with it, because a join locks two accounts
+                    # in their own order.
+                    user = User.objects.select_for_update(no_key=True).get(pk=oauth_user.pk)
+                    if not user.is_active:
+                        raise IdentityConflictError(_ACCOUNT_CHANGED)
                     identity = LTIIdentity.objects.create(
                         registration=pending.registration,
                         subject=pending.subject,
