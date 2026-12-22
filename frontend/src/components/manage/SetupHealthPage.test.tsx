@@ -110,7 +110,7 @@ describe("SetupHealthPage", () => {
     expect(within(attention[0] as HTMLElement).getByRole("link")).toHaveAccessibleName(
       "How to fix: Database (opens in a new tab)",
     );
-    const fine = await rowsOf("No action needed");
+    const fine = await rowsOf("Passed checks and notes");
     expect(fine.map((row) => row.querySelector("p + p")?.textContent)).toEqual([
       "Uses UTC.",
       "Fine.",
@@ -118,14 +118,17 @@ describe("SetupHealthPage", () => {
     expect(within(fine[0] as HTMLElement).queryByRole("link")).toBeNull();
   });
 
-  it("keeps the checklist on top until every item is done", async () => {
+  it("puts problems first and the checklist after them until every item is done", async () => {
     health.checklist = [item("Sign-in"), item("Worker", { state: "unknown" })];
     const { unmount } = renderWithProviders(<SetupHealthPage />);
 
     const rows = await rowsOf("First-run checklist");
     expect(rows[0]).toHaveTextContent("Could not check");
     expect(screen.getByText("1 of 2 done")).toBeInTheDocument();
-    expect(screen.getAllByRole("heading", { level: 2 })[0]).toHaveTextContent("First-run");
+    expect(rows[1]).toHaveTextContent("Set up");
+    const headings = screen.getAllByRole("heading", { level: 2 });
+    expect(headings[0]).toHaveTextContent("Needs attention");
+    expect(headings[1]).toHaveTextContent("First-run");
     unmount();
 
     health.checklist = [item("Sign-in"), item("Worker")];
@@ -133,6 +136,16 @@ describe("SetupHealthPage", () => {
 
     await screen.findByText("2 of 2 done");
     expect(screen.getAllByRole("heading", { level: 2 }).at(-1)).toHaveTextContent("First-run");
+  });
+
+  it("does not call untested connections fine", async () => {
+    const { unmount } = renderWithProviders(<SetupHealthPage />);
+    expect(await screen.findByText(/connections to your LMS are not tested yet/)).toBeVisible();
+    unmount();
+
+    health.latest_network_run = run({ results: [finding("The LMS can be reached.")] });
+    renderWithProviders(<SetupHealthPage />);
+    expect(await screen.findByText("Engage found no problems.")).toBeVisible();
   });
 
   it("marks a manual item as done with a note, and takes it back", async () => {

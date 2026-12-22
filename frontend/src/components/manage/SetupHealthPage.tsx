@@ -1,6 +1,6 @@
 /**
- * Staff page at /manage/setup: the first-run checklist, what needs attention, a check of the
- * connections to the LMS, and what needs no action. The server runs the same checks for the
+ * Staff page at /manage/setup: what needs attention, the first-run checklist, a check of the
+ * connections to the LMS, and the checks that passed. The server runs the same checks for the
  * `engage_doctor` command. Compact density, because this is an office screen.
  */
 
@@ -59,6 +59,9 @@ const ITEM_STATES: Record<SetupChecklistItem["state"], StatusLook> = {
   todo: { label: "To do", Icon: Circle, className: "text-muted" },
   unknown: { label: "Could not check", Icon: CircleHelp, className: "text-warning-text" },
 };
+
+/** A finished item that Engage found out itself. */
+const SET_UP: StatusLook = { ...ITEM_STATES.done, label: "Set up" };
 
 /** Props for {@link StatusRow}. */
 interface StatusRowProps {
@@ -138,7 +141,7 @@ export const SetupHealthPage: React.FC = () => {
   const health = useSetupHealth();
 
   return (
-    <div data-density="compact" className="mx-auto w-full max-w-[960px] space-y-8 px-4 py-6">
+    <div data-density="compact" className="mx-auto w-full max-w-[960px] space-y-8 py-6">
       <header className="space-y-1">
         <h1 className="text-title text-text">Setup health</h1>
         <p className="text-body text-muted">
@@ -172,7 +175,8 @@ export const SetupHealthPage: React.FC = () => {
 };
 
 /**
- * The page's sections. The checklist is on top until it is complete, then at the end.
+ * The page's sections. What needs attention is first, because the banner on the home page leads
+ * here. The checklist follows until it is complete, then it is at the end.
  *
  * @param props - The page's data.
  * @returns The sections.
@@ -181,40 +185,51 @@ const SetupSections: React.FC<{ health: SetupHealth }> = ({ health }) => {
   const { attention, fine } = setupFindings(health);
   const complete = checklistIsComplete(health.checklist);
   const checklist = <ChecklistSection items={health.checklist} />;
+  const connectionsTested =
+    connectionState(health) === "finished" || !!health.latest_network_run?.results.length;
 
   return (
     <>
-      {!complete && checklist}
-
       <section aria-labelledby="attention-heading" className="space-y-3">
         <h2 id="attention-heading" className="text-heading text-text">
           Needs attention
         </h2>
         {attention.length > 0 ? (
-          <ul className="border-t border-border">
-            {attention.map((finding) => (
-              <StatusRow
-                key={findingKey(finding)}
-                title={finding.title}
-                look={LEVELS[finding.level]}
-                actions={
-                  <DocLink href={finding.doc_url} label="How to fix" about={finding.title} />
-                }
-              >
-                {finding.message}
-              </StatusRow>
-            ))}
-          </ul>
+          <>
+            <p className="max-w-prose text-body text-muted">
+              Some of these can only be fixed on the server. Send them to the person who runs it.
+            </p>
+            <ul className="border-t border-border">
+              {attention.map((finding) => (
+                <StatusRow
+                  key={findingKey(finding)}
+                  title={finding.title}
+                  look={LEVELS[finding.level]}
+                  actions={
+                    <DocLink href={finding.doc_url} label="How to fix" about={finding.title} />
+                  }
+                >
+                  {finding.message}
+                </StatusRow>
+              ))}
+            </ul>
+          </>
         ) : (
-          <p className="text-body text-muted">Engage found no problems.</p>
+          <p className="text-body text-muted">
+            {connectionsTested
+              ? "Engage found no problems."
+              : "Engage found no problems in its own settings. The connections to your LMS are not tested yet."}
+          </p>
         )}
       </section>
+
+      {!complete && checklist}
 
       <ConnectionsSection health={health} />
 
       <section aria-labelledby="fine-heading" className="space-y-3">
         <h2 id="fine-heading" className="text-heading text-text">
-          No action needed
+          Passed checks and notes
         </h2>
         <ul className="border-t border-border">
           {fine.map((finding) => (
@@ -368,6 +383,8 @@ interface ChecklistRowProps {
  */
 const ChecklistRow: React.FC<ChecklistRowProps> = ({ item, isBusy, onMark, onUndo }) => {
   const isDone = item.state === "done";
+  // Engage only sees that something is set up. Whether it works is a check, which can still fail.
+  const look = isDone && !item.manual ? SET_UP : ITEM_STATES[item.state];
   let message: React.ReactNode = null;
   if (item.state === "todo") {
     message = item.todo;
@@ -380,7 +397,7 @@ const ChecklistRow: React.FC<ChecklistRowProps> = ({ item, isBusy, onMark, onUnd
   return (
     <StatusRow
       title={item.title}
-      look={ITEM_STATES[item.state]}
+      look={look}
       actions={
         <>
           {!isDone && <DocLink href={item.doc_url} label="How to do this" about={item.title} />}
