@@ -10,7 +10,7 @@ For an event in a course space, group space or program space, the header is:
 display_name,lms_username,registration_status,checked_in_at,voided
 ```
 
-For any other event, there is no `lms_username` column, and the last one says where the check-in comes from:
+For any other event, there is no `lms_username` column, and a `source` column says where the check-in comes from:
 
 ```csv
 display_name,registration_status,checked_in_at,voided,source
