@@ -39,6 +39,7 @@ from engage.identity.services import (
     InactiveUserError,
     UnclaimedAccountError,
     complete_first_launch,
+    lock_launch_account,
     resolve_lti_only_user,
 )
 
@@ -508,6 +509,7 @@ def _consume_launch(request: HttpRequest, token_hash: str) -> HttpResponse:
         UnclaimedAccountError: If this is the first sign-in to an imported account.
     """
     with transaction.atomic():
+        lock_launch_account(token_hash)
         pending = (
             PendingLaunch.objects.select_for_update(of=("self",))
             .select_related(

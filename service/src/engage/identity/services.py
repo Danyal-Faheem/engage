@@ -570,6 +570,25 @@ def complete_first_launch(pending: PendingLaunch) -> None:
         _complete_first_sign_in(identity, name=name, email=None)
 
 
+def lock_launch_account(token_hash: str) -> None:
+    """Lock the account that a pending launch signs in to, before the launch itself is locked.
+
+    A launch updates the account at its end. An erasure and a join lock the account first, and the
+    launch and the identity after it, so a launch has to do the same. Without an account for the
+    launch, nothing is locked.
+
+    Args:
+        token_hash: Digest of the token from the launch redirection URL.
+    """
+    pending = PendingLaunch.objects.filter(token_hash=token_hash).first()
+    if pending is not None:
+        _locked_owner(
+            LTIIdentity.objects.filter(
+                registration=pending.registration_id, subject=pending.subject
+            )
+        )
+
+
 def resolve_lti_only_user(pending: PendingLaunch) -> User:
     """Resolve or create a launch-only User for registrations without a login provider.
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 import uuid
 from datetime import timedelta
@@ -9,7 +10,7 @@ from functools import partial
 from typing import Any
 
 import pytest
-from django.db import connection
+from django.db import connection, transaction
 from django.db.models import Model, QuerySet
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
@@ -122,8 +123,8 @@ def test_accounts_that_no_import_made_sign_in_with_the_same_queries(
         "launch, known account": 3,
         "attach, new identity": 11,
         "attach, known identity": 6,
-        "launch link, new account": 26,
-        "launch link, known account": 22,
+        "launch link, new account": 28,
+        "launch link, known account": 28,
     }
 
 
@@ -376,6 +377,46 @@ def test_first_sign_in_racing_an_erasure_never_reaches_the_erased_account(
     assert not LTIIdentity.objects.filter(user=imported).exists()
     assert not ProviderAccount.objects.filter(user=imported).exists()
     assert not User.objects.filter(unclaimed_since__isnull=False).exists()
+
+
+def _someone_waits_for_a_lock() -> bool:
+    with connection.cursor() as cursor:
+        # Within a transaction the view would show the same answer each time.
+        cursor.execute("SELECT pg_stat_clear_snapshot()")
+        cursor.execute(
+            "SELECT count(*) FROM pg_stat_activity"
+            " WHERE datname = current_database() AND wait_event_type = 'Lock'"
+        )
+        return bool(cursor.fetchone()[0])
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="needs row locks")
+def test_a_launch_waits_for_its_account_with_nothing_else_locked(
+    registration: LTIRegistration, race: Any
+) -> None:
+    """An erasure and a join hold the account when they need the launch and the identity."""
+    user = _imported(registration=registration)
+    User.objects.update(unclaimed_since=None)
+    launch, path = _launch(registration)
+    held = threading.Event()
+
+    def erase_or_join() -> None:
+        with transaction.atomic():
+            User.objects.select_for_update(no_key=True).get(pk=user.pk)
+            held.set()
+            deadline = time.monotonic() + 10
+            while not _someone_waits_for_a_lock():
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+            PendingLaunch.objects.select_for_update(nowait=True).get(pk=launch.pk)
+            LTIIdentity.objects.select_for_update(nowait=True).get(user=user)
+
+    def open_the_link() -> None:
+        assert held.wait(10)
+        assert Client().get(path).status_code == 302
+
+    assert race(erase_or_join, open_the_link) == [None, None]
 
 
 @pytest.mark.django_db(transaction=True)
