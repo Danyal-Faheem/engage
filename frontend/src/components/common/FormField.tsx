@@ -21,7 +21,7 @@ export interface FormFieldProps {
   id: string;
   label: string;
   /** Short help text shown under the control. */
-  hint?: string;
+  hint?: React.ReactNode;
   /** Server or client message for this field; marks the control invalid when present. */
   error?: string;
   /** Marks the field as optional in the label, so required fields are the unmarked default. */

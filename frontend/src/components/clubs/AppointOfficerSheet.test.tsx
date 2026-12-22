@@ -2,7 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, api } from "../../lib/api";
-import { campusToday } from "../../lib/reportRanges";
+import { campusToday, formatDay } from "../../lib/reportRanges";
 import { renderWithProviders } from "../../test/render";
 import type {
   Membership,
@@ -140,6 +140,25 @@ describe("AppointOfficerSheet", () => {
     });
     await waitFor(() => expect(onAppointed).toHaveBeenCalledWith("Sam Lee is now Treasurer."));
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("gives the day the term ends, and points it out when that is within 14 days", async () => {
+    const endsSoon = { ...TERMS[1], ends_on: dayFromToday(14) } as Term;
+    const endsLater = { ...TERMS[2], ends_on: dayFromToday(15) } as Term;
+    listTerms.mockResolvedValue([endsSoon, endsLater]);
+    const { user } = await open({ position: TREASURER });
+    const term = screen.getByLabelText("Term");
+    const hint = (day: string) =>
+      `Leave empty to end the seat with the term, on ${formatDay(day)}.`;
+
+    expect(lastDay()).toHaveAccessibleDescription(hint(endsSoon.ends_on));
+    expect(term).toHaveAccessibleDescription(
+      `This term ends soon, on ${formatDay(endsSoon.ends_on)}. For a longer seat, choose a later term or last day.`,
+    );
+
+    await user.selectOptions(term, "Next term");
+    expect(lastDay()).toHaveAccessibleDescription(hint(endsLater.ends_on));
+    expect(term).not.toHaveAccessibleDescription();
   });
 
   it.each([

@@ -11,7 +11,7 @@ import { useAppointOfficer, useOfficerPositions } from "../../hooks/useOfficerPo
 import { useOrganizationMembers } from "../../hooks/useOrganizations";
 import { useTerms } from "../../hooks/useTerms";
 import { requestErrorMessage } from "../../lib/api";
-import { campusToday } from "../../lib/reportRanges";
+import { addDays, campusToday, formatDay } from "../../lib/reportRanges";
 import { pluralize } from "../../lib/utils";
 import type { OfficerPosition, Organization, PublicMember } from "../../types";
 import { Alert } from "../common/Alert";
@@ -29,6 +29,8 @@ const SEARCH_MIN_LENGTH = 2;
 const SEARCH_DELAY_MS = 250;
 /** Most people listed at once. The search finds the rest. */
 const MAX_LISTED = 20;
+/** A term that ends within this many days gives a short seat, so the sheet points it out. */
+const TERM_ENDS_SOON_DAYS = 14;
 /** Select value for a seat with a title of its own instead of a club position. */
 const OTHER_TITLE = "other";
 
@@ -338,7 +340,18 @@ export const AppointOfficerSheet: React.FC<AppointOfficerSheetProps> = ({
             </FormField>
           )}
 
-          <FormField id="appoint-term" label="Term">
+          <FormField
+            id="appoint-term"
+            label="Term"
+            hint={
+              term && term.ends_on <= addDays(today, TERM_ENDS_SOON_DAYS) ? (
+                <span className="font-semibold text-text">
+                  This term ends soon, on {formatDay(term.ends_on)}. For a longer seat, choose a
+                  later term or last day.
+                </span>
+              ) : undefined
+            }
+          >
             {(a11y) => (
               <select
                 {...a11y}
@@ -363,7 +376,7 @@ export const AppointOfficerSheet: React.FC<AppointOfficerSheetProps> = ({
             optional
             hint={
               term
-                ? "Leave empty to end the seat with the term."
+                ? `Leave empty to end the seat with the term, on ${formatDay(term.ends_on)}.`
                 : "Leave empty for a seat with no end."
             }
           >

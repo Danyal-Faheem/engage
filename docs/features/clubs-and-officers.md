@@ -13,7 +13,7 @@ More than one officer can hold a position, for example during a handover. Appoin
 1. Open the club page and choose **Members**.
 2. Choose **Appoint** beside a vacant position, or **Make officer** beside a member's name.
 3. Choose the member and the position. **Other title** gives a title without a position.
-4. Change the term or the last day if you need to. The sheet starts with the current term, and the seat ends with the term unless you set another last day.
+4. Change the term or the last day if you need to. The sheet starts with the current term, and the seat ends with the term unless you set another last day. The sheet tells you when that term ends within 14 days.
 5. Choose **Appoint**. The person gets a notice.
 
 Only active members can be appointed. Appointing someone who is already an officer moves them to the new seat and keeps the old one in their history.
