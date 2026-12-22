@@ -301,6 +301,9 @@ export type WaitlistMode = components["schemas"]["WaitlistModeEnum"];
  */
 export type RegistrationStatus = components["schemas"]["RegistrationStatusEnum"];
 
+/** Whether an event or an attendance was recorded in Engage or imported from another system. */
+export type RecordSource = components["schemas"]["RecordSourceEnum"];
+
 /**
  * Campus event matching EventDetailSerializer and EventListSerializer.
  */
@@ -319,6 +322,8 @@ export interface CampusEvent {
   category: EventCategory;
   /** Lifecycle status. */
   status: EventStatus;
+  /** Whether the event is history from another system. Detail only. */
+  source?: RecordSource;
   /** Visibility audience constraint. */
   audience: EventAudience;
   /** ISO 8601 start timestamp. */
@@ -475,6 +480,8 @@ export interface Attendance {
   checked_in_at: string;
   checked_in_by?: UserMe;
   is_voided: boolean;
+  /** Engage did not verify an imported attendance, so nothing calls it a check-in. */
+  source: RecordSource;
   created_at: string;
 }
 

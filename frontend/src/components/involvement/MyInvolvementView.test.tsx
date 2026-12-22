@@ -32,6 +32,40 @@ function openWithVoidedCheckIn(feedback: Partial<EventFeedbackState>): void {
   renderWithProviders(<MyInvolvementView />, { route: "/me" });
 }
 
+describe("MyInvolvementView imported attendance", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("does not call imported attendance a check-in", async () => {
+    const attended = (id: string, title: string, source: Attendance["source"]) =>
+      ({
+        id,
+        source,
+        is_voided: false,
+        checked_in_at: "2025-03-04T13:05:00Z",
+        registration: { event: { id, title, organization: { name: "Chess Circle" } } },
+      }) as Attendance;
+    vi.spyOn(api.events, "list").mockResolvedValue({ count: 0, results: [] } as never);
+    vi.spyOn(api.involvement, "get").mockResolvedValue({
+      memberships: [],
+      registrations: [],
+      attendances: [
+        attended("event-1", "Old tournament", "imported"),
+        attended("event-2", "New tournament", "engage"),
+      ],
+    });
+    renderWithProviders(<MyInvolvementView />, { route: "/me" });
+
+    const row = (await screen.findByRole("link", { name: "Old tournament" })).closest("li");
+    expect(row).toHaveTextContent("Attendance imported");
+    expect(row).not.toHaveTextContent("Checked in");
+    expect(screen.getByRole("link", { name: "New tournament" }).closest("li")).toHaveTextContent(
+      "Checked in",
+    );
+  });
+});
+
 describe("MyInvolvementView voided check-ins", () => {
   afterEach(() => {
     vi.restoreAllMocks();

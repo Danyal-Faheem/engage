@@ -33,7 +33,12 @@ import { useInvolvement } from "../../hooks/useInvolvement";
 import { useNow } from "../../hooks/useNow";
 import { ApiError, apiFormErrors, fetchEventCalendarIcs, requestErrorMessage } from "../../lib/api";
 import { saveBlob } from "../../lib/download";
-import { deriveEventRowState, type EventRowState, spotsLeftText } from "../../lib/eventList";
+import {
+  attendanceSources,
+  deriveEventRowState,
+  type EventRowState,
+  spotsLeftText,
+} from "../../lib/eventList";
 import type { RsvpAnswers } from "../../lib/eventQuestions";
 import { hostedByLine } from "../../lib/eventReview";
 import { formatClockTime, formatEventDayHeading, formatEventTimeRange } from "../../lib/eventTime";
@@ -380,8 +385,7 @@ export const EventDetailView: React.FC = () => {
   const checkIns = (involvement?.attendances ?? []).filter(
     (attendance) => attendance.registration.event.id === event.id,
   );
-  const checkedIn = checkIns.some((attendance) => !attendance.is_voided);
-  const state = deriveEventRowState(event, checkedIn, now);
+  const state = deriveEventRowState(event, attendanceSources(checkIns).get(event.id) ?? null, now);
   const waitlist = waitlistAction(event, now);
   const isOfficerOrAdmin = Boolean(user?.is_staff || event.can_manage);
   const hasEnded = new Date(event.ends_at) < now;
@@ -480,6 +484,7 @@ export const EventDetailView: React.FC = () => {
             <span>
               {formatEventDayHeading(event.starts_at, event.timezone, now)},{" "}
               {formatEventTimeRange(event.starts_at, event.ends_at, event.timezone)}
+              {event.source === "imported" && " · Imported"}
             </span>
           </li>
           {event.series && (
@@ -605,9 +610,11 @@ export const EventDetailView: React.FC = () => {
             <div className="hidden rounded-card border border-border p-4 md:block">{actions}</div>
           )}
           {isOfficerOrAdmin && <EventOfficerTools event={event} />}
-          {event.can_manage && hasEnded && event.status === "published" && (
-            <EventFeedbackSummary eventId={event.id} />
-          )}
+          {event.can_manage &&
+            hasEnded &&
+            event.status === "published" &&
+            // Nobody can rate an imported event.
+            event.source !== "imported" && <EventFeedbackSummary eventId={event.id} />}
         </aside>
       </div>
 
