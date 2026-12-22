@@ -42,8 +42,16 @@ tutor local exec engage python service/manage.py engage_doctor
 - `--strict`: Exits with return code 1 if any warning is encountered (ideal for CI/CD gates and deployment pipelines). `[INFO]` lines are notes, such as the approximate rate limits on `DatabaseCache`, and never count toward `--strict`.
 - `--skip-network`: Bypasses external HTTP reachability probes (useful in air-gapped environments or local container setup).
 
-
 ## Setup Health Page
+
+Campus staff see the same checks in the app, under **Manage > Setup health** (`/manage/setup`). The page needs a staff account and a browser session, so API tokens cannot read it. While a check fails, staff also see a banner on the home page. Each person can hide it for 7 days.
+
+- **Checks.** Opening the page runs the checks that need no request to another system. The page leaves out internal URLs, IP addresses, file paths and error details, and refers to `engage_doctor` for them. It names an LMS by the host name in its LTI issuer. It never shows a secret.
+- **Connection tests.** **Check connections** asks the background worker to run the reachability and connector tests. One test can run every 5 minutes for the whole install, and it starts no new request after 60 seconds. Engage keeps the last result. If a test has not finished after 5 minutes, the page says that the worker may not be running.
+- **Test email.** While the email item is open, **Send a test email** queues a message to your own address, at most three times an hour. If it does not arrive, look at **Outbound emails** in Django admin for the reason.
+- **Manual items.** Marking an item as done, and taking it back, is written to the audit log. The note is visible to all campus staff.
+
+The page needs the web service and the database. If it does not load, run `engage_doctor` on the server.
 
 ### First-Run Checklist
 
