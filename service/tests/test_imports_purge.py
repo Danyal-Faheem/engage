@@ -20,7 +20,11 @@ from engage.accounts.models import User
 from engage.audit.models import AuditEvent
 from engage.identity.adapters.base import Profile
 from engage.identity.models import LoginProvider, ProviderAccount
-from engage.identity.services import create_imported_account, resolve_provider_user
+from engage.identity.services import (
+    InactiveUserError,
+    create_imported_account,
+    resolve_provider_user,
+)
 from engage.imports.models import (
     ErasedImportKey,
     ImportBatch,
@@ -300,6 +304,21 @@ def test_no_other_account_is_erased(staff: User, provider: LoginProvider, used: 
     assert (user.deleted_at, user.is_active) == (None, True)
     # The link to the other system goes all the same, unless a file had the person again.
     assert ImportedPerson.objects.exists() == (used == "imported_again")
+
+
+def test_an_account_that_staff_closed_stays_closed(
+    staff: User, provider: LoginProvider
+) -> None:
+    """Without the account, its person could sign in and would get a new, open one."""
+    user = _imported(staff, provider, days=900)
+    User.objects.filter(pk=user.pk).update(is_active=False)
+
+    assert purge_unclaimed_accounts(now=timezone.now())["User"] == 0
+
+    user.refresh_from_db()
+    assert (user.is_active, user.deleted_at) == (False, None)
+    with pytest.raises(InactiveUserError):
+        resolve_provider_user(provider, PROFILE)
 
 
 def test_one_run_erases_a_limited_number_and_the_next_takes_the_rest(

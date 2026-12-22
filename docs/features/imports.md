@@ -37,6 +37,6 @@ A file never makes anyone an officer. A person with the role officer joins as a 
 
 ## Unused accounts
 
-An account that nobody has signed in to is erased 400 days after the last file that had the person. `ENGAGE_IMPORT_UNCLAIMED_DAYS` changes this. When a club loses an officer this way, the server log names the club.
+An account that nobody has signed in to is erased 400 days after the last file that had the person. `ENGAGE_IMPORT_UNCLAIMED_DAYS` changes this. When a club loses an officer this way, the server log names the club. An account that staff closed is kept, so that it stays closed.
 
 [Privacy](../privacy.md#83-imports) says what is stored, for how long, and what happens when someone asks to be erased.

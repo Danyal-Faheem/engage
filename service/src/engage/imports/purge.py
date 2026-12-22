@@ -84,7 +84,8 @@ def purge_unclaimed_accounts(*, now: datetime, dry_run: bool = False) -> dict[st
     """Erase imported accounts that nobody signed in to, and forget people not imported lately.
 
     The time counts from the last file that had the person. A club can lose an officer this way,
-    also its last one, so the log names the club.
+    also its last one, so the log names the club. An account that staff closed is left alone,
+    because its person could sign in again without it.
 
     Args:
         now: The reference time.
@@ -96,7 +97,11 @@ def purge_unclaimed_accounts(*, now: datetime, dry_run: bool = False) -> dict[st
     keep_days: int = settings.ENGAGE_IMPORT_UNCLAIMED_DAYS
     cutoff = now - timedelta(days=keep_days)
     unclaimed = User.objects.filter(
-        unclaimed_since__lte=cutoff, last_login__isnull=True, is_staff=False, is_superuser=False
+        unclaimed_since__lte=cutoff,
+        last_login__isnull=True,
+        is_active=True,
+        is_staff=False,
+        is_superuser=False,
     )
     forgotten = ImportedPerson.objects.filter(last_imported_at__lte=cutoff)
     counts = {"User": unclaimed.count(), "ImportedPerson": forgotten.count()}
