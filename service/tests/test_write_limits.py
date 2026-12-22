@@ -10,11 +10,13 @@ from typing import Any
 import pytest
 from django.conf import settings as django_settings
 from django.utils import timezone
+from rest_framework.exceptions import Throttled
 from rest_framework.response import Response
 from rest_framework.test import APIClient
 from rest_framework.throttling import ScopedRateThrottle
 
 from engage.accounts.models import User
+from engage.api.exceptions import custom_exception_handler
 from engage.events.models import Attendance, Event, Registration
 from engage.events.services import create_event, publish_event
 from engage.organizations.models import Organization
@@ -153,6 +155,8 @@ def test_writes_are_limited_per_account_and_reads_are_not(
     for refused in write_twice(first, campus):
         assert refused.status_code == 429
         assert 0 < int(refused["Retry-After"]) <= 3600
+        # The web app shows this text as it is.
+        assert refused.json() == {"detail": "Too many attempts. Try again in 60 minutes."}
 
     assert first.get(read_url).status_code == 200
     second = write_twice(_client(campus.second), campus)
@@ -178,3 +182,22 @@ def test_each_limit_comes_from_its_setting(scope: str, setting: str, default: st
     """The scope uses the environment-backed setting, and the default is the documented one."""
     assert getattr(django_settings, setting) == default
     assert django_settings.REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"][scope] == default
+
+
+@pytest.mark.parametrize(
+    ("wait", "message"),
+    [
+        (1, "Too many attempts. Try again in 1 minute."),
+        (60, "Too many attempts. Try again in 1 minute."),
+        (61, "Too many attempts. Try again in 2 minutes."),
+        (None, "Too many attempts. Try again later."),
+    ],
+)
+def test_a_refusal_says_when_to_try_again(wait: int | None, message: str) -> None:
+    """The text gives whole minutes, and the header keeps the seconds."""
+    response = custom_exception_handler(Throttled(wait=wait), {})
+
+    assert response is not None
+    assert response.status_code == 429
+    assert response.data == {"detail": message}
+    assert response.headers.get("Retry-After") == (None if wait is None else str(wait))
