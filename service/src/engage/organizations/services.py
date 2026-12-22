@@ -37,8 +37,8 @@ from engage.audit.models import AuditEvent
 from engage.audit.services import record
 from engage.badges.services import BadgeRecordItem, badge_record_items
 from engage.connectors.models import Course, CourseGroup, Enrollment, Program, SiteGroup
-from engage.events.models import Attendance, Event
-from engage.imports.models import ImportedSeat
+from engage.events.models import Attendance, Event, RecordSource
+from engage.imports.models import ImportedRecord, ImportedSeat
 from engage.integrations.models import WebhookEventType
 from engage.integrations.services import emit_webhook_event
 from engage.jobs.services import enqueue
@@ -4893,12 +4893,24 @@ class InvolvementTerm(TypedDict):
     officer_roles: list[InvolvementOfficerRole]
 
 
+class InvolvementImport(TypedDict):
+    """Clubs and events that campus staff imported from another system. Engage verified none."""
+
+    source_label: str
+    clubs: list[InvolvementClub]
+    events: list[InvolvementEvent]
+
+
 class InvolvementRecord(TypedDict):
-    """A student's involvement record: badges, then the clubs and events grouped by term."""
+    """A student's involvement record: badges, then the clubs and events grouped by term.
+
+    Imported clubs and events stand apart, grouped by the system they came from.
+    """
 
     display_name: str
     badges: list[BadgeRecordItem]
     terms: list[InvolvementTerm]
+    imported: list[InvolvementImport]
 
 
 def _record_share_digest(raw_token: str) -> str:
@@ -4941,6 +4953,26 @@ def _shared_display_name(user: User) -> str:
     return user.display_name.strip() or "A student"
 
 
+def _import_source_labels(targets: Iterable[Organization | Event]) -> dict[str, str]:
+    """Name the system that each imported club or event came from.
+
+    Args:
+        targets: The clubs and events to look up.
+
+    Returns:
+        Labels by primary key, as text. A target that no import wrote is left out.
+    """
+    return {
+        target_pk: label or source_key
+        for target_pk, label, source_key in ImportedRecord.objects.filter(
+            target_model__in=(Organization._meta.label, Event._meta.label),
+            target_pk__in={str(target.pk) for target in targets},
+        )
+        .order_by("updated_at", "pk")
+        .values_list("target_pk", "last_batch__source_label", "source_key")
+    }
+
+
 def build_involvement_record(user: User, *, include_unlisted: bool = True) -> InvolvementRecord:
     """Build a student's involvement record, grouped by academic term.
 
@@ -4957,6 +4989,9 @@ def build_involvement_record(user: User, *, include_unlisted: bool = True) -> In
     Each item goes under the term that holds its date. An active officer goes under the term of
     its seat when the seat has one, and a past seat under the term it was held for. Items outside
     every term go under "Other", which comes last.
+
+    Imported memberships and attendance are listed apart from the terms, under the name of the
+    system they came from. Engage did not see them happen, so they never look like a check-in.
 
     Badges: the student's awards that have not been revoked, oldest first. They sit outside the
     terms, so a badge never depends on which term it was earned in.
@@ -4986,6 +5021,8 @@ def build_involvement_record(user: User, *, include_unlisted: bool = True) -> In
         )
     terms = list(Term.objects.order_by("-starts_on", "name", "id"))
     groups: dict[uuid.UUID | None, InvolvementTerm] = {}
+    imported_clubs: list[tuple[Organization, InvolvementClub]] = []
+    imported_events: list[tuple[Event, InvolvementEvent]] = []
 
     def group_for(term: Term | None) -> InvolvementTerm:
         """Return the group for a term, creating it on first use.
@@ -5020,18 +5057,20 @@ def build_involvement_record(user: User, *, include_unlisted: bool = True) -> In
     for membership in memberships:
         is_officer = membership.is_officer
         joined_on = timezone.localdate(membership.decision_at or membership.created_at)
+        club = InvolvementClub(
+            organization_name=membership.organization.name,
+            organization_slug=membership.organization.slug,
+            role="officer" if is_officer else "member",
+            position_title=membership.officer_title if is_officer else "",
+            status="active" if membership.state == Membership.State.ACTIVE else "left",
+            joined_on=joined_on,
+        )
+        if membership.origin == Membership.Origin.IMPORTED:
+            imported_clubs.append((membership.organization, club))
+            continue
         seat_term = membership.term if is_officer else None
         term = seat_term if seat_term is not None else _term_for_day(terms, joined_on)
-        group_for(term)["clubs"].append(
-            InvolvementClub(
-                organization_name=membership.organization.name,
-                organization_slug=membership.organization.slug,
-                role="officer" if is_officer else "member",
-                position_title=membership.officer_title if is_officer else "",
-                status="active" if membership.state == Membership.State.ACTIVE else "left",
-                joined_on=joined_on,
-            )
-        )
+        group_for(term)["clubs"].append(club)
 
     attendances = (
         Attendance.objects.filter(
@@ -5047,14 +5086,16 @@ def build_involvement_record(user: User, *, include_unlisted: bool = True) -> In
     for attendance in attendances:
         event = attendance.registration.event
         starts_on = timezone.localdate(event.starts_at)
-        group_for(_term_for_day(terms, starts_on))["events"].append(
-            InvolvementEvent(
-                title=event.title,
-                club_name=event.organization.name,
-                club_slug=event.organization.slug,
-                starts_on=starts_on,
-            )
+        attended = InvolvementEvent(
+            title=event.title,
+            club_name=event.organization.name,
+            club_slug=event.organization.slug,
+            starts_on=starts_on,
         )
+        if attendance.source == RecordSource.IMPORTED:
+            imported_events.append((event, attended))
+            continue
+        group_for(_term_for_day(terms, starts_on))["events"].append(attended)
 
     past_seats = (
         OfficerTermRecord.objects.filter(club_filter, user=user)
@@ -5078,10 +5119,38 @@ def build_involvement_record(user: User, *, include_unlisted: bool = True) -> In
         ordered.append(groups[None])
     for group in ordered:
         group["clubs"].sort(key=lambda club: (club["joined_on"], club["organization_name"]))
+
+    imported: dict[str, InvolvementImport] = {}
+    if imported_clubs or imported_events:
+        labels = _import_source_labels(
+            [club for club, _row in imported_clubs] + [event for event, _row in imported_events]
+        )
+
+        def import_for(target: Organization | Event) -> InvolvementImport:
+            """Return the group of the system that a club or event came from.
+
+            Args:
+                target: The imported club or event.
+
+            Returns:
+                The group, created on first use.
+            """
+            label = labels.get(str(target.pk), "")
+            return imported.setdefault(
+                label, InvolvementImport(source_label=label, clubs=[], events=[])
+            )
+
+        for organization, club in sorted(
+            imported_clubs, key=lambda item: (item[1]["joined_on"], item[1]["organization_name"])
+        ):
+            import_for(organization)["clubs"].append(club)
+        for event, attended in imported_events:
+            import_for(event)["events"].append(attended)
     return InvolvementRecord(
         display_name=_shared_display_name(user),
         badges=badge_record_items(user, include_unlisted=include_unlisted),
         terms=ordered,
+        imported=[imported[label] for label in sorted(imported)],
     )
 
 

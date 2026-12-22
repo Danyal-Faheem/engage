@@ -4243,6 +4243,13 @@ export interface components {
       /** Format: date */
       starts_on: string;
     };
+    /** @description Clubs and events imported from another system. Engage verified none of them. */
+    InvolvementImport: {
+      /** @description Name of the system they came from. Empty when it is not known. */
+      source_label: string;
+      clubs: components["schemas"]["InvolvementClub"][];
+      events: components["schemas"]["InvolvementEvent"][];
+    };
     /** @description One past officer seat on an involvement record, kept when the seat ended. */
     InvolvementOfficerRole: {
       organization_name: string;
@@ -4268,6 +4275,7 @@ export interface components {
       readonly campus_name: string;
       badges: components["schemas"]["InvolvementBadge"][];
       terms: components["schemas"]["InvolvementTerm"][];
+      imported: components["schemas"]["InvolvementImport"][];
     };
     /** @description One term group on an involvement record. ``id`` and the dates are null for "Other". */
     InvolvementTerm: {
@@ -5076,6 +5084,13 @@ export interface components {
       /** Format: date */
       starts_on: string;
     };
+    /** @description Imported clubs and events on a shared record. The clubs' slugs are left out. */
+    PublicInvolvementImport: {
+      /** @description Name of the system they came from. Empty when it is not known. */
+      source_label: string;
+      clubs: components["schemas"]["PublicInvolvementClub"][];
+      events: components["schemas"]["PublicInvolvementEvent"][];
+    };
     /** @description One past officer seat on a shared record. The club's address (its slug) is left out. */
     PublicInvolvementOfficerRole: {
       organization_name: string;
@@ -5100,6 +5115,7 @@ export interface components {
       readonly campus_name: string;
       badges: components["schemas"]["InvolvementBadge"][];
       terms: components["schemas"]["PublicInvolvementTerm"][];
+      imported: components["schemas"]["PublicInvolvementImport"][];
       /** Format: date */
       expires_on: string;
     };

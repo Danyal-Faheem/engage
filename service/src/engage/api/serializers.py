@@ -1619,6 +1619,16 @@ class InvolvementBadgeSerializer(serializers.Serializer):
     awarded_on = serializers.DateField()
 
 
+class InvolvementImportSerializer(serializers.Serializer):
+    """Clubs and events imported from another system. Engage verified none of them."""
+
+    source_label = serializers.CharField(
+        help_text="Name of the system they came from. Empty when it is not known."
+    )
+    clubs = InvolvementClubSerializer(many=True)
+    events = InvolvementEventSerializer(many=True)
+
+
 class InvolvementRecordSerializer(serializers.Serializer):
     """A student's involvement record: badges, then the clubs and events grouped by term."""
 
@@ -1626,6 +1636,7 @@ class InvolvementRecordSerializer(serializers.Serializer):
     campus_name = serializers.SerializerMethodField()
     badges = InvolvementBadgeSerializer(many=True)
     terms = InvolvementTermSerializer(many=True)
+    imported = InvolvementImportSerializer(many=True)
 
     @extend_schema_field(str)
     def get_campus_name(self, obj: Any) -> str:
@@ -1679,10 +1690,18 @@ class PublicInvolvementTermSerializer(serializers.Serializer):
     officer_roles = PublicInvolvementOfficerRoleSerializer(many=True)
 
 
+class PublicInvolvementImportSerializer(InvolvementImportSerializer):
+    """Imported clubs and events on a shared record. The clubs' slugs are left out."""
+
+    clubs = PublicInvolvementClubSerializer(many=True)  # type: ignore[assignment]
+    events = PublicInvolvementEventSerializer(many=True)  # type: ignore[assignment]
+
+
 class PublicInvolvementRecordSerializer(InvolvementRecordSerializer):
     """A shared record, with the day its link stops working. It names clubs but not their slugs."""
 
     terms = PublicInvolvementTermSerializer(many=True)  # type: ignore[assignment]
+    imported = PublicInvolvementImportSerializer(many=True)
     expires_on = serializers.DateField()
 
 

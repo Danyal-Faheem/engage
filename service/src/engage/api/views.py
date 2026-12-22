@@ -951,6 +951,7 @@ class PublicRecordView(APIView):
                     "display_name": record_data["display_name"],
                     "badges": record_data["badges"],
                     "terms": record_data["terms"],
+                    "imported": record_data["imported"],
                     "expires_on": share.expires_on,
                 }
             ).data
