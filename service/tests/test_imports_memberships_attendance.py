@@ -543,7 +543,7 @@ def test_attendance_far_from_its_event_is_recorded_with_a_remark(
 def test_a_date_cell_without_a_time_is_read_as_midnight_and_staff_are_told(
     staff: User, campus: Organization
 ) -> None:
-    """A workbook stores a date and midnight on that date in the same way."""
+    """A workbook stores a date and midnight on that date in the same way, and so do databases."""
     book = Workbook()
     for row in (
         list(CAME) + ["checked_in_at"],
@@ -554,12 +554,12 @@ def test_a_date_cell_without_a_time_is_read_as_midnight_and_staff_are_told(
     content = io.BytesIO()
     book.save(content)
     batch = check_file(staff, "attendance", content.getvalue())
-    assert outcome(batch, 2) == ("create", [("checked_in_at", "midnight")])
-    assert outcome(batch, 3) == ("create", [])
+    midnight_remark = ("create", [("checked_in_at", "midnight")])
+    assert outcome(batch, 2) == outcome(batch, 3) == midnight_remark
 
     apply(staff, batch)
 
-    assert outcome(batch, 2) == ("create", [("checked_in_at", "midnight")])
+    assert outcome(batch, 2) == outcome(batch, 3) == midnight_remark
     midnight = datetime(2024, 4, 1, 4, tzinfo=UTC)
     assert set(Attendance.objects.values_list("checked_in_at", flat=True)) == {midnight}
     # Nothing is written the second time, so there is nothing to look at.

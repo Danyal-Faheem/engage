@@ -371,6 +371,20 @@ def test_importing_events_again_changes_only_what_nobody_edited(staff: User) -> 
     assert first.calendar_sequence == calendar_sequence + 1
 
 
+def test_a_remark_about_a_cell_stays_after_an_event_was_updated(staff: User) -> None:
+    run(staff, "clubs", CLUB)
+    event = {**EVENT, "starts_at": "2024-04-01 00:00:00"}
+    run(staff, "events", event)
+    Event.objects.update(location="Edited here")
+    batch = check(staff, "events", {**event, "title": "New title", "location": "Hall 1"})
+    remarks = ("update", [("starts_at", "midnight"), ("location", "kept")])
+    assert outcome(batch) == remarks
+
+    apply(staff, batch)
+
+    assert outcome(batch) == remarks
+
+
 def test_only_staff_can_call_the_import_services(staff: User) -> None:
     officer = User.objects.create_user(email="officer@example.edu")
     club = create_organization(staff, name="Chess", slug="chess")

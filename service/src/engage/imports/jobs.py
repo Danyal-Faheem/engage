@@ -31,7 +31,7 @@ from .kinds import KINDS
 from .models import ImportBatch, ImportKind, ImportRow, ImportUpload
 from .people import closed_sign_in, erased_outcome, rows_of_erased_people
 from .records import Outcome, RowCheck
-from .rows import RowCleaner, error, errors_from, suggest_mapping
+from .rows import MIDNIGHT, RowCleaner, error, errors_from, suggest_mapping
 from .services import is_import_staff, locked_batch, queue_step
 
 logger = logging.getLogger("engage.imports")
@@ -401,6 +401,9 @@ def _apply_rows(batch_id: UUID, attempt: int, row_ids: Sequence[int]) -> bool:
             if row.action == outcome.action == ImportRow.Action.CREATE:
                 # What the check told staff about this new record is still true.
                 outcome = replace(outcome, notes=row.errors)
+            elif outcome.action in _WRITES:
+                about_cells = [note for note in row.errors if note["code"] == MIDNIGHT]
+                outcome = replace(outcome, notes=[*about_cells, *outcome.notes])
             _store_outcome(row, outcome)
             row.applied_at = timezone.now()
         changed = ["action", "errors", "target_ref", "applied_at"]

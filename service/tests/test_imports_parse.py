@@ -599,3 +599,29 @@ def test_an_event_time_that_cannot_be_right_is_an_error(change: dict[str, Any], 
     _, errors = RowCleaner(ImportKind.EVENTS).clean({**_sample(ImportKind.EVENTS), **change})
 
     assert [e["field"] for e in errors] == [field]
+
+
+@pytest.mark.parametrize(
+    ("cell", "is_questioned"),
+    [
+        (datetime(2024, 4, 1), True),
+        ("2024-04-01 00:00:00", True),
+        ("2024-04-01T00:00", True),
+        ("2024-04-01 00:00:00.000", True),
+        (datetime(2024, 4, 1, 0, 1), False),
+        ("2024-04-01 12:00", False),
+        # With an offset the time was meant. This one is 8 pm in New York.
+        ("2024-04-01T00:00:00Z", False),
+        ("no time", False),
+        ("2024-13-40 00:00", False),
+        (None, False),
+    ],
+)
+def test_midnight_without_an_offset_is_questioned(cell: Any, is_questioned: bool) -> None:
+    cells = {"title": "2024-04-01 00:00", "starts_at": cell, "ends_at": "2024-04-01 20:00"}
+
+    remarks = RowCleaner(ImportKind.EVENTS).remarks(cells)
+
+    assert [(e["field"], e["code"]) for e in remarks] == (
+        [("starts_at", "midnight")] if is_questioned else []
+    )

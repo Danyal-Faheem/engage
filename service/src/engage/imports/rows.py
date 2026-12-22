@@ -29,7 +29,9 @@ from .models import ImportKind
 _EARLIEST_DAY = date(1900, 1, 1)
 # How a spreadsheet writes a long number. An id such as 12E4 has no plus sign.
 _SHORTENED_NUMBER = re.compile(r"-?\d+([.,]\d+)?E\+\d+", re.IGNORECASE)
-_MIDNIGHT = "Engage reads this as midnight. If the time is missing, add it to the file."
+# The code of a remark about the cell itself, which stays true whatever the import does.
+MIDNIGHT = "midnight"
+_MIDNIGHT_REMARK = "Engage reads this as midnight. If the time is missing, add it to the file."
 _CELL_ERROR = "This cell shows a spreadsheet error. Correct it and upload the file again."
 
 
@@ -112,11 +114,23 @@ class DateCell(serializers.Field[date, Any, str, Any]):
         return parsed
 
 
+def _moment(cell: Any) -> datetime | None:
+    """Read a date and time from a cell, or return None when it is not one."""
+    if isinstance(cell, datetime):
+        return cell
+    try:
+        # A day alone would parse as midnight.
+        is_moment = isinstance(cell, str) and parse_date(cell) is None
+        return parse_datetime(cell) if is_moment else None
+    except ValueError:
+        return None
+
+
 class MomentCell(serializers.Field[datetime, Any, str, Any]):
     """A date and time: a date cell, or text such as 2024-09-01 18:00.
 
-    Text that gives only a day is refused. A date cell without a time cannot be told from one at
-    midnight, so ``RowCleaner.remarks`` points it out.
+    Text that gives only a day is refused. A date without a time often comes out as midnight, of a
+    workbook and of a database, so ``RowCleaner.remarks`` points that out.
 
     The result has no zone unless the text gives an offset. The row's own time zone is applied
     later, because it is in another column.
@@ -129,15 +143,7 @@ class MomentCell(serializers.Field[datetime, Any, str, Any]):
 
     def to_internal_value(self, data: Any) -> datetime:
         """Return the moment."""
-        if isinstance(data, datetime):
-            parsed: datetime | None = data
-        else:
-            try:
-                # A day alone would parse as midnight.
-                is_moment = isinstance(data, str) and parse_date(data) is None
-                parsed = parse_datetime(data) if is_moment else None
-            except ValueError:
-                parsed = None
+        parsed = _moment(data)
         if parsed is None:
             self.fail("invalid")
         if parsed.date() < _EARLIEST_DAY:
@@ -382,12 +388,15 @@ class RowCleaner:
             cells: The mapped cells, by field.
 
         Returns:
-            One entry for each date cell at midnight in a column that needs a time.
+            One entry for each column that needs a time and has midnight without an offset.
         """
-        return [
-            error(field, "midnight", _MIDNIGHT)
+        moments = {
+            field: _moment(cell)
             for field, cell in cells.items()
-            if isinstance(cell, datetime)
-            and cell.time() == time.min
-            and isinstance(self._serializer.fields[field], MomentCell)
+            if isinstance(self._serializer.fields[field], MomentCell)
+        }
+        return [
+            error(field, MIDNIGHT, _MIDNIGHT_REMARK)
+            for field, moment in moments.items()
+            if moment is not None and moment.tzinfo is None and moment.time() == time.min
         ]
