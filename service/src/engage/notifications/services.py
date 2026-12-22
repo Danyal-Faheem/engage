@@ -755,8 +755,8 @@ def mark_notifications_read(user: User, *, ids: list[UUID] | None) -> int:
     return qs.update(read_at=timezone.now())
 
 
-def _local_start(event: Event) -> str:
-    """Format an event start in the event's own timezone for a reminder body.
+def local_start(event: Event) -> str:
+    """Format an event start in the event's own timezone, and name the zone.
 
     Args:
         event: Event whose ``starts_at`` and ``timezone`` are set.
@@ -807,7 +807,7 @@ def _send_reminder(registration: Registration, offset: str, now: datetime) -> bo
     event = registration.event
     lead = _starts_in(event.starts_at, now)
     title = f"{event.title} starts {lead}"
-    body = f"{event.title} starts {lead}, on {_local_start(event)}."
+    body = f"{event.title} starts {lead}, on {local_start(event)}."
     with transaction.atomic():
         try:
             with transaction.atomic():

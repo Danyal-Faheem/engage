@@ -168,6 +168,7 @@ from engage.notifications.services import (
     device_is_subscribed,
     inbox_rows_for,
     list_channel_preferences,
+    local_start,
     mark_notifications_read,
     set_channel_preference,
     subscribe_device,
@@ -5378,12 +5379,7 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
                     "id": event.id,
                     "type": "event",
                     "title": event.title,
-                    "text": (
-                        f"{timezone.localtime(event.starts_at):%Y-%m-%d %H:%M}"
-                        f" | {event.organization.name}"
-                        if event.starts_at
-                        else event.organization.name
-                    ),
+                    "text": f"{local_start(event)} | {event.organization.name}",
                     "organization_name": event.organization.name,
                     "kind": (
                         "course_space"

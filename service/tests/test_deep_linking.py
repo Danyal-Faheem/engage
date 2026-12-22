@@ -752,7 +752,7 @@ def test_deep_link_candidates_api(
 
 
 @pytest.mark.django_db
-def test_deep_link_event_candidates_show_campus_time(
+def test_deep_link_event_candidates_show_the_time_in_the_zone_of_the_event(
     client: Client,
     instructor: User,
     registration: LTIRegistration,
@@ -761,11 +761,12 @@ def test_deep_link_event_candidates_show_campus_time(
     club_event: Event,
     settings: Any,
 ) -> None:
-    """The picker's text names no time zone, so it shows the time that the campus clock does."""
+    """The text follows the event's own zone and names it, also when the campus uses another."""
     settings.TIME_ZONE = "Asia/Dubai"
     Event.objects.filter(pk=club_event.pk).update(
         starts_at=datetime(2030, 10, 1, 21, 30, tzinfo=UTC),
         ends_at=datetime(2030, 10, 1, 22, 30, tzinfo=UTC),
+        timezone="America/New_York",
     )
     session = DeepLinkSession.objects.create(
         user=instructor,
@@ -780,7 +781,9 @@ def test_deep_link_event_candidates_show_campus_time(
     response = client.get(f"/api/v1/deep-links/{session.id}/candidates/?type=event")
 
     texts = {row["id"]: row["text"] for row in response.json()["results"]}
-    assert texts[str(club_event.id)] == f"2030-10-02 01:30 | {club_event.organization.name}"
+    assert texts[str(club_event.id)] == (
+        f"Tue 01 Oct 2030, 17:30 America/New_York | {club_event.organization.name}"
+    )
 
 
 @pytest.mark.django_db
