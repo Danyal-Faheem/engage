@@ -22,6 +22,11 @@ const SEATS_KEY = ["imported-seats"] as const;
 export const IMPORT_POLL_MS = 3000;
 /** How many seats one decision can hold. The API refuses more. */
 export const SEATS_PER_DECISION = 200;
+/**
+ * Nothing that staff start here waits for a connection. By default a click without one would run
+ * later, also after they changed their mind.
+ */
+const AT_ONCE = { networkMode: "always" } as const;
 
 /**
  * Loads a page of imports, newest first. While one of them runs, it asks again every few seconds.
@@ -104,6 +109,7 @@ export function useImportRows(batch: ImportBatch, action: ImportRowAction | null
 export function useCreateImport() {
   const queryClient = useQueryClient();
   return useMutation<ImportBatch, Error, FormData>({
+    ...AT_ONCE,
     mutationFn: (form) => api.imports.create(form),
     // Also after a refusal: a sign-in can have been switched off since the form was opened.
     onSettled: () => queryClient.invalidateQueries({ queryKey: IMPORTS_KEY }),
@@ -124,6 +130,7 @@ export type ImportStep =
 export function useImportStep(id: string) {
   const queryClient = useQueryClient();
   return useMutation<ImportBatch, Error, ImportStep>({
+    ...AT_ONCE,
     mutationFn: (step) =>
       step.action === "mapping"
         ? api.imports.setMapping(id, step.mapping)
@@ -186,6 +193,7 @@ export function useWaitingSeatCount() {
 export function useDecideImportedSeats() {
   const queryClient = useQueryClient();
   return useMutation<ImportedSeat[], Error, ImportSeatDecision>({
+    ...AT_ONCE,
     mutationFn: (decision) => api.imports.decideSeats(decision),
     onSettled: () => {
       queryClient.invalidateQueries({ queryKey: SEATS_KEY });

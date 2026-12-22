@@ -1,3 +1,4 @@
+import { onlineManager } from "@tanstack/react-query";
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -22,7 +23,10 @@ function stubSeats(seats: ImportedSeat[]) {
   });
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  onlineManager.setOnline(true);
+  vi.restoreAllMocks();
+});
 
 describe("OfficerApprovalList", () => {
   it("shows who gets which seat until when, and chooses nobody", async () => {
@@ -114,6 +118,17 @@ describe("OfficerApprovalList", () => {
 
     expect(await screen.findByText("The decision was not saved")).toBeVisible();
     expect(screen.getByRole("checkbox", { name: /Person 1/ })).toBeChecked();
+  });
+
+  it("does not keep a decision for later when there is no connection", async () => {
+    const decide = stubSeats([makeSeat(1)]);
+    decide.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    renderWithProviders(<OfficerApprovalList headingLevel={2} />);
+    await userEvent.click(await screen.findByRole("checkbox", { name: /Person 1/ }));
+    onlineManager.setOnline(false);
+    await userEvent.click(screen.getByRole("button", { name: "Approve 1 officer" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Check your connection");
   });
 
   it("is an empty page, but no empty section, when nothing waits", async () => {

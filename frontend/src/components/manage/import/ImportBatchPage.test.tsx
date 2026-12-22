@@ -1,3 +1,4 @@
+import { onlineManager } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,6 +27,7 @@ function stubApi(): void {
     const { pathname, search } = new URL(url, "http://engage.test");
     const method = init.method ?? "GET";
     const path = `${pathname}${search}`.replace("/api/v1/imports/", "");
+    if (!onlineManager.isOnline()) throw new TypeError("Failed to fetch");
     requests.push({ method, path, body: init.body ? JSON.parse(String(init.body)) : null });
     if (refusal && (method !== "GET" || refusal.status >= 500)) {
       return Response.json(refusal.body, { status: refusal.status });
@@ -75,6 +77,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  onlineManager.setOnline(true);
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -213,6 +216,20 @@ describe("the steps of an import", () => {
     expect(await screen.findByText("Importing")).toBeVisible();
     expect(writes()).toEqual(["POST batch-1/apply/"]);
     expect(screen.queryByRole("button", { name: "Cancel import" })).toBeNull();
+  });
+
+  it("fails at once without a connection, and applies nothing when it is back", async () => {
+    open({});
+    await userEvent.click(await screen.findByRole("button", { name: "Apply import" }));
+    onlineManager.setOnline(false);
+    const dialog = screen.getByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Apply import" }));
+
+    expect(await screen.findByText("Check your connection, then try again.")).toBeVisible();
+    await act(async () => onlineManager.setOnline(true));
+    await waitFor(() => expect(polls()).toBeGreaterThan(1));
+    expect(writes()).toEqual([]);
+    expect(screen.getByText("Ready to import")).toBeVisible();
   });
 
   it("offers no import when every row has an error", async () => {

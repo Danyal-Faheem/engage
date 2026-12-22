@@ -1,3 +1,4 @@
+import { onlineManager } from "@tanstack/react-query";
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Route, Routes } from "react-router-dom";
@@ -43,6 +44,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  onlineManager.setOnline(true);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -168,6 +170,17 @@ describe("ImportUploadPage", () => {
     await userEvent.upload(screen.getByLabelText("File"), FILE);
     await upload();
     expect(await screen.findByRole("alert")).toHaveTextContent(advice);
+  });
+
+  it("says at once that the file was not sent when there is no connection", async () => {
+    vi.mocked(api.imports.create).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    open();
+    await userEvent.click(await screen.findByRole("radio", { name: /Clubs/ }));
+    await userEvent.upload(screen.getByLabelText("File"), FILE);
+    onlineManager.setOnline(false);
+    await upload();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("The file could not be sent.");
   });
 
   it("downloads the template without sending the form", async () => {
