@@ -73,6 +73,17 @@ class User(AbstractBaseUser, PermissionsMixin):
     # Set while an account that an import made waits for its first sign-in. Until then the person
     # is in their clubs, but gets no messages and is in no course space.
     unclaimed_since = models.DateTimeField(null=True, blank=True, db_index=True)
+    # The account of the same person that this one was joined to when they signed in. This one is
+    # closed since then. What a join does not move stays here, so an export and an erasure of the
+    # other account cover this one too.
+    joined_into = models.ForeignKey(
+        "self",
+        on_delete=models.RESTRICT,
+        null=True,
+        blank=True,
+        editable=False,
+        related_name="joined_accounts",
+    )
 
     objects = UserManager()
 

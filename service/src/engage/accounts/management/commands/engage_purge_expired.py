@@ -12,6 +12,7 @@ from django.db import transaction
 from django.db.models import Q, QuerySet
 from django.utils import timezone
 
+from engage.accounts.privacy import purge_joined_accounts
 from engage.audit.models import AuditEvent
 from engage.connectors.models import Course, Enrollment, ExternalUser, SyncJob
 from engage.events.models import CheckInAttempt, RegistrationAnswer
@@ -41,8 +42,8 @@ class Command(BaseCommand):
 
     help = (
         "Purge expired or consumed transient records (sessions, OAuth, LTI, CheckIn, Connectors, "
-        "import files and rows, unreferenced media) and erase imported accounts that nobody signed "
-        "in to."
+        "import files and rows, unreferenced media). Erase imported accounts that nobody signed in "
+        "to, and accounts that were joined to one that is erased."
     )
 
     def add_arguments(self, parser: CommandParser) -> None:
@@ -211,6 +212,7 @@ class Command(BaseCommand):
 
         imports = purge_import_data(now=now, dry_run=dry_run)
         imports |= purge_unclaimed_accounts(now=now, dry_run=dry_run)
+        imports["User (joined to an erased one)"] = purge_joined_accounts(dry_run=dry_run)
         for name, count in imports.items():
             total_count += count
             self.stdout.write(

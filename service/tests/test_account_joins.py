@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib
+import io
 import time
 import uuid
 from collections.abc import Callable
@@ -10,26 +12,44 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
-from django.db import connection
+from django.apps import apps as global_apps
+from django.core.management import call_command
+from django.db import connection, transaction
 from django.db.models import QuerySet
 from django.utils import timezone
 
-from engage.accounts.models import User
-from engage.accounts.privacy import erase_user
+from engage.accounts.models import ErasureRequest, User
+from engage.accounts.privacy import (
+    erase_own_account,
+    erase_user,
+    export_user_data,
+    purge_joined_accounts,
+)
 from engage.audit.models import AuditEvent
+from engage.audit.services import record
 from engage.connectors.models import Connector, Course, ExternalUser, SyncJob
 from engage.connectors.services import sync_course
-from engage.events.models import Attendance, Event, RecordSource, Registration
+from engage.events.models import Attendance, Event, EventInterest, RecordSource, Registration
+from engage.feedback.models import EventFeedback
 from engage.identity.adapters.base import Profile
 from engage.identity.models import LoginProvider
 from engage.identity.services import (
     IdentityConflictError,
+    _join_accounts,
     attach_lti_identity,
     resolve_provider_user,
 )
 from engage.imports.models import ImportedSeat
 from engage.lti.models import LTIDeployment, LTIIdentity, LTIRegistration, PendingLaunch
-from engage.organizations.models import Membership, OfficerTermRecord, Organization
+from engage.organizations.models import (
+    Announcement,
+    ApplicationFounder,
+    Follow,
+    Membership,
+    OfficerTermRecord,
+    Organization,
+    OrganizationApplication,
+)
 from engage.organizations.services import (
     _merge_club_memberships,
     _merge_space_memberships,
@@ -43,6 +63,7 @@ from moodle_support import TOKEN, FakeMoodle, make_adapter, student, teacher
 
 ISSUER = "https://moodle.example.edu"
 SUBJECT = "4"
+OLD_ACCOUNT = "adopted_from_user_id"
 
 State = Membership.State
 Origin = Membership.Origin
@@ -695,6 +716,152 @@ def test_an_account_erased_in_the_meantime_takes_nothing_over(campus: Campus) ->
     assert Membership.objects.get().user == launched
 
 
+# --- What stays under the account that goes ------------------------------------------------------
+
+
+def _active_launch_only_account(campus: Campus) -> User:
+    """A launch-only account that left traces which a join does not move."""
+    launched = campus.launch_only_account()
+    User.objects.filter(pk=launched.pk).update(display_name="Zoe Launched")
+    launched.refresh_from_db()
+    club = _club()
+    event = _past_event(club, RecordSource.ENGAGE)
+    leave_membership(launched, _member(launched, _club("Film")))
+    Follow.objects.create(user=launched, organization=club)
+    EventInterest.objects.create(user=launched, event=event)
+    EventFeedback.objects.create(user=launched, event=event, rating=2, comment="Zoe was bored")
+    Announcement.objects.create(organization=club, author=launched, title="Hello", body="All")
+    OfficerTermRecord.objects.create(
+        user=launched,
+        organization=club,
+        title="Treasurer",
+        started_on=timezone.localdate(),
+        ended_on=timezone.localdate(),
+    )
+    ApplicationFounder.objects.create(
+        user=launched,
+        application=OrganizationApplication.objects.create(
+            proposed_name="Go", proposed_slug="go", submitted_by=campus.staff
+        ),
+    )
+    return launched
+
+
+def _models_with(text: str) -> list[str]:
+    """Return every model that has a row with this text in it."""
+    return [
+        model._meta.label
+        for model in global_apps.get_models()
+        if any(text in str(row) for row in model._base_manager.values())
+    ]
+
+
+def test_an_export_covers_the_accounts_that_were_joined_into_this_one(campus: Campus) -> None:
+    launched = _active_launch_only_account(campus)
+    user = campus.sign_in()
+    attach_lti_identity(campus.launch(), user)
+
+    launched.refresh_from_db()
+    assert (launched.joined_into, launched.display_name) == (user, "Zoe Launched")
+    # Posts and founder lists still say who this was.
+    assert Announcement.objects.get().author == launched
+    [old] = export_user_data(user)["joined_accounts"]
+    assert old["profile"]["display_name"] == "Zoe Launched"
+    assert [answer["comment"] for answer in old["event_feedback"]] == ["Zoe was bored"]
+    for section in ("follows", "event_interests", "announcements", "officer_term_records"):
+        assert len(old[section]) == 1, section
+    assert old.keys() == export_user_data(user).keys()
+    assert old["joined_accounts"] == []
+
+
+@pytest.mark.parametrize("own_request", [True, False])
+def test_an_erasure_covers_the_accounts_that_were_joined_into_this_one(
+    campus: Campus, own_request: bool
+) -> None:
+    launched = _active_launch_only_account(campus)
+    user = campus.sign_in()
+    attach_lti_identity(campus.launch(), user)
+    assert "audit.AuditEvent" in _models_with("Zoe")
+
+    if own_request:
+        erase_own_account(user)
+    else:
+        erase_user(user, requested_by=campus.staff, reason="asked")
+
+    launched.refresh_from_db()
+    assert launched.deleted_at is not None
+    assert _models_with("Zoe") == []
+    assert Announcement.objects.get().author is None
+    for model in (Follow, EventInterest, EventFeedback, OfficerTermRecord, ApplicationFounder):
+        assert not model._base_manager.exists(), model
+    requests = ErasureRequest.objects.values_list("user", "requested_by")
+    asked_by = user.pk if own_request else campus.staff.pk
+    assert set(requests) == {(user.pk, asked_by), (launched.pk, asked_by)}
+
+
+def test_an_account_that_staff_opened_again_is_not_part_of_the_other_one(campus: Campus) -> None:
+    launched = _active_launch_only_account(campus)
+    user = campus.sign_in()
+    attach_lti_identity(campus.launch(), user)
+    User.objects.filter(pk=launched.pk).update(is_active=True)
+
+    assert export_user_data(user)["joined_accounts"] == []
+    erase_user(user)
+    call_command("engage_purge_expired", stdout=io.StringIO())
+
+    launched.refresh_from_db()
+    assert (launched.deleted_at, launched.display_name) == (None, "Zoe Launched")
+
+
+def test_the_purge_erases_what_was_joined_into_an_account_that_was_erased_before(
+    campus: Campus, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("engage.accounts.privacy.ACCOUNTS_PER_RUN", 1)
+    joined = []
+    for subject in ("11", "12"):
+        joined.append(campus.launch_only_account(subject))
+        user = campus.sign_in(subject)
+        attach_lti_identity(campus.launch(subject), user)
+        # An earlier release knew nothing of the link.
+        User.objects.filter(pk=joined[-1].pk).update(joined_into=None)
+        erase_user(user)
+        User.objects.filter(pk=joined[-1].pk).update(joined_into=user)
+    here = campus.launch_only_account("13")
+    attach_lti_identity(campus.launch("13"), campus.sign_in("13"))
+
+    assert purge_joined_accounts(dry_run=True) == 2
+    assert _models_with("Launched") == ["accounts.User"]
+    assert [purge_joined_accounts() for _ in range(3)] == [1, 1, 0]
+
+    assert not User.objects.filter(pk__in=[old.pk for old in joined], deleted_at=None).exists()
+    here.refresh_from_db()
+    assert here.deleted_at is None
+
+
+def test_the_migration_links_the_accounts_that_were_joined_before(campus: Campus) -> None:
+    links: dict[str, tuple[User, User]] = {}
+    for subject in ("11", "12", "13"):
+        launched, user = campus.launch_only_account(subject), campus.sign_in(subject)
+        attach_lti_identity(campus.launch(subject), user)
+        links[subject] = (launched, user)
+    User.objects.update(joined_into=None)
+    User.objects.filter(pk=links["12"][0].pk).update(is_active=True)
+    erase_user(links["13"][0])
+    # The other account can be erased already. Then the purge needs the link.
+    erase_user(links["11"][1])
+    # A first launch links an identity too, and takes no other account over.
+    attach_lti_identity(campus.launch("14"), campus.sign_in("14"))
+    gone = campus.launch_only_account("15", is_active=False)
+    record("identity.linked", gone, changes={"user_id": uuid.uuid4(), OLD_ACCOUNT: gone.pk})
+
+    migration = importlib.import_module("engage.accounts.migrations.0007_fill_joined_into")
+    for _ in range(2):
+        migration.fill_joined_into(global_apps, None)
+
+    linked = User.objects.filter(joined_into__isnull=False).values_list("pk", "joined_into")
+    assert list(linked) == [(links["11"][0].pk, links["11"][1].pk)]
+
+
 def test_a_join_locks_rows_in_the_documented_order(
     campus: Campus, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -789,8 +956,36 @@ def test_a_join_racing_an_erasure_ends_in_one_of_the_two_orders(
     assert joined is None or isinstance(joined, IdentityConflictError)
     accounts[erased].refresh_from_db()
     assert accounts[erased].deleted_at is not None
+    if joined is None and erased == "user":
+        # The erasure waited for the join, and found out about the other account after it.
+        launched.refresh_from_db()
+        assert launched.deleted_at is not None
     assert not Membership.objects.filter(user=accounts[erased], state=State.ACTIVE).exists()
     assert not LTIIdentity.objects.filter(user=accounts[erased]).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+@needs_row_locks
+@pytest.mark.parametrize("delay", [0, 0.002, 0.004, 0.006, 0.01])
+@pytest.mark.parametrize("old_account", [1, 2**128 - 1])
+def test_an_erasure_racing_a_second_opening_of_the_launch_ends_well(
+    campus: Campus, race: Any, delay: float, old_account: int
+) -> None:
+    """Both lock the two accounts, and either account can be the first by primary key."""
+    launched = campus.launch_only_account(id=uuid.UUID(int=old_account))
+    user = campus.sign_in()
+    read_before = LTIIdentity.objects.get()
+    attach_lti_identity(campus.launch(), user)
+    again = campus.launch()
+
+    opened, erasure = race(
+        _later(delay, transaction.atomic(lambda: _join_accounts(read_before, user, again))),
+        lambda: erase_user(user),
+    )
+
+    assert erasure is None
+    assert opened is None or isinstance(opened, IdentityConflictError)
+    assert not User.objects.filter(pk__in=(user.pk, launched.pk), deleted_at=None).exists()
 
 
 @pytest.mark.django_db(transaction=True)

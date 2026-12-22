@@ -453,10 +453,11 @@ def _join_accounts(identity: LTIIdentity, user: User, pending: PendingLaunch) ->
     locked_identity.user = user
     locked_identity.save(update_fields=["user"])
 
-    # The launch-only account stays as an inactive row for the audit log.
+    # The launch-only account stays as an inactive row for what still names it.
     joined.is_active = False
     joined.unclaimed_since = None
-    joined.save(update_fields=["is_active", "unclaimed_since"])
+    joined.joined_into = user
+    joined.save(update_fields=["is_active", "unclaimed_since", "joined_into"])
     record(
         "identity.linked",
         locked_identity,

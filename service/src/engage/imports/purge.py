@@ -15,7 +15,7 @@ from django.db import transaction
 from django.db.models import Exists, OuterRef, Q
 
 from engage.accounts.models import User
-from engage.accounts.privacy import erase_user
+from engage.accounts.privacy import ACCOUNTS_PER_RUN, erase_user
 from engage.jobs.models import Job
 from engage.organizations.models import Membership
 
@@ -27,9 +27,6 @@ logger = logging.getLogger("engage.imports")
 
 # Days that a file waits for staff. After that its import is cancelled and needs a new upload.
 UPLOAD_RETENTION_DAYS = 7
-# Accounts that one run erases. Each takes about a tenth of a second, and the worker does nothing
-# else in that time. The next run takes the rest.
-ACCOUNTS_PER_RUN = 500
 
 _APPLYING = ImportBatch.Status.APPLYING
 
