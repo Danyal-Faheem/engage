@@ -41,6 +41,9 @@ PLACEHOLDER_PUBLIC_BASE_URL = "http://testserver"
 FILE_BASED_CACHE_BACKEND = "django.core.cache.backends.filebased.FileBasedCache"
 # Names an event may carry for UTC. None of them says that the campus is in another zone.
 _UTC_NAMES = frozenset({"UTC", "Etc/UTC", "GMT", "Etc/GMT"})
+# Days above which keeping what an import file said about people needs a reason.
+_LONG_IMPORT_RETENTION_DAYS = 365
+_LONG_UNCLAIMED_DAYS = 3650
 
 
 def check_secret_key() -> Iterator[CheckResult]:
@@ -313,6 +316,25 @@ def check_campus_time_zone() -> Iterator[CheckResult]:
             f"The most common event time zone is {usual[0]}, but ENGAGE_TIME_ZONE is not set. "
             "Reports, badges, officer seats and renewals change day at midnight UTC. "
             "Set ENGAGE_TIME_ZONE to the campus time zone, or to UTC to keep it."
+        )
+
+
+def check_imports() -> Iterator[CheckResult]:
+    """Warn when imported data about people is kept very long, and say when it earns badges."""
+    if settings.ENGAGE_IMPORT_RETENTION_DAYS > _LONG_IMPORT_RETENTION_DAYS:
+        yield warn(
+            "ENGAGE_IMPORT_RETENTION_DAYS keeps the rows of import files for more than a year. "
+            "They hold names and addresses, so set it lower."
+        )
+    if settings.ENGAGE_IMPORT_UNCLAIMED_DAYS > _LONG_UNCLAIMED_DAYS:
+        yield warn(
+            "ENGAGE_IMPORT_UNCLAIMED_DAYS keeps imported accounts that nobody signed in to for "
+            "more than ten years. Set it lower."
+        )
+    if settings.ENGAGE_IMPORT_COUNTS_FOR_BADGES:
+        yield info(
+            "ENGAGE_IMPORT_COUNTS_FOR_BADGES is on: imported history earns badges for the time "
+            "before the import."
         )
 
 
