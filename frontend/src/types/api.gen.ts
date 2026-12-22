@@ -3464,6 +3464,7 @@ export interface components {
       readonly checked_in_at: string | null;
       readonly checked_in_by: components["schemas"]["UserMe"];
       readonly is_voided: boolean;
+      readonly source: components["schemas"]["RecordSourceEnum"];
       /** Format: date-time */
       readonly created_at: string;
     };
@@ -4027,6 +4028,7 @@ export interface components {
       readonly description: string;
       readonly category: components["schemas"]["EventCategoryEnum"];
       readonly status: components["schemas"]["EventStatusEnum"];
+      readonly source: components["schemas"]["RecordSourceEnum"];
       readonly audience: components["schemas"]["AudienceEnum"];
       /** Format: date-time */
       readonly starts_at: string;
@@ -5704,6 +5706,12 @@ export interface components {
       readonly include_unlisted: boolean;
       readonly path: string;
     };
+    /**
+     * @description * `engage` - Engage
+     *     * `imported` - Imported
+     * @enum {string}
+     */
+    RecordSourceEnum: "engage" | "imported";
     /** @description Serializer for event attendee registrations, including waitlist place and offer deadline. */
     Registration: {
       /** Format: uuid */

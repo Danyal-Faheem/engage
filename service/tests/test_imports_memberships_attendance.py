@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import connection
+from django.test import Client
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -344,6 +345,21 @@ def test_attendance_is_recorded_as_imported(staff: User, campus: Organization) -
     assert sara.registration.status == Registration.Status.REGISTERED
     # A person does not become a member of a club by going to its event.
     assert not Membership.objects.exists()
+
+
+def test_the_api_tells_imported_history_from_what_engage_recorded(
+    staff: User, campus: Organization, client: Client
+) -> None:
+    run(staff, "attendance", CAME)
+    attended = Attendance.objects.get()
+    attended.registration.user.unclaimed_since = None
+    attended.registration.user.save(update_fields=["unclaimed_since"])
+    client.force_login(attended.registration.user)
+
+    event = client.get(f"/api/v1/events/{attended.registration.event_id}/").json()
+    (attendance,) = client.get("/api/v1/me/involvement/").json()["attendances"]
+
+    assert event["source"] == attendance["source"] == "imported"
 
 
 def test_the_same_attendance_again_changes_nothing(staff: User, campus: Organization) -> None:

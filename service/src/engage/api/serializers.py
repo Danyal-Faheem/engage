@@ -1122,6 +1122,7 @@ class EventDetailSerializer(EventViewerSerializer):
             "description",
             "category",
             "status",
+            "source",
             "audience",
             "starts_at",
             "ends_at",
@@ -1525,6 +1526,7 @@ class AttendanceSerializer(serializers.ModelSerializer):
             "checked_in_at",
             "checked_in_by",
             "is_voided",
+            "source",
             "created_at",
         )
         read_only_fields = fields
