@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import datetime
+import gzip
 import json
+from collections.abc import Callable
 from typing import Any
 from unittest.mock import patch
 
@@ -62,6 +64,7 @@ from engage.lti.tool_keys import rotate_tool_key
 from engage.organizations.models import Membership
 from engage.organizations.services import ensure_space
 from engage.secret_store import generate_key
+from local_server import LocalServer, RecordedRequest, StubResponse
 
 ISSUER = "https://lms.example.edu"
 
@@ -1127,3 +1130,46 @@ def test_nrps_limit_skipped_when_url_near_max_length_and_small_page_pagination(
         enrollments = list(adapter.iter_enrollments(nrps_course.external_id))
     assert len(enrollments) == total_pages * per_page
     assert seen_pages == total_pages
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("source", LTIRegistration.Source.values)
+def test_nrps_roster_is_read_from_a_platform_that_compresses_every_answer(
+    source: str,
+    local_server: Callable[..., LocalServer],
+    settings: Any,
+    registration: LTIRegistration,
+    lti_context: LTIContext,
+    nrps_connector: Connector,
+    nrps_course: Course,
+) -> None:
+    """Every page and the token are decompressed, whoever registered the platform."""
+    settings.DEBUG = True
+    settings.ENGAGE_DR_ALLOW_PRIVATE_HOSTS = True
+    rotate_tool_key()
+    server = local_server()
+    site = f"http://127.0.0.1:{server.port}"
+
+    def always_gzip(request: RecordedRequest) -> StubResponse:
+        headers = {"Content-Encoding": "gzip"}
+        if request.path == "/token":
+            answer: dict[str, Any] = {"access_token": "tok", "expires_in": 300}
+        else:
+            page = 2 if "page=2" in request.path else 1
+            answer = {"members": [{"user_id": f"u{page}", "roles": ["Learner"]}]}
+            if page == 1:
+                headers["Link"] = f'<{site}/members?page=2>; rel="next"'
+        return StubResponse(200, gzip.compress(json.dumps(answer).encode()), headers)
+
+    server.responder = always_gzip
+    registration.source = source
+    registration.issuer = site
+    registration.auth_token_url = f"{site}/token"
+    registration.save()
+    lti_context.nrps_memberships_url = f"{site}/members"
+    lti_context.save()
+
+    adapter = NrpsConnectorAdapter(Connector.objects.get(pk=nrps_connector.pk))
+    enrollments = list(adapter.iter_enrollments(nrps_course.external_id))
+
+    assert [enrollment.member.external_user_id for enrollment in enrollments] == ["u1", "u2"]

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import gzip
 import io
 import json
 import logging
 import secrets
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from typing import Any
@@ -85,6 +87,7 @@ from engage.lti.services import (
 from engage.lti.tool_keys import rotate_tool_key
 from engage.organizations.models import Membership, Organization
 from engage.secret_store import generate_key
+from local_server import LocalServer, RecordedRequest, StubResponse
 
 HEADER_DL = "HTTP_X_ENGAGE_DEEP_LINK"
 
@@ -2461,3 +2464,53 @@ def test_backfill_requeues_registration_disabled_but_skips_unrelated_terminal_fa
     untouched = AgsScoreJob.objects.get(line_item=li, user=learner2)
     assert untouched.status == AgsScoreJob.Status.SKIPPED
     assert untouched.error_code == "http_422"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("source", LTIRegistration.Source.values)
+def test_score_job_sends_one_score_to_a_platform_that_compresses_every_answer(
+    source: str,
+    local_server: Callable[..., LocalServer],
+    settings: Any,
+    registration: LTIRegistration,
+    context: LTIContext,
+    event: Event,
+    learner: User,
+) -> None:
+    """The platform has recorded the score, so an unread answer must not send it again."""
+    settings.DEBUG = True
+    settings.ENGAGE_DR_ALLOW_PRIVATE_HOSTS = True
+    rotate_tool_key()
+
+    def always_gzip(request: RecordedRequest) -> StubResponse:
+        answer = {"access_token": "tok", "expires_in": 300} if request.path == "/token" else {}
+        body = gzip.compress(json.dumps(answer).encode())
+        return StubResponse(200, body, {"Content-Encoding": "gzip"})
+
+    server = local_server()
+    server.responder = always_gzip
+    site = f"http://127.0.0.1:{server.port}"
+    LTIRegistration.objects.filter(pk=registration.pk).update(
+        source=source, issuer=site, auth_token_url=f"{site}/token"
+    )
+    li = EventLineItem.objects.create(
+        event=event,
+        context=context,
+        lineitem_url=f"{site}/lineitems/5",
+        status=EventLineItem.Status.ACTIVE,
+    )
+    _enroll_user(context, learner, "sub-bob")
+    now = timezone.now()
+    AgsScoreJob.objects.create(
+        line_item=li,
+        user=learner,
+        target_state=AgsScoreJob.TargetState.PRESENT,
+        event_timestamp=now - timedelta(seconds=5),
+        not_before=now - timedelta(seconds=1),
+    )
+
+    job = process_next_ags_score_job(now=now)
+
+    assert job is not None
+    assert (job.status, job.error_code) == (AgsScoreJob.Status.SUCCEEDED, "")
+    assert [request.path for request in server.requests] == ["/token", "/lineitems/5/scores"]

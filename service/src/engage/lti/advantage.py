@@ -350,9 +350,7 @@ def _send_manual_request(
 ) -> tuple[int, dict[str, str], bytes]:
     """Send one request to a platform that staff registered by hand.
 
-    Staff typed the URLs, so a private address is allowed; plain http still is not. A compressed
-    answer is decompressed rather than refused: the platform may have recorded the score already,
-    and an error would send it again.
+    Staff typed the URLs, so a private address is allowed; plain http still is not.
     """
     parsed = urlsplit(url)
     scheme = parsed.scheme.lower()
@@ -459,6 +457,7 @@ def fetch_service_token(
                 allow_http=_allow_http(),
                 allow_private=_allow_private(),
                 timeout=TOKEN_TIMEOUT,
+                decode_content=True,
             )
         except (GuardError, ResponseTooLarge):
             raise LTIAdvantageTokenError(
@@ -537,7 +536,9 @@ def advantage_request(
     """Issue an authenticated HTTP request to an allowed LTI Advantage service URL.
 
     Automatically fetches/caches an OAuth 2.0 service token and retries once on HTTP 401 after
-    evicting and refreshing the cached token.
+    evicting and refreshing the cached token. An answer that the platform compressed unasked is
+    decompressed and not refused: it may have recorded a score already, and an error would make the
+    job send that score again.
 
     Args:
         registration: Enabled ``LTIRegistration`` authorizing the call.
@@ -590,6 +591,7 @@ def advantage_request(
                     allow_http=_allow_http(),
                     allow_private=_allow_private(),
                     timeout=SERVICE_TIMEOUT,
+                    decode_content=True,
                 )
             except ResponseTooLarge:
                 raise LTIAdvantageError(
