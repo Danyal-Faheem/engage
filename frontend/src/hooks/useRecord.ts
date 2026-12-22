@@ -10,8 +10,8 @@ import type {
   InvolvementRecord,
   PublicInvolvementRecord,
   RecordShare,
+  RecordShareCreate,
   RecordShareCreated,
-  RecordShareExpiry,
 } from "../types";
 
 /** React Query key for the signed-in student's own record. */
@@ -86,8 +86,8 @@ export function useRecordShares() {
  */
 export function useCreateRecordShare() {
   const queryClient = useQueryClient();
-  return useMutation<RecordShareCreated, Error, RecordShareExpiry>({
-    mutationFn: (expiresInDays) => api.record.createShare(expiresInDays),
+  return useMutation<RecordShareCreated, Error, RecordShareCreate>({
+    mutationFn: (body) => api.record.createShare(body),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: RECORD_SHARES_QUERY_KEY }),
   });
 }

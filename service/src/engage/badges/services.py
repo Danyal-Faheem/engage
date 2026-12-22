@@ -14,7 +14,7 @@ import logging
 import uuid
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
-from datetime import date
+from datetime import UTC, date
 from typing import Any, TypedDict
 
 from django.conf import settings
@@ -26,7 +26,7 @@ from django.utils import timezone
 from engage.accounts.models import User
 from engage.accounts.services import lock_user_for_write
 from engage.audit.services import record
-from engage.events.models import Attendance
+from engage.events.models import Attendance, Event
 from engage.media.models import MediaAsset
 from engage.media.references import is_referenced
 from engage.notifications.models import NotificationKind
@@ -190,24 +190,28 @@ def _attendance_evidence_for(
 
 
 def _officer_term_evidence(
-    badge: BadgeClass, terms: Sequence[Term], *, today: date
+    badge: BadgeClass, terms: Sequence[Term], *, today: date, only: Q | None = None
 ) -> dict[uuid.UUID, list[str]]:
     """Return, per student, the distinct terms with an officer seat, earliest term first.
 
     A current seat counts under the term it is set to, once that term has started. A past seat is
     placed in its own term, or without one in the term that holds its start day, as the involvement
     record places it. A current seat with no term or a term that has not started yet does not
-    count, and neither does a past seat that ended before its term started.
+    count, nor one in a club the student joined after ``today``. A past seat does not count when it
+    or its term started after ``today``, or when it ended before its term started.
 
     Args:
         badge: The badge whose rule is counted.
         terms: Every term, ordered latest start first.
-        today: The campus day. A seat counts only when its term started on or before this day.
+        today: The campus day. A seat counts only when it and its term started by this day.
+        only: Which seats to read, by user and organization. All of them when omitted.
 
     Returns:
         Term ids by student, earliest term first.
     """
     seats = Membership.objects.filter(
+        only or Q(),
+        Q(decision_at__isnull=True) | Q(decision_at__date__lte=today),
         role=Membership.Role.OFFICER,
         state=Membership.State.ACTIVE,
         term__isnull=False,
@@ -215,8 +219,11 @@ def _officer_term_evidence(
         organization__kind=Organization.Kind.CLUB,
     )
     past = OfficerTermRecord.objects.filter(
+        only or Q(),
         Q(term__isnull=True) | Q(term__starts_on__lte=F("ended_on")),
+        Q(term__isnull=True) | Q(term__starts_on__lte=today),
         organization__kind=Organization.Kind.CLUB,
+        started_on__lte=today,
     )
     if badge.issuer_id is not None:
         seats = seats.filter(organization_id=badge.issuer_id)
@@ -236,26 +243,28 @@ def _officer_term_evidence(
 
 
 def _member_term_evidence(
-    badge: BadgeClass, terms: Sequence[Term], *, today: date
+    badge: BadgeClass, terms: Sequence[Term], *, today: date, only: Q | None = None
 ) -> dict[uuid.UUID, list[str]]:
     """Return, per student, the distinct terms overlapped by a club membership.
 
     This is an approximation, because Engage keeps no leave date. A membership runs from its
     approval day (or its creation day when it has no approval day) to today while it is active.
-    A membership that has since left runs to the day of its last change. Only approved or active
-    memberships count, and removed or declined ones never do. A term counts when the membership
-    covers the term's midpoint, so a short overlap at either end does not count. A rejoin counts
-    from the latest approval.
+    A membership that has since left runs to the day of its last change, or to today when that is
+    earlier. Only approved or active memberships count, and removed or declined ones never do. A
+    term counts when the membership covers the term's midpoint, so a short overlap at either end
+    does not count. A rejoin counts from the latest approval.
 
     Args:
         badge: The badge whose rule is counted.
         terms: Every term, ordered latest start first.
         today: The campus day the membership runs to while it is active.
+        only: Which memberships to read, by user and organization. All of them when omitted.
 
     Returns:
         Term ids by student, earliest term first.
     """
     memberships = Membership.objects.filter(
+        only or Q(),
         organization__kind=Organization.Kind.CLUB,
         state__in=[Membership.State.ACTIVE, Membership.State.LEFT],
     )
@@ -267,10 +276,9 @@ def _member_term_evidence(
         if state == Membership.State.LEFT and decision_at is None:
             continue
         start_day = timezone.localdate(decision_at or created_at)
-        if state == Membership.State.ACTIVE:
-            end_day = max(start_day, today)
-        else:
-            end_day = max(start_day, timezone.localdate(updated_at))
+        end_day = today
+        if state == Membership.State.LEFT:
+            end_day = min(today, timezone.localdate(updated_at))
         for term in terms:
             if start_day <= _term_midpoint(term) <= end_day:
                 held[user_id].add(term.pk)
@@ -278,12 +286,15 @@ def _member_term_evidence(
     return {user_id: _ordered_ids(ordered_terms, ids) for user_id, ids in held.items()}
 
 
-def _term_evidence(badge: BadgeClass, *, today: date) -> dict[uuid.UUID, dict[str, list[str]]]:
+def _term_evidence(
+    badge: BadgeClass, *, today: date, only: Q | None = None
+) -> dict[uuid.UUID, dict[str, list[str]]]:
     """Return the term evidence for students who meet an officer or membership rule.
 
     Args:
         badge: The badge whose term rule is counted.
-        today: The campus day, used by the membership rule.
+        today: The campus day to count as.
+        only: Which seats or memberships to read, by user and organization. All when omitted.
 
     Returns:
         Evidence by student, under ``term_ids``. Only the first ``rule_count`` terms are kept.
@@ -293,9 +304,9 @@ def _term_evidence(badge: BadgeClass, *, today: date) -> dict[uuid.UUID, dict[st
     """
     terms = list(Term.objects.order_by("-starts_on", "name", "id"))
     if badge.rule_type == BadgeClass.RuleType.OFFICER_TERM:
-        counted = _officer_term_evidence(badge, terms, today=today)
+        counted = _officer_term_evidence(badge, terms, today=today, only=only)
     elif badge.rule_type == BadgeClass.RuleType.MEMBER_TERMS:
-        counted = _member_term_evidence(badge, terms, today=today)
+        counted = _member_term_evidence(badge, terms, today=today, only=only)
     else:
         raise ValueError(f"Unknown badge rule: {badge.rule_type}")
     return {
@@ -609,17 +620,58 @@ def active_awards_for(user: User) -> QuerySet[BadgeAward]:
     )
 
 
-def badge_record_items(user: User) -> list[BadgeRecordItem]:
+def _shown_items_earn(award: BadgeAward) -> bool:
+    """Check whether a record without unlisted clubs still shows enough to earn a badge.
+
+    The badge's own rule runs again as of the award day, on only the items that
+    ``build_involvement_record`` keeps when it leaves unlisted clubs out. A badge that needed a
+    hidden item, or that is older than the items shown, would tell the reader what is missing. A
+    badge from an unlisted club never passes, because its rule counts that club alone.
+
+    Args:
+        award: The award, with its badge loaded.
+
+    Returns:
+        True when the items shown meet the badge's rule by themselves.
+    """
+    badge = award.badge
+    listed = Organization.Visibility.LISTED
+    if badge.rule_type == BadgeClass.RuleType.ATTENDED_EVENTS:
+        shown = _counted_attendance(badge).filter(
+            registration__user=award.user_id,
+            registration__event__organization__visibility=listed,
+            registration__event__audience=Event.Audience.CAMPUS,
+            registration__event__status=Event.Status.PUBLISHED,
+            checked_in_at__lte=award.awarded_at,
+        )
+        return shown.count() >= badge.rule_count
+    # The daily check runs just after midnight. On a site that ran on UTC before it set a campus
+    # zone, that can be the day before on campus, so the later of the two days counts.
+    award_day = max(
+        timezone.localdate(award.awarded_at), timezone.localdate(award.awarded_at, timezone=UTC)
+    )
+    return award.user_id in _term_evidence(
+        badge,
+        today=award_day,
+        only=Q(user=award.user_id, organization__visibility=listed),
+    )
+
+
+def badge_record_items(user: User, *, include_unlisted: bool = True) -> list[BadgeRecordItem]:
     """Return a student's live awards in the shape the involvement record shows.
 
     Args:
         user: The student whose record is built.
+        include_unlisted: Whether to keep badges that need an unlisted club or a members-only
+            event to be earned.
 
     Returns:
         One item per live award, oldest first. A campus-wide badge is issued by the campus name.
     """
     items: list[BadgeRecordItem] = []
     for award in active_awards_for(user):
+        if not include_unlisted and not _shown_items_earn(award):
+            continue
         badge = award.badge
         image: MediaAsset | None = badge.image
         issuer_name = badge.issuer.name if badge.issuer is not None else settings.ENGAGE_BRAND_NAME

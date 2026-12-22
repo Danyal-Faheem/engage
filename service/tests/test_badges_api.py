@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 from django.conf import settings
 from django.core.cache import cache
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from badge_support import earn_badge
 from engage.accounts.models import User
 from engage.badges.models import BadgeAward, BadgeClass
 from engage.badges.services import revoke_badge_award
+from engage.events.services import (
+    check_in_registration,
+    create_event,
+    publish_event,
+    register_for_event,
+)
 from engage.media.models import MediaAsset
 from engage.organizations.models import Organization
 from engage.organizations.services import create_organization, create_record_share
@@ -158,8 +165,19 @@ def test_record_badges_carry_a_distinct_id_for_each_award(
 def test_shared_record_shows_live_badges_without_sign_in(
     learner: User, club: Organization, staff_user: User
 ) -> None:
-    """A shared record carries the same live badges, and a revoked badge is absent."""
+    """A shared record carries the same live badges, and a revoked badge is absent.
+
+    A shared record shows a badge only beside activity that earns it, so the learner has a check-in.
+    """
     cache.clear()
+    soon = timezone.now() + timedelta(hours=1)
+    event = create_event(
+        staff_user, club, title="Workshop", starts_at=soon, ends_at=soon + timedelta(hours=1)
+    )
+    publish_event(staff_user, event)
+    check_in_registration(
+        staff_user, register_for_event(event, learner), checked_in_at=timezone.now()
+    )
     earn_badge(learner, name="Visible", issuer=club)
     gone = earn_badge(learner, name="Hidden")
     revoke_badge_award(staff_user, gone)

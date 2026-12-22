@@ -4575,7 +4575,7 @@ def _shared_display_name(user: User) -> str:
     return user.display_name.strip() or "A student"
 
 
-def build_involvement_record(user: User) -> InvolvementRecord:
+def build_involvement_record(user: User, *, include_unlisted: bool = True) -> InvolvementRecord:
     """Build a student's involvement record, grouped by academic term.
 
     Clubs: active memberships, and memberships that were joined and later left. A join is dated by
@@ -4595,12 +4595,29 @@ def build_involvement_record(user: User) -> InvolvementRecord:
     Badges: the student's awards that have not been revoked, oldest first. They sit outside the
     terms, so a badge never depends on which term it was earned in.
 
+    A shared record can leave out what other people cannot look up: clubs that are unlisted now,
+    with their officer seats and events, and members-only events of any club. A badge goes too
+    unless the items that are left would earn it. A listed club stays when it is archived or
+    inactive. An event counts as its owning club's, which is the only club the record names, so a
+    co-host does not change the answer. Nothing in the result says that items were left out.
+
     Args:
         user: The student whose record is built.
+        include_unlisted: Whether to keep unlisted clubs and members-only events. The student's own
+            view keeps them.
 
     Returns:
         The record. Term groups run newest first, and empty groups are left out.
     """
+    listed = Organization.Visibility.LISTED
+    club_filter = Q(organization__kind=Organization.Kind.CLUB)
+    event_filter = Q(registration__event__organization__kind=Organization.Kind.CLUB)
+    if not include_unlisted:
+        club_filter &= Q(organization__visibility=listed)
+        event_filter &= Q(
+            registration__event__organization__visibility=listed,
+            registration__event__audience=Event.Audience.CAMPUS,
+        )
     terms = list(Term.objects.order_by("-starts_on", "name", "id"))
     groups: dict[uuid.UUID | None, InvolvementTerm] = {}
 
@@ -4627,7 +4644,7 @@ def build_involvement_record(user: User) -> InvolvementRecord:
         return groups[key]
 
     memberships = (
-        Membership.objects.filter(user=user, organization__kind=Organization.Kind.CLUB)
+        Membership.objects.filter(club_filter, user=user)
         .filter(
             Q(state=Membership.State.ACTIVE)
             | Q(state=Membership.State.LEFT, decision_at__isnull=False)
@@ -4652,10 +4669,10 @@ def build_involvement_record(user: User) -> InvolvementRecord:
 
     attendances = (
         Attendance.objects.filter(
+            event_filter,
             registration__user=user,
             checked_in_at__isnull=False,
             voided_at__isnull=True,
-            registration__event__organization__kind=Organization.Kind.CLUB,
             registration__event__status=Event.Status.PUBLISHED,
         )
         .select_related("registration__event__organization")
@@ -4674,7 +4691,7 @@ def build_involvement_record(user: User) -> InvolvementRecord:
         )
 
     past_seats = (
-        OfficerTermRecord.objects.filter(user=user, organization__kind=Organization.Kind.CLUB)
+        OfficerTermRecord.objects.filter(club_filter, user=user)
         .select_related("organization", "term")
         .order_by("started_on", "created_at", "id")
     )
@@ -4697,13 +4714,15 @@ def build_involvement_record(user: User) -> InvolvementRecord:
         group["clubs"].sort(key=lambda club: (club["joined_on"], club["organization_name"]))
     return InvolvementRecord(
         display_name=_shared_display_name(user),
-        badges=badge_record_items(user),
+        badges=badge_record_items(user, include_unlisted=include_unlisted),
         terms=ordered,
     )
 
 
 @transaction.atomic
-def create_record_share(user: User, *, expires_in_days: int) -> tuple[str, RecordShare]:
+def create_record_share(
+    user: User, *, expires_in_days: int, include_unlisted: bool = False
+) -> tuple[str, RecordShare]:
     """Create a read-only link to the student's record that expires after a fixed number of days.
 
     The user row is locked first, so two requests from one student cannot both pass the limit
@@ -4712,6 +4731,7 @@ def create_record_share(user: User, *, expires_in_days: int) -> tuple[str, Recor
     Args:
         user: The student who shares the record.
         expires_in_days: How long the link works. Must be one of ``RECORD_SHARE_EXPIRY_DAYS``.
+        include_unlisted: Whether the link shows unlisted clubs and members-only events.
 
     Returns:
         The raw token, which is shown once, and the stored RecordShare.
@@ -4737,6 +4757,7 @@ def create_record_share(user: User, *, expires_in_days: int) -> tuple[str, Recor
     share = RecordShare.objects.create(
         user=user,
         token_hash=_record_share_digest(raw_token),
+        include_unlisted=include_unlisted,
         expires_at=now + timedelta(days=expires_in_days),
     )
     return raw_token, share

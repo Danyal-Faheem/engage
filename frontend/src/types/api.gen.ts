@@ -1846,7 +1846,8 @@ export interface paths {
      * @description Create a link. Its token appears in the response once and is never stored raw.
      *
      *     Args:
-     *         request: The incoming HTTP request, with ``expires_in_days``.
+     *         request: The incoming HTTP request, with ``expires_in_days`` and, optionally,
+     *             ``include_unlisted``.
      *
      *     Returns:
      *         Response with the new link's id, its dates and its path, ``/record/<token>``.
@@ -2735,12 +2736,18 @@ export interface paths {
     /**
      * @description Return the shared record. Unknown, expired, revoked and closed links all get one 404.
      *
+     *     Club visibility and event audience are read now, not when the link was made. The answer
+     *     never says that something was left out.
+     *
      *     Args:
      *         request: The incoming HTTP request.
      *         token: The raw token from the link.
      *
      *     Returns:
      *         The record with the day the link stops working, or a 404.
+     *
+     *     Raises:
+     *         Throttled: When this link, or this address's budget for bad links, is used up.
      */
     get: operations["record_retrieve"];
     put?: never;
@@ -4979,10 +4986,17 @@ export interface components {
       readonly created_on: string;
       /** Format: date */
       readonly expires_on: string;
+      /** @description Whether the link shows unlisted clubs and members-only events. */
+      readonly include_unlisted: boolean;
     };
     /** @description Request body for a new record link. */
     RecordShareCreate: {
       expires_in_days: components["schemas"]["ExpiresInDaysEnum"];
+      /**
+       * @description Whether the link shows unlisted clubs and members-only events.
+       * @default false
+       */
+      include_unlisted: boolean;
     };
     /** @description A new record link. ``path`` carries the token, and it is returned only by the create call. */
     RecordShareCreated: {
@@ -4992,6 +5006,8 @@ export interface components {
       readonly created_on: string;
       /** Format: date */
       readonly expires_on: string;
+      /** @description Whether the link shows unlisted clubs and members-only events. */
+      readonly include_unlisted: boolean;
       readonly path: string;
     };
     /** @description Serializer for event attendee registrations, including waitlist place and offer deadline. */

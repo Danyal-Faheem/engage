@@ -8,7 +8,6 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
-from django.core.cache import cache
 from django.core.management import call_command
 from django.db import connection
 from django.utils import timezone
@@ -339,17 +338,63 @@ def test_closed_accounts_links_are_not_served(
 
 
 @pytest.mark.django_db
-def test_public_view_is_throttled_per_client(anonymous: APIClient, settings: Any) -> None:
-    """Guessing tokens is rate limited per client address, whatever token is tried."""
+def test_bad_links_share_one_budget_per_address(signed_in: APIClient, settings: Any) -> None:
+    """Made-up, expired and revoked tokens from one address are counted together.
+
+    IPv6 addresses in one /64 count as one address. Another address has its own budget.
+    """
+    settings.ENGAGE_THROTTLE_CALENDAR_FEED_ADDRESS = "3/min"
+    expired, revoked = _create(signed_in), _create(signed_in)
+    RecordShare.objects.filter(pk=expired["id"]).update(expires_at=timezone.now())
+    signed_in.post(f"{SHARES_PATH}{revoked['id']}/revoke/")
+    visitor = APIClient(REMOTE_ADDR="2001:db8:0:1::a")
+    for token in ("made-up", _token(expired), _token(revoked)):
+        assert visitor.get(_public_path(token)).status_code == 404
+
+    neighbour = APIClient(REMOTE_ADDR="2001:db8:0:1::b")
+    refused = neighbour.get(_public_path("another-made-up"))
+
+    assert refused.status_code == 429
+    assert 1 <= int(refused["Retry-After"]) <= 60
+    elsewhere = APIClient(REMOTE_ADDR="2001:db8:0:2::a")
+    assert elsewhere.get(_public_path("made-up")).status_code == 404
+
+
+@pytest.mark.django_db
+def test_bad_links_never_stop_working_ones_from_the_same_address(
+    signed_in: APIClient, anonymous: APIClient, settings: Any
+) -> None:
+    """A campus behind one address can open shared records while someone there sends bad links.
+
+    Working links use nothing from the address budget, and bad calendar links have their own.
+    """
+    settings.ENGAGE_THROTTLE_CALENDAR_FEED_ADDRESS = "1/min"
+    working = _public_path(_token(_create(signed_in)))
+    assert anonymous.get("/api/v1/me/calendar.ics?token=made-up").status_code == 401
+    for _ in range(3):
+        assert anonymous.get(working).status_code == 200
+    assert anonymous.get(_public_path("made-up")).status_code == 404
+    assert anonymous.get(_public_path("made-up")).status_code == 429
+
+    assert anonymous.get(working).status_code == 200
+
+
+@pytest.mark.django_db
+def test_each_working_link_has_its_own_budget(
+    signed_in: APIClient, anonymous: APIClient, settings: Any
+) -> None:
+    """One busy link does not stop another, and a query string does not give it a new budget."""
     settings.ENGAGE_THROTTLE_CALENDAR_FEED = "2/min"
-    cache.clear()
+    busy, quiet = (_public_path(_token(_create(signed_in))) for _ in range(2))
+    assert anonymous.get(busy).status_code == 200
+    assert anonymous.get(busy).status_code == 200
 
-    assert anonymous.get(_public_path("guess-1")).status_code == 404
-    assert anonymous.get(_public_path("guess-2")).status_code == 404
-    throttled = anonymous.get(_public_path("guess-3"))
+    refused = anonymous.get(f"{busy}?token=another")
 
-    assert throttled.status_code == 429
-    assert int(throttled["Retry-After"]) >= 1
+    assert refused.status_code == 429
+    assert int(refused["Retry-After"]) >= 1
+    assert APIClient(REMOTE_ADDR="198.51.100.7").get(busy).status_code == 429
+    assert anonymous.get(quiet).status_code == 200
 
 
 @pytest.mark.django_db

@@ -101,7 +101,7 @@ EXPORTED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("organizations.ApplicationFounder", "user"): "club_application_founders",
     ("organizations.OrganizationRenewal", "submitted_by"): "club_renewals",
     ("organizations.OrganizationRenewal", "reviewer"): "acted_references.club_renewals_reviewed",
-    # Dates only: the link's token is a bearer credential and is never exported.
+    # Never the link's token, which is a bearer credential.
     ("organizations.RecordShare", "user"): "record_shares",
     ("organizations.OfficerTermRecord", "user"): "officer_term_records",
     ("badges.BadgeAward", "user"): "badge_awards",
@@ -603,10 +603,11 @@ def export_user_data(user: User) -> dict[str, Any]:
         for tok in CalendarFeedToken.objects.filter(user=user).order_by("created_at", "id")
     ]
 
-    # Dates and ids only. The token is what makes a link work, so it is never exported.
+    # The token is what makes a link work, so it is never exported.
     record_shares = [
         {
             "id": str(share.id),
+            "include_unlisted": share.include_unlisted,
             "created_at": _iso(share.created_at),
             "expires_at": _iso(share.expires_at),
             "revoked_at": _iso(share.revoked_at),

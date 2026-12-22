@@ -531,6 +531,9 @@ export type PublicInvolvementTerm = components["schemas"]["PublicInvolvementTerm
 /** A live record link. Its token is never listed. */
 export type RecordShare = components["schemas"]["RecordShare"];
 
+/** Request body for a new record link: how long it works, and whether it shows unlisted clubs. */
+export type RecordShareCreate = components["schemas"]["RecordShareCreate"];
+
 /** A new record link. Only the create call returns `path`, which carries the token. */
 export type RecordShareCreated = components["schemas"]["RecordShareCreated"];
 

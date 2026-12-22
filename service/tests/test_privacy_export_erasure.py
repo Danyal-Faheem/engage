@@ -770,6 +770,7 @@ def test_record_links_export_dates_only_and_erasure_removes_them() -> None:
     assert payload["record_shares"] == [
         {
             "id": str(share.id),
+            "include_unlisted": False,
             "created_at": share.created_at.isoformat(),
             "expires_at": share.expires_at.isoformat(),
             "revoked_at": None,

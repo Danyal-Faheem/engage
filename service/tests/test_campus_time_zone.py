@@ -16,10 +16,16 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from engage.accounts.models import User
-from engage.badges.models import BadgeEvaluationRun
-from engage.badges.services import run_daily_badge_evaluation
+from engage.badges.models import BadgeAward, BadgeClass, BadgeEvaluationRun
+from engage.badges.services import evaluate_badges, run_daily_badge_evaluation
 from engage.events.models import Event
-from engage.events.services import cancel_registration, create_event, register_for_event
+from engage.events.services import (
+    cancel_registration,
+    check_in_registration,
+    create_event,
+    publish_event,
+    register_for_event,
+)
 from engage.integrations.models import WebhookEventType
 from engage.integrations.services import WEBHOOK_DELIVER_JOB, create_webhook_endpoint
 from engage.jobs.models import Job
@@ -295,6 +301,92 @@ def test_badges_and_record_links_use_the_campus_day(
         assert BadgeEvaluationRun.objects.filter(day=moment.date()).exists()
         assert RecordShare(user=staff, expires_at=moment).expires_on == moment.date()
     assert BadgeEvaluationRun.objects.count() == 2
+
+
+def _own_and_shared_record(api: APIClient) -> tuple[Any, Any, Any]:
+    """Return the signed-in user's own record, a new link and the record that the link shows."""
+    link = api.post("/api/v1/me/record/shares/", {"expires_in_days": 30}, format="json").json()
+    shared = APIClient().get(f"/api/v1{link['path']}/")
+    return api.get("/api/v1/me/record/").json(), link, shared.json()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("hour", [0, 23])
+def test_a_shared_record_and_the_students_own_page_show_the_same_campus_days(
+    api: APIClient,
+    staff: User,
+    club: Organization,
+    campus: ZoneInfo,
+    set_now: Callable[[datetime], None],
+    hour: int,
+) -> None:
+    """Just after and just before local midnight, one of which is on another UTC day."""
+    moment = datetime(2026, 11, 20, hour, 30, tzinfo=campus)
+    day = moment.date()
+    # The item is on the edge of the term, so the wrong day would put it under "Other".
+    term_starts = day if hour == 0 else day - timedelta(days=1)
+    term = Term.objects.create(
+        name="Fall", starts_on=term_starts, ends_on=term_starts + timedelta(days=1)
+    )
+    BadgeClass.objects.create(name="Hiker", rule_type=BadgeClass.RuleType.ATTENDED_EVENTS)
+    set_now(moment)
+    create_membership_for_staff(staff, club, staff)
+    starts_at = moment + timedelta(minutes=15)
+    ends_at = moment + timedelta(minutes=20)
+    event = create_event(staff, club, title="Night hike", starts_at=starts_at, ends_at=ends_at)
+    publish_event(staff, event)
+    check_in_registration(staff, register_for_event(event, staff), checked_in_at=moment)
+    assert evaluate_badges() == 1
+    BadgeAward.objects.update(awarded_at=moment)
+
+    own, link, shared = _own_and_shared_record(api)
+
+    for record in (own, shared):
+        assert [group["id"] for group in record["terms"]] == [str(term.pk)]
+        assert record["terms"][0]["clubs"][0]["joined_on"] == "2026-11-20"
+        assert record["terms"][0]["events"][0]["starts_on"] == "2026-11-20"
+        assert record["badges"][0]["awarded_on"] == "2026-11-20"
+    assert (link["created_on"], link["expires_on"]) == ("2026-11-20", "2026-12-20")
+    assert shared["expires_on"] == link["expires_on"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("rule", "counts_from"),
+    [
+        (BadgeClass.RuleType.OFFICER_TERM, date(2026, 9, 1)),
+        (BadgeClass.RuleType.MEMBER_TERMS, date(2026, 10, 25)),
+    ],
+)
+def test_a_shared_record_keeps_badges_given_before_the_campus_zone_was_set(
+    api: APIClient,
+    staff: User,
+    club: Organization,
+    campus: ZoneInfo,
+    settings: Any,
+    set_now: Callable[[datetime], None],
+    rule: str,
+    counts_from: date,
+) -> None:
+    """The daily check gave a badge just after midnight UTC, still the day before in the west."""
+    term = Term.objects.create(name="Fall", starts_on=date(2026, 9, 1), ends_on=date(2026, 12, 18))
+    create_membership_for_staff(staff, club, staff)
+    Membership.objects.update(
+        role=Membership.Role.OFFICER, term=term, decision_at=datetime(2026, 8, 20, tzinfo=UTC)
+    )
+    BadgeClass.objects.create(name="Fall badge", rule_type=rule)
+    settings.TIME_ZONE = "UTC"
+    assert evaluate_badges(today=counts_from - timedelta(days=1)) == 0
+    given_at = datetime(counts_from.year, counts_from.month, counts_from.day, 0, 5, tzinfo=UTC)
+    set_now(given_at)
+    assert evaluate_badges() == 1
+    BadgeAward.objects.update(awarded_at=given_at)
+
+    settings.TIME_ZONE = campus.key
+    own, _, shared = _own_and_shared_record(api)
+
+    assert [badge["name"] for badge in own["badges"]] == ["Fall badge"]
+    assert shared["badges"] == own["badges"]
 
 
 @pytest.mark.django_db
