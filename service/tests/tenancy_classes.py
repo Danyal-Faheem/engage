@@ -168,6 +168,8 @@ TENANCY: dict[str, Tenancy] = {
     # Reaches a connector only through its list of courses, which can be empty.
     "connectors.Program": Tenancy("review", personal_data=False),
     "connectors.SyncJob": Tenancy("chain", "connector", personal_data=False),
+    "health.HealthCheckRun": Tenancy("root", personal_data=False),
+    "health.SetupAcknowledgement": Tenancy("root", personal_data=False, install_unique=("key",)),
     "jobs.Job": Tenancy("root", personal_data=True, install_unique=("jobs_job_dedupe_key_uniq",)),
     # Its recipient's account is optional.
     "notifications.OutboundEmail": Tenancy(

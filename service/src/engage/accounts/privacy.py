@@ -36,6 +36,7 @@ from engage.events.models import (
 )
 from engage.events.services import _promote_waitlist
 from engage.feedback.models import EventFeedback
+from engage.health.models import HealthCheckRun, SetupAcknowledgement
 from engage.identity.models import OAuthAttempt, ProviderAccount, SAMLAttempt
 from engage.integrations.models import ApiToken, WebhookEndpoint
 from engage.jobs.models import Job
@@ -143,6 +144,8 @@ EXPORTED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("audit.AuditEvent", "actor"): "audit_events",
     ("integrations.ApiToken", "created_by"): "acted_references.api_tokens_created",
     ("integrations.WebhookEndpoint", "created_by"): ("acted_references.webhook_endpoints_created"),
+    ("health.HealthCheckRun", "requested_by"): "acted_references.health_check_runs_requested",
+    ("health.SetupAcknowledgement", "acknowledged_by"): "acted_references.setup_acknowledgements",
 }
 
 ERASED_OR_ANONYMIZED_USER_RELATIONS: dict[tuple[str, str], str] = {
@@ -208,6 +211,9 @@ ERASED_OR_ANONYMIZED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("audit.AuditEvent", "actor"): "kept_anonymized_actor",
     ("integrations.ApiToken", "created_by"): "kept_anonymized_actor",
     ("integrations.WebhookEndpoint", "created_by"): "kept_anonymized_actor",
+    ("health.HealthCheckRun", "requested_by"): "kept_anonymized_actor",
+    # The note stays, because it records a decision about the install and not about a person.
+    ("health.SetupAcknowledgement", "acknowledged_by"): "kept_anonymized_actor",
 }
 
 # Models about a person that no relation above links to that person's account. The row is theirs
@@ -805,6 +811,16 @@ def export_user_data(user: User) -> dict[str, Any]:
             for pk in WebhookEndpoint.objects.filter(created_by=user)
             .order_by("created_at", "id")
             .values_list("id", flat=True)
+        ],
+        "health_check_runs_requested": [
+            {"requested_at": _iso(created_at)}
+            for created_at in HealthCheckRun.objects.filter(requested_by=user)
+            .order_by("created_at", "id")
+            .values_list("created_at", flat=True)
+        ],
+        "setup_acknowledgements": [
+            {"item": row.key, "note": row.note, "acknowledged_at": _iso(row.acknowledged_at)}
+            for row in SetupAcknowledgement.objects.filter(acknowledged_by=user).order_by("key")
         ],
         "organizations_created": [
             str(pk)

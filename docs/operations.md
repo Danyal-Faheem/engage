@@ -43,6 +43,24 @@ tutor local exec engage python service/manage.py engage_doctor
 - `--skip-network`: Bypasses external HTTP reachability probes (useful in air-gapped environments or local container setup).
 
 
+## Setup Health Page
+
+### First-Run Checklist
+
+| Item | Done when |
+|---|---|
+| Sign-in | A login provider or an LTI registration is enabled. |
+| LMS connection | A connector is enabled, or an enabled LTI registration has a deployment. |
+| Public address | `ENGAGE_PUBLIC_BASE_URL` is set and starts with `https://`. |
+| Campus time zone | `ENGAGE_TIME_ZONE` is set. |
+| Background worker | No job, email, grade or roster sync has waited more than 5 minutes past the time it was due. When nothing waits, a stopped worker does not show. |
+| Email | The mail server accepted an email in the last 7 days. |
+| Push notifications | The VAPID keys are set and valid. |
+| Name, logo and colour | One of them differs from Engage's own. |
+| Current term | A term covers today. Add terms in Django admin, under **Organizations > Terms**. Club renewals and officer seats follow them. |
+| First club | At least one club is active. Create one from the **Manage** menu. |
+| Backups, privacy notice, accessibility statement | Campus staff say so, with an optional note. Engage cannot check these. |
+
 ## Periodic Maintenance (`engage_purge_expired`)
 
 Over time, transient records from LTI handshakes, OAuth flows, and event check-ins accumulate. Engage provides a chunked purge command that removes expired records.
