@@ -8,7 +8,7 @@ It is in the top bar, under **Manage > Import data**. The list has every import,
 
 1. **Upload** one file. Say what it holds, which system it comes from and, for a file of people, which sign-in they use. The sign-in must be turned on, and an LTI registration must be approved first.
 2. **Choose the columns.** Engage suggests a field for each column whose name it knows, and remembers your choice for the next file from the same system.
-3. **Review the rows.** Engage checks every row and says what it will do. Nothing is written yet. The problems can be downloaded as a CSV file.
+3. **Review the rows.** Engage checks every row and says what it will do. Nothing is written yet. A row with an **error** is left out. A row with a **remark** is imported, so read the remark first: it says, for example, that the row creates a second account for someone. The list opens on these rows. The errors and remarks can be downloaded as a CSV file.
 4. **Apply.** Rows without an error are imported in the background. If the import stops because of a technical problem, apply it again, and it goes on where it stopped.
 
 Finish an import within 7 days of the upload. After that Engage deletes the file and cancels the import.
@@ -31,7 +31,7 @@ The page of an import updates by itself. You can leave it and come back.
 | Nothing imported | Errors left nothing to write. | Correct your file and upload it again. |
 | File not read | The file has a problem, or Engage had one. Nothing was imported. | Upload a corrected file, or **Try again**. |
 | Rows not checked | The check stopped. Nothing was imported, and your columns are kept. | **Check the rows** again, within 7 days of the upload. |
-| Stopped while importing | Some rows can be imported already. They stay. | **Import the rest**, or cancel. |
+| Stopped while importing | Some rows can be imported already. They stay. | **Import the rest**, or cancel. The list opens on the rows that are not imported. |
 | Cancelled | Someone cancelled it, or it waited so long that Engage did. Rows that were imported before stay. | Upload the file again. |
 
 Engage deletes the rows of old imports. Their page then has only the counts, and one that stopped while importing cannot go on. Upload the file again.

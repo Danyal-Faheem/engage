@@ -51,7 +51,7 @@ import type {
   ImportChoices,
   ImportedSeat,
   ImportRow,
-  ImportRowAction,
+  ImportRowFilter,
   ImportSeatDecision,
   InvolvementRecord,
   LoginProvider,
@@ -952,10 +952,11 @@ export const api = {
     /** Rows in the order of the file, 50 at a time. */
     rows: async (
       id: string,
-      { action, page }: { action: ImportRowAction | null; page: number },
+      { filter, page }: { filter: ImportRowFilter | null; page: number },
     ): Promise<PaginatedResponse<ImportRow>> => {
       const query = new URLSearchParams({ page: String(page) });
-      if (action) query.set("action", action);
+      if (filter === "remarks" || filter === "waiting") query.set(filter, "true");
+      else if (filter) query.set("action", filter);
       return request<PaginatedResponse<ImportRow>>(
         `/api/v1/imports/${id}/rows/?${query.toString()}`,
       );

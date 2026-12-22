@@ -460,10 +460,11 @@ const StageBody: React.FC<StageBodyProps> = ({
       The rows of this import were deleted after the retention time. Imported records stay.
     </p>
   );
-  // The file has the remarks too, and nothing else finds the few that a long file can have.
-  const downloadErrors = hasRows && (
+  const remarks = batch.counts.remarks ?? 0;
+  const problems = [errors > 0 && "errors", remarks > 0 && "remarks"].filter(Boolean);
+  const downloadProblems = hasRows && problems.length > 0 && (
     <CsvDownloadButton
-      label={errors > 0 ? "Download errors" : "Download remarks"}
+      label={`Download ${problems.join(" and ")}`}
       onDownload={() => fetchImportCsv(`${batch.id}/errors.csv`)}
     />
   );
@@ -506,6 +507,12 @@ const StageBody: React.FC<StageBodyProps> = ({
                 {countsText(batch.counts, false) || "The file has no rows"}.{" "}
                 {hasWritten ? writtenText(batch.counts) : "Nothing is imported yet."}
               </p>
+              {remarks > 0 && (
+                <p className="text-body text-text">
+                  {remarks.toLocaleString("en-US")} {pluralize(remarks, "row has", "rows have")} a
+                  remark to read.
+                </p>
+              )}
               {errors > 0 && (
                 <p className="text-body text-text">
                   {canApply
@@ -520,7 +527,7 @@ const StageBody: React.FC<StageBodyProps> = ({
               ) : (
                 <UploadLink label="Upload a corrected file" />
               )}
-              {downloadErrors}
+              {downloadProblems}
               {!hasWritten && (
                 <Button variant="outline" onClick={onChangeColumns}>
                   Change the columns
@@ -553,7 +560,7 @@ const StageBody: React.FC<StageBodyProps> = ({
           </Alert>
           <div className="flex flex-wrap gap-2">
             <UploadLink label="Upload the next file" variant="outline" />
-            {downloadErrors}
+            {downloadProblems}
           </div>
           {batch.kind === "memberships" && <OfficerApprovalList headingLevel={2} />}
           {hasRows ? <ImportRowList batch={batch} /> : rowsDeleted}

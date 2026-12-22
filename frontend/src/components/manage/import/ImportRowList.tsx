@@ -9,8 +9,8 @@ import { useId, useState } from "react";
 import { useImportRows } from "../../../hooks/useImports";
 import { failureAdvice } from "../../../lib/api";
 import { columnOf, ROW_ACTIONS, resultLabel, rowTitle, rowValueText } from "../../../lib/imports";
-import { cn } from "../../../lib/utils";
-import type { ImportBatch, ImportRow, ImportRowAction } from "../../../types";
+import { cn, pluralize } from "../../../lib/utils";
+import type { ImportBatch, ImportRow, ImportRowFilter } from "../../../types";
 import { Alert } from "../../common/Alert";
 import { Button } from "../../common/Button";
 import { controlClassName, FormField } from "../../common/FormField";
@@ -27,23 +27,36 @@ interface ImportRowListProps {
   isPartial?: boolean;
 }
 
+const rowCount = (n: number) => `${n.toLocaleString("en-US")} ${pluralize(n, "row")}`;
+
+/** Which rows to show first: the ones that staff have to look at. */
+function firstFilter(counts: ImportBatch["counts"], isPartial: boolean): ImportRowFilter | null {
+  if (isPartial) return "waiting";
+  if (counts.error) return "error";
+  return counts.remarks ? "remarks" : null;
+}
+
 /**
- * The list of rows. It starts with the errors when there are any, because those need work.
+ * The list of rows. It starts with the rows that are not imported when the import stopped, then
+ * with the errors or the remarks, because those need work.
  *
  * @param props - The import.
  * @returns The filter, the rows and the page buttons.
  */
 export const ImportRowList: React.FC<ImportRowListProps> = ({ batch, isPartial = false }) => {
   const id = useId();
-  const [action, setAction] = useState<ImportRowAction | null>(
-    (batch.counts.error ?? 0) > 0 ? "error" : null,
-  );
+  const [filter, setFilter] = useState(() => firstFilter(batch.counts, isPartial));
   const [page, setPage] = useState(1);
-  const rows = useImportRows(batch, action, page);
+  const rows = useImportRows(batch, filter, page);
   const isDone = batch.status === "applied";
   // While rows are left, the counts still say what was planned, so they would not match the list.
   const amount = (n: number | undefined) =>
     isPartial ? "" : ` (${(n ?? 0).toLocaleString("en-US")})`;
+  const { error: errors = 0, remarks = 0 } = batch.counts;
+  const show = (next: ImportRowFilter | null) => {
+    setFilter(next);
+    setPage(1);
+  };
   const total = ROW_ACTIONS.reduce((sum, name) => sum + (batch.counts[name] ?? 0), 0);
 
   return (
@@ -51,27 +64,38 @@ export const ImportRowList: React.FC<ImportRowListProps> = ({ batch, isPartial =
       <h2 id={`${id}-title`} className="text-heading text-text">
         Rows
       </h2>
-      <FormField id={`${id}-filter`} label="Show" className="max-w-xs">
-        {(a11y) => (
-          <select
-            {...a11y}
-            value={action ?? ""}
-            onChange={(event) => {
-              setAction((event.target.value || null) as ImportRowAction | null);
-              setPage(1);
-            }}
-            className={controlClassName}
+      <div className="flex flex-wrap items-end gap-2">
+        <FormField id={`${id}-filter`} label="Show" className="w-full max-w-xs">
+          {(a11y) => (
+            <select
+              {...a11y}
+              value={filter ?? ""}
+              onChange={(event) => show((event.target.value || null) as ImportRowFilter | null)}
+              className={controlClassName}
+            >
+              <option value="">All rows{amount(total)}</option>
+              {ROW_ACTIONS.map((name) => (
+                <option key={name} value={name}>
+                  {resultLabel(name, isDone)}
+                  {amount(batch.counts[name])}
+                </option>
+              ))}
+              <option value="remarks">With remarks{amount(remarks)}</option>
+              {isPartial && <option value="waiting">Not imported</option>}
+            </select>
+          )}
+        </FormField>
+        {errors > 0 && remarks > 0 && !isPartial && (
+          <Button
+            variant="outline"
+            onClick={() => show(filter === "remarks" ? "error" : "remarks")}
           >
-            <option value="">All rows{amount(total)}</option>
-            {ROW_ACTIONS.map((name) => (
-              <option key={name} value={name}>
-                {resultLabel(name, isDone)}
-                {amount(batch.counts[name])}
-              </option>
-            ))}
-          </select>
+            {filter === "remarks"
+              ? `Show ${rowCount(errors)} with an error`
+              : `Show ${rowCount(remarks)} with a remark`}
+          </Button>
         )}
-      </FormField>
+      </div>
 
       {rows.isPending && (
         <div role="status" aria-busy="true">
@@ -94,7 +118,7 @@ export const ImportRowList: React.FC<ImportRowListProps> = ({ batch, isPartial =
       )}
       {rows.data?.count === 0 && (
         <p role="status" className="text-body text-muted">
-          No row has this result.
+          {filter === "waiting" ? "No row is left to import." : "There are no such rows."}
         </p>
       )}
       {rows.data && rows.data.results.length > 0 && (

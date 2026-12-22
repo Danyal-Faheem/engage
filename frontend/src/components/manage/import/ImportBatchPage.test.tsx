@@ -245,6 +245,40 @@ describe("the steps of an import", () => {
     expect(screen.queryByRole("button", { name: "Cancel import" })).toBeNull();
   });
 
+  it("opens on the remarks when there are no errors, and says so before it applies", async () => {
+    open({ counts: { create: 500, error: 0, written: 0, remarks: 12 } });
+
+    const review = await screen.findByRole("region", { name: "Review the rows" });
+    expect(review).toHaveTextContent("12 rows have a remark to read.");
+    expect(screen.getByLabelText("Show")).toHaveValue("remarks");
+    expect(screen.getByRole("option", { name: "With remarks (12)" })).toBeInTheDocument();
+    await waitFor(() => expect(requests.at(-1)?.path).toBe("batch-1/rows/?page=1&remarks=true"));
+    expect(screen.getByRole("button", { name: "Download remarks" })).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Apply import" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "12 rows have a remark. Read them before you apply.",
+    );
+  });
+
+  it("leads from the errors to the remarks and back", async () => {
+    open({ counts: { create: 500, error: 3, written: 0, remarks: 1 } });
+
+    expect(await screen.findByLabelText("Show")).toHaveValue("error");
+    expect(screen.getByRole("button", { name: "Download errors and remarks" })).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Show 1 row with a remark" }));
+    expect(screen.getByLabelText("Show")).toHaveValue("remarks");
+    await userEvent.click(screen.getByRole("button", { name: "Show 3 rows with an error" }));
+    expect(screen.getByLabelText("Show")).toHaveValue("error");
+  });
+
+  it("offers no download when there is nothing in it", async () => {
+    open({ counts: { create: 2, error: 0, written: 0, remarks: 0 } });
+
+    expect(await screen.findByLabelText("Show")).toHaveValue("");
+    expect(screen.queryByRole("button", { name: /Download/ })).toBeNull();
+    expect(screen.queryByText(/remark to read/)).toBeNull();
+  });
+
   it("names the system, the file and the sign-in before it creates accounts", async () => {
     open({ kind: "people", sign_in_name: "Campus login", original_filename: "people.csv" });
 
@@ -538,6 +572,14 @@ describe("a failed import", () => {
     await userEvent.click(screen.getByRole("button", { name: "Import the rest" }));
     expect(await screen.findByText("Importing")).toBeVisible();
     expect(writes()).toEqual(["POST batch-1/apply/"]);
+  });
+
+  it("opens a stopped import on the rows that are not imported", async () => {
+    open({ status: "failed", counts: { create: 20000, error: 1, written: 7300, remarks: 4 } });
+
+    expect(await screen.findByLabelText("Show")).toHaveValue("waiting");
+    expect(screen.getByRole("option", { name: "Not imported" })).toBeInTheDocument();
+    await waitFor(() => expect(requests.at(-1)?.path).toBe("batch-1/rows/?page=1&waiting=true"));
   });
 
   it("says before and after cancelling that the imported rows stay", async () => {

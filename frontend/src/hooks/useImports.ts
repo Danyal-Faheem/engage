@@ -12,7 +12,7 @@ import type {
   ImportChoices,
   ImportedSeat,
   ImportRow,
-  ImportRowAction,
+  ImportRowFilter,
   ImportSeatDecision,
   PaginatedResponse,
 } from "../types";
@@ -112,11 +112,11 @@ export function useImportChoices() {
  * applied, so the state of the import is part of the key and older rows never show.
  *
  * @param batch - The import.
- * @param action - Only rows with this result, or null for all.
+ * @param filter - Which rows, or null for all.
  * @param page - 1-based page number.
  * @returns Query with the rows.
  */
-export function useImportRows(batch: ImportBatch, action: ImportRowAction | null, page: number) {
+export function useImportRows(batch: ImportBatch, filter: ImportRowFilter | null, page: number) {
   return useQuery<PaginatedResponse<ImportRow>>({
     queryKey: [
       ...IMPORTS_KEY,
@@ -124,10 +124,10 @@ export function useImportRows(batch: ImportBatch, action: ImportRowAction | null
       batch.id,
       batch.validated_at,
       batch.finished_at,
-      action,
+      filter,
       page,
     ],
-    queryFn: () => api.imports.rows(batch.id, { action, page }),
+    queryFn: () => api.imports.rows(batch.id, { filter, page }),
     placeholderData: keepPreviousData,
   });
 }

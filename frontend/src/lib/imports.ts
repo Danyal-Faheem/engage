@@ -257,6 +257,7 @@ export function applyConsequences(batch: Pick<ImportBatch, "kind" | "counts">): 
   const updated = batch.counts.update ?? 0;
   const seats = batch.counts.officer_pending ?? 0;
   const errors = batch.counts.error ?? 0;
+  const remarks = batch.counts.remarks ?? 0;
   const count = (n: number, one: string) => `${n.toLocaleString("en-US")} ${pluralize(n, one)}`;
   const changes = (noun: string) =>
     [
@@ -297,6 +298,11 @@ export function applyConsequences(batch: Pick<ImportBatch, "kind" | "counts">): 
   lines.push("Nobody gets a message.");
   if (errors > 0) {
     lines.push(`${count(errors, "row")} with an error ${pluralize(errors, "is", "are")} left out.`);
+  }
+  if (remarks > 0) {
+    lines.push(
+      `${count(remarks, "row")} ${pluralize(remarks, "has a remark. Read it", "have a remark. Read them")} before you apply.`,
+    );
   }
   lines.push("An import cannot be undone.");
   return lines;
