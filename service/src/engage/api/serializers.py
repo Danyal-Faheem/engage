@@ -1939,6 +1939,7 @@ class ThemeSerializer(serializers.Serializer[dict[str, object]]):
     primary = serializers.CharField(read_only=True, allow_null=True)
     logoUrl = serializers.CharField(read_only=True, allow_null=True)  # noqa: N815
     name = serializers.CharField(read_only=True)
+    campus_timezone = serializers.CharField(read_only=True, allow_null=True)
 
 
 class AuditEventSerializer(serializers.ModelSerializer):

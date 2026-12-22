@@ -7,6 +7,7 @@ import os
 import stat
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.core.exceptions import ImproperlyConfigured
 
@@ -342,8 +343,32 @@ AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
 ]
 
+
+def _campus_time_zone() -> str:
+    """Read ``ENGAGE_TIME_ZONE``, the IANA name of the campus time zone.
+
+    Returns:
+        The zone name, or an empty string when the variable is unset or empty.
+
+    Raises:
+        ImproperlyConfigured: If the name is not a time zone this system knows.
+    """
+    name = _env("ENGAGE_TIME_ZONE")
+    if name:
+        try:
+            ZoneInfo(name)
+        except (ZoneInfoNotFoundError, ValueError, OSError):
+            raise ImproperlyConfigured(
+                f"ENGAGE_TIME_ZONE must be an IANA time zone such as America/New_York, got {name!r}"
+            ) from None
+    return name
+
+
 LANGUAGE_CODE = "en-us"
-TIME_ZONE = "UTC"
+# The campus time zone. It sets the campus day (reports, badges, officer seats, renewals), and the
+# Django admin shows and reads times in it. The database and the API keep times in UTC.
+ENGAGE_TIME_ZONE: str = _campus_time_zone()
+TIME_ZONE = ENGAGE_TIME_ZONE or "UTC"
 USE_I18N = True
 USE_TZ = True
 

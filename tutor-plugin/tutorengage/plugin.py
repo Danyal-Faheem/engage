@@ -35,6 +35,8 @@ hooks.Filters.CONFIG_DEFAULTS.add_items(
         # Set false for an image that predates engage_worker; the worker otherwise crash-loops.
         ("ENGAGE_SYNC_ENABLED", True),
         ("ENGAGE_WORKER_INTERVAL", 30),
+        # Campus time zone, an IANA name such as America/New_York. "" leaves Engage on UTC.
+        ("ENGAGE_TIME_ZONE", ""),
         # Branding. "" preset derives from the connector kind; else neutral|openedx|moodle|canvas.
         ("ENGAGE_THEME_PRESET", ""),
         # "#RRGGBB"; "" keeps the preset's colour. Open edX operators can set this to their

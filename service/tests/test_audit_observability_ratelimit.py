@@ -570,6 +570,14 @@ def test_text_and_json_log_formatters_and_sensitive_filter() -> None:
         reset_audit_context(token)
 
 
+@override_settings(TIME_ZONE="America/Los_Angeles")
+def test_text_log_times_are_utc() -> None:
+    """Django gives the process this time zone, and a log line has no offset to show it."""
+    entry = logging.makeLogRecord({"msg": "hello", "created": 0.0, "msecs": 0.0})
+
+    assert TextLogFormatter("%(asctime)s").format(entry) == "1970-01-01 00:00:00,000"
+
+
 def test_invalid_engage_log_format_raises_improperly_configured() -> None:
     proc = subprocess.run(
         [sys.executable, "-c", "import engage.project.settings"],

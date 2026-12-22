@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import threading
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -162,6 +163,10 @@ class SensitiveDataFilter(logging.Filter):
 
 class TextLogFormatter(logging.Formatter):
     """Readable single-line text log formatter that enforces final sensitive-data scrubbing."""
+
+    # UTC, like the JSON formatter. Django sets the process time zone from TIME_ZONE, and these
+    # times carry no offset.
+    converter = staticmethod(time.gmtime)
 
     def format(self, record: logging.LogRecord) -> str:
         """Format the log record and scrub any remaining sensitive patterns.

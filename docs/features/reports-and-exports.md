@@ -26,7 +26,13 @@ display_name,registration_status,checked_in_at,voided
 
 - **Campus reports** come from `GET /api/v1/reports/campus/`. Staff see them at `/manage/reports`.
 - **Club reports** come from `GET /api/v1/reports/organizations/<id>/`. Officers see them at `/clubs/<slug>/reports`.
-- **Daily rollups** (`CampusDailyStats` and `OrgDailyStats`) are built by the worker, which rolls up recent days on every pass. `engage_rollup_stats` rebuilds them from the past.
+- **Daily rollups** (`CampusDailyStats` and `OrgDailyStats`) are built by the worker, which rolls up recent days on every pass. `engage_rollup_stats` rebuilds them from the past. See [Campus days](#campus-days).
 - **Small counts.** Campus breakdowns return a count from 1 to 4 as suppressed, with no value (`service/src/engage/reports/services.py`, `SMALL_COUNT_THRESHOLD = 5`). Club reports show exact counts.
 - **Event feedback** is not in the reports or their CSV files. It appears on the event page, for officers as an anonymous summary.
 - **Downloads** of report CSVs have their own rate limit, the `report_export` scope, which uses `ENGAGE_THROTTLE_EXPORT`.
+
+### Campus days
+
+A rollup covers one day, from midnight to midnight in the campus time zone. The zone is `ENGAGE_TIME_ZONE`, or UTC when it is not set, and the date ranges on the report pages use it too.
+
+Setting or changing the zone moves the last seven complete days by itself, and older days only when you rebuild them. See [Changing the campus time zone](../operations.md#changing-the-campus-time-zone).

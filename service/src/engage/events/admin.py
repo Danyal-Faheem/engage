@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC
 from typing import Any, cast
 
 from django import forms
@@ -129,6 +130,10 @@ class EventAdmin(ServiceErrorAdminMixin):
             change: True if updating an existing event, False if creating a new one.
         """
         user = cast(User, request.user)
+        # The form gives times in the campus zone. The services put them in webhooks and emails,
+        # which write UTC.
+        starts_at = obj.starts_at.astimezone(UTC)
+        ends_at = obj.ends_at.astimezone(UTC)
         if change:
             current = Event.objects.get(pk=obj.pk)
             updated = update_event(
@@ -138,8 +143,8 @@ class EventAdmin(ServiceErrorAdminMixin):
                 description=obj.description,
                 status=obj.status,
                 audience=obj.audience,
-                starts_at=obj.starts_at,
-                ends_at=obj.ends_at,
+                starts_at=starts_at,
+                ends_at=ends_at,
                 timezone=obj.timezone,
                 location=obj.location,
                 capacity=obj.capacity,
@@ -159,8 +164,8 @@ class EventAdmin(ServiceErrorAdminMixin):
                 description=obj.description,
                 status=obj.status,
                 audience=obj.audience,
-                starts_at=obj.starts_at,
-                ends_at=obj.ends_at,
+                starts_at=starts_at,
+                ends_at=ends_at,
                 event_timezone=obj.timezone,
                 location=obj.location,
                 capacity=obj.capacity,

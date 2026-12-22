@@ -145,7 +145,7 @@ def test_secrets_key_is_a_fernet_key_generated_per_render(tutor_config):
         assert base64.urlsafe_b64encode(raw).decode("ascii") == key
 
 
-@pytest.mark.parametrize(
+EVERY_ENGAGE_SERVICE = pytest.mark.parametrize(
     ("template", "service"),
     [
         (("local", "docker-compose.yml"), "engage"),
@@ -156,6 +156,9 @@ def test_secrets_key_is_a_fernet_key_generated_per_render(tutor_config):
         (("dev", "docker-compose.jobs.yml"), "engage-job"),
     ],
 )
+
+
+@EVERY_ENGAGE_SERVICE
 def test_secrets_key_reaches_every_service_that_stores_check_in_values(
     tutor_config, template, service
 ):
@@ -163,6 +166,17 @@ def test_secrets_key_reaches_every_service_that_stores_check_in_values(
     document = yaml.safe_load(env.render_file(config, *template))
     env_vars = document["services"][service]["environment"]
     assert env_vars["ENGAGE_SECRETS_KEY"] == config["ENGAGE_SECRETS_KEY"]
+
+
+@EVERY_ENGAGE_SERVICE
+def test_campus_time_zone_is_empty_by_default_and_reaches_every_service(
+    tutor_config, template, service
+):
+    _, env, defaults = tutor_config
+    new_york = "America/New_York"
+    for config, zone in ((defaults, ""), ({**defaults, "ENGAGE_TIME_ZONE": new_york}, new_york)):
+        document = yaml.safe_load(env.render_file(config, *template))
+        assert document["services"][service]["environment"]["ENGAGE_TIME_ZONE"] == zone
 
 
 @pytest.mark.parametrize(

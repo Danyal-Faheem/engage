@@ -73,7 +73,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Iterator, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote_plus
 
@@ -159,7 +159,7 @@ def _username_batches(usernames: Sequence[str]) -> Iterator[list[str]]:
 
 
 def _parse_datetime(val: Any) -> datetime | None:
-    """Parse ISO datetime string into datetime object.
+    """Parse ISO datetime string into datetime object. A value without an offset is UTC.
 
     Args:
         val: ISO formatted string or None.
@@ -173,9 +173,10 @@ def _parse_datetime(val: Any) -> datetime | None:
         return val
     if isinstance(val, str):
         try:
-            return datetime.fromisoformat(val)
+            parsed = datetime.fromisoformat(val)
         except (ValueError, TypeError):
             return None
+        return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
     return None
 
 

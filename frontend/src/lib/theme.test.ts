@@ -152,7 +152,13 @@ function fakeWindow(dark: boolean) {
   return { win, query, listeners };
 }
 
-const theme: ThemeConfig = { preset: "moodle", primary: "#F2C14E", logoUrl: null, name: "Uni" };
+const theme: ThemeConfig = {
+  preset: "moodle",
+  primary: "#F2C14E",
+  logoUrl: null,
+  name: "Uni",
+  campus_timezone: null,
+};
 
 describe("applyTheme", () => {
   afterEach(() => vi.restoreAllMocks());
@@ -204,9 +210,17 @@ describe("readInlinedTheme", () => {
   it("parses the server JSON", () => {
     expect(
       readInlinedTheme(
-        docWith('{"preset":"canvas","primary":"#2B7ABC","logoUrl":"/l.svg","name":"Hub"}'),
+        docWith(
+          '{"preset":"canvas","primary":"#2B7ABC","logoUrl":"/l.svg","name":"Hub","campus_timezone":"Asia/Dubai"}',
+        ),
       ),
-    ).toEqual({ preset: "canvas", primary: "#2B7ABC", logoUrl: "/l.svg", name: "Hub" });
+    ).toEqual({
+      preset: "canvas",
+      primary: "#2B7ABC",
+      logoUrl: "/l.svg",
+      name: "Hub",
+      campus_timezone: "Asia/Dubai",
+    });
   });
 
   it("returns null when absent or malformed", () => {
@@ -220,6 +234,7 @@ describe("readInlinedTheme", () => {
       primary: null,
       logoUrl: null,
       name: "Engage",
+      campus_timezone: null,
     });
   });
 });

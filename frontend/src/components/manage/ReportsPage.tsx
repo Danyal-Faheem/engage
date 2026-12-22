@@ -6,10 +6,11 @@
 
 import type React from "react";
 import { useState } from "react";
+import { useBrand } from "../../hooks/useBrand";
 import { useCampusReport } from "../../hooks/useReports";
 import { useTerms } from "../../hooks/useTerms";
 import { fetchReportCsv } from "../../lib/api";
-import { formatDay, localToday, presetRange, type ReportPreset } from "../../lib/reportRanges";
+import { campusToday, formatDay, presetRange, type ReportPreset } from "../../lib/reportRanges";
 import type { CampusReport, ReportSeriesPoint } from "../../types";
 import { Alert } from "../common/Alert";
 import { DataTable, type DataTableColumn } from "../common/DataTable";
@@ -70,7 +71,8 @@ type CategoryRow = CampusReport["events_by_category"][number];
  * @returns The campus analytics page.
  */
 export const ReportsPage: React.FC = () => {
-  const [today] = useState(() => localToday());
+  const [openedAt] = useState(() => new Date());
+  const today = campusToday(useBrand().campus_timezone, openedAt);
   const [preset, setPreset] = useState<ReportPreset>("last_30_days");
   const terms = useTerms();
   const currentTerm = terms.data?.find((term) => term.is_current) ?? null;

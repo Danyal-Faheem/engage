@@ -189,6 +189,55 @@ def test_doctor_checks_the_public_base_url(
 
 @pytest.mark.django_db
 @pytest.mark.usefixtures("doctor_ready")
+@pytest.mark.parametrize(
+    ("campus_zone", "event_zones", "warned_zone"),
+    [
+        ("", ["UTC", "Asia/Dubai", "Asia/Dubai"], "Asia/Dubai"),
+        ("", ["Asia/Dubai", "America/New_York"], "America/New_York"),
+        ("", ["UTC", "UTC", "Asia/Dubai"], None),
+        ("", ["Etc/UTC"], None),
+        ("", [], None),
+        # Set to UTC on purpose.
+        ("UTC", ["Asia/Dubai"], None),
+        ("Asia/Dubai", ["America/New_York"], None),
+    ],
+)
+def test_doctor_reports_the_campus_time_zone_and_warns_when_it_is_not_set(
+    settings: Any,
+    test_event: Event,
+    campus_zone: str,
+    event_zones: list[str],
+    warned_zone: str | None,
+) -> None:
+    """The warning names the most common event time zone, first by name when two are level."""
+    settings.ENGAGE_TIME_ZONE = campus_zone
+    fields = {
+        "organization": test_event.organization,
+        "creator": test_event.creator,
+        "starts_at": test_event.starts_at,
+        "ends_at": test_event.ends_at,
+    }
+    test_event.delete()
+    Event.objects.bulk_create(
+        [Event(title=f"Event {n}", timezone=z, **fields) for n, z in enumerate(event_zones)]
+    )
+    out = io.StringIO()
+
+    call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
+
+    output = out.getvalue()
+    if campus_zone:
+        assert f"[INFO] The campus time zone is {campus_zone}." in output
+    else:
+        assert "[INFO] ENGAGE_TIME_ZONE is not set, so the campus time zone is UTC." in output
+    warning = "[WARN] The most common event time zone is"
+    assert (warning in output) is (warned_zone is not None)
+    if warned_zone is not None:
+        assert f"{warning} {warned_zone}, but ENGAGE_TIME_ZONE is not set." in output
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
 def test_doctor_unapplied_migrations_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     """Test doctor exits with code 1 if unapplied migrations exist."""
     mock_migration = MagicMock()

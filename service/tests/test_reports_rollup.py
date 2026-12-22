@@ -402,14 +402,92 @@ def test_campus_day_uses_the_campus_time_zone(world: dict[str, Any]) -> None:
         ends_at=_at(DAY + datetime.timedelta(days=1), 3),
     )
     next_day = DAY + datetime.timedelta(days=1)
-    roll_up_day(next_day)
-    assert _org_row(world["club_b"], next_day).events_held == 1  # UTC: 02:00 on the next day
+    with override_settings(TIME_ZONE="UTC"):
+        roll_up_day(next_day)
+        assert _org_row(world["club_b"], next_day).events_held == 1  # 02:00 on the next day
     with override_settings(TIME_ZONE="America/New_York"):
         roll_up_day(DAY)
         roll_up_day(next_day)
         # New York: 22:00 on DAY (the social on DAY is at 14:00 New York time), so DAY has two.
         assert _org_row(world["club_b"], DAY).events_held == 2
         assert _org_row(world["club_b"], next_day).events_held == 0
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("day", "first_instant", "next_day_starts"),
+    [
+        # London puts the clocks back on this day, which lasts 25 hours.
+        (
+            datetime.date(2026, 10, 25),
+            datetime.datetime(2026, 10, 24, 23, 0, tzinfo=datetime.UTC),
+            datetime.datetime(2026, 10, 26, 0, 0, tzinfo=datetime.UTC),
+        ),
+        # And forward on this one, which lasts 23 hours.
+        (
+            datetime.date(2026, 3, 29),
+            datetime.datetime(2026, 3, 29, 0, 0, tzinfo=datetime.UTC),
+            datetime.datetime(2026, 3, 29, 23, 0, tzinfo=datetime.UTC),
+        ),
+    ],
+)
+def test_a_clock_change_day_counts_each_event_once(
+    world: dict[str, Any],
+    day: datetime.date,
+    first_instant: datetime.datetime,
+    next_day_starts: datetime.datetime,
+) -> None:
+    """Events at both edges of a day that is not 24 hours long count on that day or the next."""
+    minute = datetime.timedelta(minutes=1)
+    for number, starts_at in enumerate(
+        (first_instant - minute, first_instant, next_day_starts - minute, next_day_starts)
+    ):
+        event = _event(world["staff"], world["club_b"], day=DAY, title=f"Edge {number}")
+        Event.objects.filter(pk=event.pk).update(starts_at=starts_at, ends_at=starts_at + minute)
+
+    with override_settings(TIME_ZONE="Europe/London"):
+        for offset in (-1, 0, 1):
+            roll_up_day(day + datetime.timedelta(days=offset))
+
+    held = [
+        _org_row(world["club_b"], day + datetime.timedelta(days=offset)).events_held
+        for offset in (-1, 0, 1)
+    ]
+    assert held == [1, 2, 1]
+
+
+@pytest.mark.django_db
+def test_setting_the_zone_moves_the_last_seven_days_and_the_command_moves_the_rest(
+    world: dict[str, Any],
+) -> None:
+    """The oldest recomputed day meets a day with the old bounds, so an event can fall between.
+
+    The event starts at 02:00 UTC on 13 October, which is 19:00 on 12 October in Los Angeles.
+    """
+    now = _at(datetime.date(2026, 10, 20), 14)
+    event = _event(world["staff"], world["club_b"], day=DAY, title="Evening")
+    starts_at = _at(datetime.date(2026, 10, 13), 2)
+    Event.objects.filter(pk=event.pk).update(
+        starts_at=starts_at, ends_at=starts_at + datetime.timedelta(hours=1)
+    )
+
+    def held() -> list[int]:
+        return [
+            _org_row(world["club_b"], datetime.date(2026, 10, day)).events_held for day in (12, 13)
+        ]
+
+    with override_settings(TIME_ZONE="UTC"):
+        roll_up_recent_days(now=now)
+    CampusDailyStats.objects.update(computed_at=now - REVISE_AFTER - datetime.timedelta(minutes=5))
+    assert held() == [0, 1]
+
+    with override_settings(TIME_ZONE="America/Los_Angeles"):
+        recomputed = roll_up_recent_days(now=now)
+        assert recomputed == [datetime.date(2026, 10, day) for day in range(13, 20)]
+        assert held() == [0, 0]
+
+        call_command("engage_rollup_stats", "--from", "2026-10-01", "--to", "2026-10-12")
+        assert held() == [1, 0]
 
 
 @pytest.mark.django_db

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import secrets
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import jwt
@@ -749,6 +749,38 @@ def test_deep_link_candidates_api(
     # 3. Invalid candidate type -> 400
     res_invalid = client.get(f"/api/v1/deep-links/{session.id}/candidates/?type=invalid")
     assert res_invalid.status_code == 400
+
+
+@pytest.mark.django_db
+def test_deep_link_event_candidates_show_campus_time(
+    client: Client,
+    instructor: User,
+    registration: LTIRegistration,
+    deployment: LTIDeployment,
+    context: LTIContext,
+    club_event: Event,
+    settings: Any,
+) -> None:
+    """The picker's text names no time zone, so it shows the time that the campus clock does."""
+    settings.TIME_ZONE = "Asia/Dubai"
+    Event.objects.filter(pk=club_event.pk).update(
+        starts_at=datetime(2030, 10, 1, 21, 30, tzinfo=UTC),
+        ends_at=datetime(2030, 10, 1, 22, 30, tzinfo=UTC),
+    )
+    session = DeepLinkSession.objects.create(
+        user=instructor,
+        registration=registration,
+        deployment=deployment,
+        context=context,
+        return_url="https://lms.example.test/dl/return",
+        expires_at=timezone.now() + timedelta(minutes=30),
+    )
+    _elevated_grant(client, instructor, context)
+
+    response = client.get(f"/api/v1/deep-links/{session.id}/candidates/?type=event")
+
+    texts = {row["id"]: row["text"] for row in response.json()["results"]}
+    assert texts[str(club_event.id)] == f"2030-10-02 01:30 | {club_event.organization.name}"
 
 
 @pytest.mark.django_db

@@ -1639,7 +1639,7 @@ class ThemeView(APIView):
 
     @extend_schema(responses=ThemeSerializer, auth=[])
     def get(self, request: Request) -> Response:
-        """Return the resolved preset, primary colour, logo URL and brand name.
+        """Return the resolved preset, primary colour, logo URL, brand name and campus time zone.
 
         Args:
             request: The incoming HTTP request.
@@ -5151,7 +5151,8 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
                     "type": "event",
                     "title": event.title,
                     "text": (
-                        f"{event.starts_at.strftime('%Y-%m-%d %H:%M')} | {event.organization.name}"
+                        f"{timezone.localtime(event.starts_at):%Y-%m-%d %H:%M}"
+                        f" | {event.organization.name}"
                         if event.starts_at
                         else event.organization.name
                     ),

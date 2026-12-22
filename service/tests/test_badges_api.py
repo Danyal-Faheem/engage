@@ -121,7 +121,7 @@ def test_private_record_shows_live_badges_and_not_revoked_ones(
 ) -> None:
     """The student's own record lists the live badges, oldest first, and never the revoked ones."""
     first = earn_badge(learner, name="First", issuer=club)
-    BadgeAward.objects.filter(pk=first.pk).update(awarded_at=datetime(2026, 9, 1, tzinfo=UTC))
+    BadgeAward.objects.filter(pk=first.pk).update(awarded_at=datetime(2026, 9, 1, 12, tzinfo=UTC))
     second = earn_badge(learner, name="Second")
     BadgeAward.objects.filter(pk=second.pk).update(awarded_at=datetime(2026, 10, 1, tzinfo=UTC))
     gone = earn_badge(learner, name="Gone")

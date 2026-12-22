@@ -18,12 +18,13 @@ from django.core.exceptions import ObjectDoesNotExist
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 from django.db import DatabaseError, connection
 from django.db.migrations.executor import MigrationExecutor
-from django.db.models import OuterRef, Q, Subquery
+from django.db.models import Count, OuterRef, Q, Subquery
 from django.utils import timezone
 from requests.utils import get_environ_proxies, select_proxy
 
 from engage.connectors.adapters import get_adapter
 from engage.connectors.models import Connector, SyncJob
+from engage.events.models import Event
 from engage.http_guard import GuardError, parse_target
 from engage.identity.adapters import get_adapter as get_login_adapter
 from engage.identity.models import LoginProvider, is_loopback_host
@@ -57,6 +58,8 @@ FAILING_JOBS_SHOWN = 5
 # The development default for ENGAGE_PUBLIC_BASE_URL. A launch URL built from it is dead.
 PLACEHOLDER_PUBLIC_BASE_URL = "http://testserver"
 FILE_BASED_CACHE_BACKEND = "django.core.cache.backends.filebased.FileBasedCache"
+# Names an event may carry for UTC. None of them says that the campus is in another zone.
+_UTC_NAMES = frozenset({"UTC", "Etc/UTC", "GMT", "Etc/GMT"})
 
 
 def _exception_label(exc: Exception) -> str:
@@ -897,6 +900,35 @@ class Command(BaseCommand):
         else:
             self._ok(f"ENGAGE_PUBLIC_BASE_URL is set ({base_url}).")
 
+    def check_campus_time_zone(self) -> None:
+        """Report the campus time zone, and warn when nobody set it and events are mostly elsewhere.
+
+        Reports, badges, officer seats and renewals change day at midnight in this zone. A new
+        event starts with the browser's zone, so the most common one shows where the campus is.
+        An operator who sets UTC has chosen it, so there is nothing to warn about.
+        """
+        if settings.ENGAGE_TIME_ZONE:
+            self._info(f"The campus time zone is {settings.ENGAGE_TIME_ZONE}.")
+            return
+        self._info("ENGAGE_TIME_ZONE is not set, so the campus time zone is UTC.")
+        try:
+            usual = (
+                Event.objects.order_by()
+                .values_list("timezone")
+                .annotate(events=Count("pk"))
+                .order_by("-events", "timezone")
+                .first()
+            )
+        except DatabaseError as exc:
+            self._warn(f"Could not read the time zones of events: {exc}")
+            return
+        if usual is not None and usual[0] not in _UTC_NAMES:
+            self._warn(
+                f"The most common event time zone is {usual[0]}, but ENGAGE_TIME_ZONE is not set. "
+                "Reports, badges, officer seats and renewals change day at midnight UTC. "
+                "Set ENGAGE_TIME_ZONE to the campus time zone, or to UTC to keep it."
+            )
+
     def check_insecure_local(self) -> None:
         """Warn when ENGAGE_INSECURE_LOCAL disables the Secure cookie flag."""
         if getattr(settings, "ENGAGE_INSECURE_LOCAL", False):
@@ -1045,10 +1077,11 @@ class Command(BaseCommand):
             self.check_cache_table()
             self.check_login_providers_and_lti(skip_network=skip_network)
             self.check_tool_key()
+            self.check_campus_time_zone()
         else:
             self._info(
                 "Skipped the checks that read the database (migrations, cache table, login "
-                "providers and LTI, LTI tool key) because it is unavailable."
+                "providers and LTI, LTI tool key, campus time zone) because it is unavailable."
             )
         self.check_rate_limit_cache()
         self.check_staticfiles()

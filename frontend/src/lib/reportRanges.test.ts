@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addDays, formatDay, localToday, presetRange } from "./reportRanges";
+import { addDays, campusToday, formatDay, presetRange } from "./reportRanges";
 
 describe("addDays", () => {
   it("steps across month and leap-year boundaries", () => {
@@ -9,10 +9,39 @@ describe("addDays", () => {
   });
 });
 
-describe("localToday", () => {
-  it("reads the local calendar day, not the UTC day", () => {
+describe("campusToday", () => {
+  // No browser zone can agree with both of these campuses: they are 25 hours apart.
+  const instant = new Date("2026-10-05T10:30:00Z");
+
+  it("reads the campus calendar day, not the browser's day", () => {
+    expect(campusToday("Pacific/Kiritimati", instant)).toBe("2026-10-06");
+    expect(campusToday("Pacific/Pago_Pago", instant)).toBe("2026-10-04");
+  });
+
+  it("ends the presets on the campus's yesterday", () => {
+    const lastDay = (zone: string) =>
+      presetRange("last_30_days", campusToday(zone, instant), null)?.to;
+    expect(lastDay("Pacific/Kiritimati")).toBe("2026-10-05");
+    expect(lastDay("Pacific/Pago_Pago")).toBe("2026-10-03");
+  });
+
+  it("follows the campus clock across a daylight saving change", () => {
+    // London's clocks go forward at 01:00 UTC on 29 March 2026 and back at 01:00 UTC on 25 October.
+    const london = (utc: string) => campusToday("Europe/London", new Date(utc));
+    expect(london("2026-03-28T23:30:00Z")).toBe("2026-03-28");
+    expect(london("2026-03-29T22:59:00Z")).toBe("2026-03-29");
+    expect(london("2026-03-29T23:00:00Z")).toBe("2026-03-30");
+    expect(london("2026-10-24T23:00:00Z")).toBe("2026-10-25");
+    expect(london("2026-10-25T23:59:00Z")).toBe("2026-10-25");
+    expect(london("2026-10-26T00:00:00Z")).toBe("2026-10-26");
+  });
+
+  it("reads the browser's day when the campus zone is not set or not known", () => {
     const evening = new Date(2026, 9, 4, 23, 30);
-    expect(localToday(evening)).toBe("2026-10-04");
+    const morning = new Date(2026, 9, 5, 0, 30);
+    expect(campusToday(null, evening)).toBe("2026-10-04");
+    expect(campusToday(null, morning)).toBe("2026-10-05");
+    expect(campusToday("Not/AZone", evening)).toBe("2026-10-04");
   });
 });
 

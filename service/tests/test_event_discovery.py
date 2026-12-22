@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -183,6 +183,18 @@ def test_a_bound_without_an_offset_is_read_in_the_campus_time_zone(
     picked = _list(api, learner, **{"from": local_start.isoformat()})
 
     assert "Rover workshop" in picked
+
+
+@pytest.mark.django_db
+def test_a_date_bound_is_midnight_in_the_campus_time_zone(
+    api: APIClient, learner: User, staff: User, robotics: Organization, settings: Any
+) -> None:
+    """19:00 on 1 December in Los Angeles is already 2 December in UTC."""
+    settings.TIME_ZONE = "America/Los_Angeles"
+    _published(staff, robotics, "Evening demo", starts=datetime(2030, 12, 2, 3, tzinfo=UTC))
+
+    assert _list(api, learner, **{"from": "2030-12-01", "to": "2030-12-02"}) == ["Evening demo"]
+    assert _list(api, learner, **{"from": "2030-12-02", "to": "2030-12-03"}) == []
 
 
 @pytest.mark.django_db

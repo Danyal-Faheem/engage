@@ -88,6 +88,7 @@ def test_endpoint_defaults_to_neutral_wordmark(client: Client) -> None:
         "primary": None,
         "logoUrl": None,
         "name": "Engage",
+        "campus_timezone": None,
     }
     assert response["Cache-Control"] == "public, max-age=300"
 
@@ -98,6 +99,7 @@ def test_endpoint_is_public_and_returns_configured_brand(client: Client, setting
     settings.ENGAGE_BRAND_PRIMARY_COLOR = "#2B7ABC"
     settings.ENGAGE_BRAND_LOGO_URL = "/static/logo.svg"
     settings.ENGAGE_BRAND_NAME = "Campus Hub"
+    settings.ENGAGE_TIME_ZONE = "America/New_York"
 
     response = client.get("/api/v1/theme/")
 
@@ -107,6 +109,7 @@ def test_endpoint_is_public_and_returns_configured_brand(client: Client, setting
         "primary": "#2B7ABC",
         "logoUrl": "/static/logo.svg",
         "name": "Campus Hub",
+        "campus_timezone": "America/New_York",
     }
 
 

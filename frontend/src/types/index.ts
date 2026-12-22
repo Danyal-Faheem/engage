@@ -753,7 +753,7 @@ export type CourseDataCourse = components["schemas"]["CourseDataCourse"];
 /** A course group (cohort, team, section, ...) inside a course data entry. */
 export type CourseDataGroup = components["schemas"]["CourseDataGroup"];
 
-/** Institution theme from `GET /api/v1/theme/` (preset, primary colour, logo URL, brand name). */
+/** Institution theme from `GET /api/v1/theme/` (preset, colour, logo URL, name, time zone). */
 export type Theme = components["schemas"]["Theme"];
 
 /**
