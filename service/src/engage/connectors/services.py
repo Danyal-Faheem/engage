@@ -2386,6 +2386,10 @@ def _roster_flags(user: User) -> dict[str, Exists]:
 # polls every 30 seconds by default. After this the learner is told what to do instead.
 LAUNCH_WAIT_LIMIT = datetime.timedelta(minutes=2)
 
+# Connectors whose roster is keyed by the LTI subject, so link_external_users can recognise a person
+# who has no account on a login provider. Keep in step with Capability.LTI_SUBJECT_IS_USER_ID.
+_LTI_SUBJECT_KINDS = (Connector.Kind.LTI_NRPS, Connector.Kind.MOODLE)
+
 CourseAccess = Literal["waiting", "unavailable"]
 
 
@@ -2406,7 +2410,8 @@ def course_access_for(
         Context primary keys mapped to ``waiting`` while the sync that this launch needs is about
         to run or running, and to ``unavailable`` when that sync is late or failing, or ran and did
         not find the user. A context is absent when there is nothing to wait for: the user is in
-        the course or is staff, or Engage does not mirror the course.
+        the course or is staff, Engage does not mirror the course, or its sync has no account to
+        recognise the user by.
     """
     if not launched_at or user.is_staff:
         return {}
@@ -2419,6 +2424,21 @@ def course_access_for(
     coming = models.Q(
         status=SyncJob.Status.QUEUED, not_before__range=(oldest, now + NUDGE_DELAY)
     ) | models.Q(status=SyncJob.Status.RUNNING, claimed_at__gte=oldest)
+    # The two ways link_external_users maps a roster row to a user.
+    can_be_added = models.Q(
+        Exists(
+            ProviderAccount.objects.filter(
+                provider_id=OuterRef("connector__login_provider_id"), user=user
+            )
+        )
+    ) | models.Q(
+        Exists(
+            LTIIdentity.objects.filter(
+                registration_id=OuterRef("connector__registration_id"), user=user
+            )
+        ),
+        connector__kind__in=_LTI_SUBJECT_KINDS,
+    )
     ended = jobs.filter(
         status__in=(SyncJob.Status.SUCCEEDED, SyncJob.Status.FAILED), claimed_at__isnull=False
     )
@@ -2430,6 +2450,7 @@ def course_access_for(
             space__status=Organization.Status.ACTIVE,
             synced_at__isnull=False,
         )
+        .filter(can_be_added)
         .exclude(
             Exists(
                 Membership.objects.filter(

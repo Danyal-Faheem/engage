@@ -318,7 +318,7 @@ def test_a_student_already_in_the_mirror_does_not_wait_when_a_sync_is_due(
 
 @pytest.mark.django_db(transaction=True)
 def test_a_student_mirrored_by_lti_subject_does_not_wait(client: Client, campus: Campus) -> None:
-    """A roster keyed by the LTI subject opens the course at the first sign-in too."""
+    """A roster keyed by the LTI subject opens at once for a student with a provider account."""
     _use_nrps(campus)
     _mirror(campus, LTI_SUBJECT)
 
@@ -348,6 +348,27 @@ def test_a_student_without_a_login_provider_waits_and_gets_in(
     _run_worker()
     assert _course_access(client) is None
     assert _event_status(client, campus, campus.event.pk) == 200
+
+
+@pytest.mark.parametrize("kind", [Connector.Kind.OPENEDX, Connector.Kind.CANVAS])
+def test_a_person_no_sync_can_recognise_is_not_told_to_wait(
+    client: Client, campus: Campus, kind: str
+) -> None:
+    """An LTI-only launch where the roster has no LTI subjects behaves as before."""
+    campus.connector.kind = kind
+    campus.connector.save(update_fields=["kind"])
+    campus.registration.login_provider = None
+    campus.registration.save(update_fields=["login_provider"])
+    # Old enough for any launch to queue a sync, also one that cannot add the person who launched.
+    Course.objects.filter(pk=campus.course.pk).update(
+        synced_at=timezone.now() - datetime.timedelta(minutes=20)
+    )
+
+    landing = _launch(client, campus, f"event:{campus.event.pk}")
+
+    assert SyncJob.objects.filter(course=campus.course, status=SyncJob.Status.QUEUED).exists()
+    assert landing == f"/c/{campus.context.pk}/404"
+    assert _course_access(client) is None
 
 
 def test_a_person_the_roster_does_not_list_stops_waiting(client: Client, campus: Campus) -> None:
