@@ -45,7 +45,11 @@ BLOCKED_SECRET_ENV_VARS: frozenset[str] = frozenset(
         "ENGAGE_SECRETS_KEY",
         "ENGAGE_SENTRY_DSN",
         "ENGAGE_VAPID_PRIVATE_KEY",
-        # Not read by settings.py, but present in the environment of some installs.
+        # Not read by settings.py, but present in the environment of some installs. A proxy URL can
+        # hold a password.
+        "ALL_PROXY",
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
         "ENGAGE_DB_ADMIN_PASSWORD",
         "ENGAGE_DB_PASSWORD",
         "ENGAGE_EMAIL_HOST_PASSWORD",

@@ -165,6 +165,10 @@ def test_every_setting_is_refused_as_a_secret_name_or_known_to_be_harmless() -> 
 @pytest.mark.parametrize(
     "name",
     [
+        "HTTP_PROXY",  # a proxy URL can hold a password
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "https_proxy",
         "AWS_SECRET_ACCESS_KEY",
         "DATABASE_ADMIN_URL",
         "DJANGO_SECRET_KEY",
