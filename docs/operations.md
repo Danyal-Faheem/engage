@@ -280,7 +280,7 @@ If you repeat the upgrade, use another file name in step 1. The command overwrit
 
 ### Standard Upgrade Procedure (Tutor)
 
-Run these commands in order, in the Python environment where Tutor is installed:
+Run these commands in order, in the Python environment where Tutor is installed. Keep the backups outside the Engage checkout, because git does not ignore them:
 
 ```bash
 # 1. Back up config.yml. It holds every secret of the installation, so keep the copy private.
@@ -289,7 +289,8 @@ install -m 600 "$(tutor config printroot)/config.yml" ./config.yml.pre_upgrade
 # 2. Upgrade the plugin from an updated checkout
 pip install --upgrade ./tutor-plugin
 
-# 3. Get the new image while Engage still runs. If ENGAGE_SOURCE_DIR is set, build it instead:
+# 3. Get the new image while Engage still runs. If you set ENGAGE_DOCKER_IMAGE yourself, change it
+#    to the new image first. If ENGAGE_SOURCE_DIR is set, build the image instead:
 #    tutor images build engage
 tutor images pull engage
 
@@ -385,7 +386,7 @@ Load the dump into a new, empty database, then swap the two. Your current databa
 docker compose stop engage engage-worker
 docker compose up -d postgres
 
-# 2. Load the dump into a new database. Go on only if the last line is "Dump loaded".
+# 2. Load the dump into a new database. Go on only if it prints "Dump loaded".
 docker compose exec -T postgres createdb -U engage_admin engage_restored \
   && docker compose exec -T postgres pg_restore -U engage_admin -d engage_restored --exit-on-error < engage_backup.dump \
   && echo "Dump loaded"
@@ -407,7 +408,7 @@ docker compose up -d engage engage-worker
 
 - **If step 2 does not print "Dump loaded", do not run step 3.** The new database is incomplete. `engage-init` still succeeds and `engage_doctor` reports no failure, although rows, keys and indexes are missing. Remove it with `docker compose exec postgres dropdb -U engage_admin engage_restored`, then repeat step 2 with a good file. `pg_restore --list` can succeed on a truncated file, so it does not prove that the file is complete.
 - `database "engage_restored" already exists` in step 2: an earlier attempt left it. Remove it as above and repeat step 2.
-- `database "engage" is being accessed by other users` in step 3: Engage is still running. Nothing was changed. Repeat step 1, then step 3. Do not rely on this error: if only the web service is running, the swap can succeed, and the site then uses the restored database before step 5.
+- `database "engage" is being accessed by other users` in step 3: Engage is still running. Nothing was changed. Repeat step 1, then step 3. Do not rely on this error: the swap can succeed even while the web service and the worker are running, and the site then uses the restored database before step 5.
 - `database "engage_replaced" already exists` in step 3: it is left from an earlier restore. Nothing was changed. Remove it if you no longer need it, then repeat step 3.
 - When the restored site works, remove the replaced database with `docker compose exec postgres dropdb -U engage_admin engage_replaced`. Until then, it is your way back.
 
@@ -433,7 +434,7 @@ To restore, load the dump into a new, empty database and then swap the two. The 
 # 1. Stop Engage. PostgreSQL keeps running.
 tutor local stop engage engage-worker
 
-# 2. Load the dump into a new database. Go on only if the last line is "Dump loaded".
+# 2. Load the dump into a new database. Go on only if it prints "Dump loaded".
 tutor local dc cp ./engage_pre_upgrade.dump engage-postgres:/tmp/engage.dump
 tutor local exec engage-postgres createdb -U engage_admin engage_restored \
   && tutor local exec engage-postgres pg_restore -U engage_admin -d engage_restored --exit-on-error /tmp/engage.dump \
@@ -452,6 +453,7 @@ install -m 600 ./config.yml.pre_upgrade "$(tutor config printroot)/config.yml"
 tutor config save
 #    To go back from v0.3.1 to v0.3.0, keep PostgreSQL 16.16 (see "Database Restoration" above):
 #    tutor config save --set ENGAGE_POSTGRES_IMAGE=postgres:16.16-bookworm
+#    After you upgrade again: tutor config save --unset ENGAGE_POSTGRES_IMAGE
 
 # 5. Align the database role and the migrations, then start Engage
 tutor local do init --limit=engage
