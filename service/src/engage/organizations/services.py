@@ -63,6 +63,7 @@ from .models import (
     CLUB_LINK_LIMIT,
     CLUB_LINK_URL_MAX_LENGTH,
     CLUB_REVIEW_COMMENT_MAX_LENGTH,
+    STILL_IMPORTED,
     Announcement,
     ApplicationFounder,
     ContextOrganization,
@@ -5127,6 +5128,7 @@ def build_involvement_record(user: User, *, include_unlisted: bool = True) -> In
             | Q(state=Membership.State.LEFT, decision_at__isnull=False)
         )
         .select_related("organization", "term")
+        .annotate(still_imported=STILL_IMPORTED)
     )
     for membership in memberships:
         is_officer = membership.is_officer
@@ -5139,7 +5141,7 @@ def build_involvement_record(user: User, *, include_unlisted: bool = True) -> In
             status="active" if membership.state == Membership.State.ACTIVE else "left",
             joined_on=joined_on,
         )
-        if membership.origin == Membership.Origin.IMPORTED:
+        if membership.still_imported:
             imported_clubs.append((membership.organization, club))
             continue
         seat_term = membership.term if is_officer else None

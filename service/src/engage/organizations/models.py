@@ -9,7 +9,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxLengthValidator
 from django.db import models
-from django.db.models import Q
+from django.db.models import F, Q
 from django.db.models.functions import Lower
 from django.utils import timezone
 
@@ -356,6 +356,11 @@ class Membership(models.Model):
         if self.term is not None:
             return self.term.ends_on
         return None
+
+
+# A membership that is history from another system. Someone who joins again in Engage keeps the row
+# and its origin, but then the join date is later than the row, so it is not history any more.
+STILL_IMPORTED = Q(origin=Membership.Origin.IMPORTED, decision_at__lte=F("created_at"))
 
 
 class ContextOrganization(models.Model):

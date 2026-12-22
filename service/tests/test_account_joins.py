@@ -34,9 +34,12 @@ from engage.organizations.services import (
     _merge_club_memberships,
     _merge_space_memberships,
     appoint_officer,
+    build_involvement_record,
     leave_membership,
     remove_member,
+    request_membership,
 )
+from engage.reports.services import _campus_day_counts
 from moodle_support import TOKEN, FakeMoodle, make_adapter, student, teacher
 
 ISSUER = "https://moodle.example.edu"
@@ -338,6 +341,57 @@ def test_an_imported_person_who_signs_in_and_then_launches_keeps_one_account(
     assert attendance.registration.user == user
     imported.refresh_from_db()
     assert (imported.is_active, imported.unclaimed_since) == (False, None)
+
+
+@pytest.mark.parametrize("rejoined", ["own", "other"])
+def test_someone_who_joined_again_in_engage_is_still_no_history_after_a_join(
+    campus: Campus, rejoined: str
+) -> None:
+    """The dates travel with the origin, whichever of the two accounts goes."""
+    launched = campus.launch_only_account()
+    rows = {"own": campus.sign_in(), "other": launched}
+    club = _club()
+    old = timezone.now() - timedelta(days=700)
+    for account in rows.values():
+        _member(account, club, Origin.IMPORTED, state=State.LEFT, decision_at=old)
+    assert build_involvement_record(rows[rejoined])["imported"]
+    request_membership(club, rows[rejoined])
+
+    user = attach_lti_identity(campus.launch(), rows["own"])
+
+    assert Membership.objects.get().is_active
+    record = build_involvement_record(user)
+    assert record["imported"] == []
+    assert [entry["joined_on"] for term in record["terms"] for entry in term["clubs"]] == [
+        timezone.localdate()
+    ]
+    now = timezone.now()
+    day = _campus_day_counts(now - timedelta(hours=1), now + timedelta(hours=1))
+    assert day["new_members"] == 1
+
+
+@pytest.mark.parametrize("imported", ["own", "other"])
+def test_an_imported_membership_is_still_history_after_a_join(
+    campus: Campus, imported: str
+) -> None:
+    """The other account has only a past membership from a file."""
+    launched = campus.launch_only_account()
+    rows = {"own": campus.sign_in(), "other": launched}
+    club = _club()
+    old = timezone.now() - timedelta(days=700)
+    for name, account in rows.items():
+        state = State.ACTIVE if name == imported else State.LEFT
+        _member(account, club, Origin.IMPORTED, state=state, decision_at=old)
+
+    user = attach_lti_identity(campus.launch(), rows["own"])
+
+    assert Membership.objects.get().is_active
+    record = build_involvement_record(user)
+    assert record["terms"] == []
+    assert len(record["imported"]) == 1
+    now = timezone.now()
+    day = _campus_day_counts(now - timedelta(days=3650), now + timedelta(hours=1))
+    assert day["new_members"] == 0
 
 
 def test_a_removed_member_stays_removed_with_who_removed_them(campus: Campus) -> None:

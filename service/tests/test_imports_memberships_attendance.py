@@ -46,6 +46,7 @@ from engage.organizations.services import (
     leave_membership,
     post_announcement,
     remove_member,
+    request_membership,
 )
 from engage.reports.services import _campus_day_counts
 from imports_support import NOTHING, apply, check, check_file, outcome, run, sent
@@ -647,6 +648,24 @@ def test_imported_history_counts_where_it_should(staff: User, campus: Organizati
     assert source["source_label"] == "Old"
     assert [club["organization_name"] for club in source["clubs"]] == ["Chess Club"]
     assert [event["title"] for event in source["events"]] == ["Spring open"]
+
+
+def test_someone_who_joins_again_in_engage_is_no_longer_imported_history(
+    staff: User, campus: Organization
+) -> None:
+    left = {"joined_on": "2023-09-01", "left_on": "2024-05-01"}
+    run(staff, "memberships", {**MEMBER, **left}, {**MEMBER, "person_source_id": "p-2"})
+
+    request_membership(campus, person())
+
+    now = timezone.now()
+    totals = _campus_day_counts(now - timedelta(days=3650), now + timedelta(days=1))
+    assert (totals["active_members"], totals["new_members"]) == (2, 1)
+    record = build_involvement_record(person())
+    assert record["imported"] == []
+    ((club,),) = [term["clubs"] for term in record["terms"]]
+    assert (club["organization_name"], club["joined_on"]) == ("Chess Club", timezone.localdate())
+    assert build_involvement_record(person("sub-2"))["terms"] == []
 
 
 @pytest.mark.django_db(transaction=True)

@@ -20,7 +20,7 @@ from typing import Any, TypedDict
 from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.db.models import Count, Exists, F, OuterRef, Q, QuerySet, Subquery
+from django.db.models import Case, Count, Exists, F, OuterRef, Q, QuerySet, Subquery, When
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -31,7 +31,13 @@ from engage.media.models import MediaAsset
 from engage.media.references import is_referenced
 from engage.notifications.models import NotificationKind
 from engage.notifications.services import notify
-from engage.organizations.models import Membership, OfficerTermRecord, Organization, Term
+from engage.organizations.models import (
+    STILL_IMPORTED,
+    Membership,
+    OfficerTermRecord,
+    Organization,
+    Term,
+)
 
 from .models import BadgeAward, BadgeClass, BadgeEvaluationRun
 
@@ -40,6 +46,8 @@ logger = logging.getLogger("engage.badges")
 BADGE_RECORD_PATH = "/me/record"
 # Most new awards one worker pass writes. A pass that reaches it resumes on the next loop.
 BADGE_AWARDS_PER_RUN = 500
+# When an import created a membership. None for one that is from Engage, or was renewed there.
+_IMPORTED_AT = Case(When(STILL_IMPORTED, then=F("created_at")))
 _AWARD_REFUSAL = "This account is closed. Erased or inactive users cannot receive a badge."
 # Fields that staff changes are audited on. They hold ids and plain settings, never learner data.
 _AUDITED_FIELDS: tuple[str, ...] = (
@@ -202,7 +210,8 @@ def _term_counts_after_import(
 
     Args:
         term: The term the membership or seat would count for.
-        imported_at: When an import created the membership, or None when Engage did.
+        imported_at: When an import created the membership, or None when Engage did or the person
+            joined again in Engage.
         has_left: Whether the member has left. Engage does not know when a member left another
             system, so the setting never counts earlier terms for them.
 
@@ -245,7 +254,11 @@ def _officer_term_evidence(
         organization__kind=Organization.Kind.CLUB,
     )
     # A past seat does not link to its membership, so the import date is read from the same club.
+    # The date of someone who joined again in Engage still holds for the seats from before that.
     imported = Membership.objects.filter(
+        STILL_IMPORTED
+        | Q(decision_at__isnull=True)
+        | Q(decision_at__date__gt=OuterRef("started_on")),
         organization_id=OuterRef("organization_id"),
         user_id=OuterRef("user_id"),
         origin=Membership.Origin.IMPORTED,
@@ -262,10 +275,9 @@ def _officer_term_evidence(
         past = past.filter(organization_id=badge.issuer_id)
     held: dict[uuid.UUID, set[uuid.UUID]] = defaultdict(set)
     terms_by_id = {term.pk: term for term in terms}
-    for user_id, term_id, origin, created_at in seats.values_list(
-        "user_id", "term_id", "origin", "created_at"
+    for user_id, term_id, imported_at in seats.annotate(imported_at=_IMPORTED_AT).values_list(
+        "user_id", "term_id", "imported_at"
     ):
-        imported_at = created_at if origin == Membership.Origin.IMPORTED else None
         term = terms_by_id.get(term_id)
         if term is not None and _term_counts_after_import(term, imported_at):
             held[user_id].add(term.pk)
@@ -309,13 +321,12 @@ def _member_term_evidence(
     if badge.issuer_id is not None:
         memberships = memberships.filter(organization_id=badge.issuer_id)
     held: dict[uuid.UUID, set[uuid.UUID]] = defaultdict(set)
-    rows = memberships.values_list(
-        "user_id", "state", "decision_at", "created_at", "updated_at", "origin"
+    rows = memberships.annotate(imported_at=_IMPORTED_AT).values_list(
+        "user_id", "state", "decision_at", "created_at", "updated_at", "imported_at"
     )
-    for user_id, state, decision_at, created_at, updated_at, origin in rows:
+    for user_id, state, decision_at, created_at, updated_at, imported_at in rows:
         if state == Membership.State.LEFT and decision_at is None:
             continue
-        imported_at = created_at if origin == Membership.Origin.IMPORTED else None
         has_left = state == Membership.State.LEFT
         start_day = timezone.localdate(decision_at or created_at)
         end_day = today
