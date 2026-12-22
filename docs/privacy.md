@@ -141,6 +141,7 @@ Retention is enforced by `engage_purge_expired` (`service/src/engage/accounts/ma
 
 Notes on these rules:
 
+- **The rules for enrolments and external users last only once the LMS stops listing the person on a tracked course.** Until then, the next sync stores the rows again, with the LMS username where the connector reads one. Open edX goes on listing people who unenrolled, as inactive, so this affects everyone who leaves a tracked Open edX course. [6.4](#64-lms-user-erasure-path) says how to take a person off the roster.
 - An external user with a linked account is kept until 30 days after `last_seen_at` once the link is gone. `ExternalUser.user` is set to null when a user is deleted, so the row is not removed with the account.
 - No retention rule covers untracked courses, disabled connectors or catalogue rows. These rows stay until a purge command removes them (see [Deleting Mirror Data](operations.md#deleting-mirror-data)).
 - `engage_purge_expired` runs hourly under the worker, and the cron example in [operations](operations.md#periodic-maintenance-engage_purge_expired) is also hourly. Either an hourly or a daily run meets these rules, which are measured in days.
@@ -180,7 +181,7 @@ Other facts: deletions run in batches of 500 rows, each in its own transaction. 
 
 ### 6.4 LMS user erasure path
 
-1. Note the person's LMS account ID. The External users admin shows it next to the linked Engage account. Do this before you erase the Engage account, because erasure removes that link.
+1. Note the person's LMS account ID. The External users admin shows it next to the linked Engage account. Do this before you erase the Engage account, because erasure removes that link. The admin list can be searched only by that ID, so for a person you cannot find there, look the ID up in the LMS.
 2. Take the person off the LMS roster.
    - **Open edX:** retire the LMS account. Unenrolling is not enough: Open edX keeps listing people who unenrolled, as inactive, so each sync stores their username again. Retirement replaces the username in the LMS. Wait until it has finished before the next step.
    - **Other platforms:** delete the enrolment. Do not only suspend it.
@@ -206,7 +207,7 @@ Engage supports both self-service personal data export/deletion and operator era
     python service/manage.py shell -c 'from engage.organizations.models import OrganizationApplication; print(OrganizationApplication.objects.filter(advisor_email__iexact="advisor@example.edu").update(advisor_name="", advisor_email=""))'
     ```
 
-  - **Accounts erased before v0.4.0** have no address left to compare with, so an address they left in these fields is still there. This lists the contact emails of all clubs. Clear the ones that belonged to an erased person, on the club's page in Django admin. For advisors, use the command above.
+  - **Accounts erased before v0.4.0** have no address left to compare with, so an address they left in these fields is still there. This lists the contact emails of all clubs. Clear the ones that belonged to an erased person, on the club's page in Django admin. For advisors, look through the club applications there, which show the advisor's name and address, and clear one with the command above.
 
     ```bash
     python service/manage.py shell -c 'from engage.organizations.models import Organization; print(*Organization.objects.exclude(contact_email="").values_list("slug", "contact_email"), sep="\n")'
@@ -238,7 +239,7 @@ Engage supports both self-service personal data export/deletion and operator era
 - **Who sees what.** A person who never signed in has no linked account, so this endpoint shows them nothing. Other people cannot read their rows through it.
 - **Who sees a club's group chat link.** The organization detail endpoint returns a club's group chat link (`member_chat_url`) only to its active members, officers and campus staff. Everyone else gets `null`, including pending, declined and former members. The link is not in the public API, the list payload or webhooks.
 - **Who sees a course space's roster.** `GET /api/v1/organizations/{id}/members/` lists a course, group or program space's members only for managers: campus staff, and active officers of that space. Teaching staff are officers when `course_staff_manage_spaces` is on, so the course's teaching team sees the roster. Every other caller gets 403, including enrolled learners and members of the space. The space page hides the roster from them, and only the member count is shown. Managers see each member's display name, Engage user ID, role and officer title, and the full membership record, which includes the member's email address.
-- **Who sees a club's roster.** Every signed-in user who can open the club can read its list of active members, not only the club's members. For a listed club that is everyone who can sign in. For an unlisted club it is its active members and campus staff. The list shows each member's display name, Engage user ID, role, officer title, term end date and the date they joined. A member cannot hide from this list, so say so in your user notice.
+- **Who sees a club's roster.** Every signed-in user who can open the club can read its list of active members, not only the club's members. For a listed club that is everyone who can sign in. For an unlisted club it is its active members and campus staff. The list shows each member's display name, Engage user ID, role, officer title, term end date and the date they joined. The club's officers and campus staff also see each member's email address. A member cannot hide from this list, so say so in your user notice.
 - **Who sees a club's contact email.** The club page shows `contact_email` to every signed-in user who can open the club. The club list and the public API do not include it. Engage does not check whose address it is, so an officer can enter their own. Ask clubs to use a shared address. Section 6.5 says what erasure does with it.
 - **What the club application form gives away.** The form refuses a name or web address that is already in use by any club or course space, whatever its status or visibility, or by another person's open application, drafts included. An applicant can therefore learn that an unlisted, inactive or archived club with that exact name exists. The message is the same in every case, and it does not say which one it is or who is in it.
 - **My Involvement** has a "Your courses" section. Its "What Engage stores" disclosure says Engage keeps the LMS username, the enrolment role and the group memberships, and does not keep email, name, grades or progress. It shows the last sync date. It does not mention the numeric LMS account ID or the link to the Engage account, which Engage also stores. Put both in your own user notice.
