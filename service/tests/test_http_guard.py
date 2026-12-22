@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import socket
 import ssl
 import threading
@@ -511,6 +512,23 @@ def test_link_local_addresses_are_refused_even_when_private_ones_are_allowed(
         with pytest.raises(GuardError) as error:
             resolve_pinned(HOST, 80, allow_private=True)
         assert error.value.reason == http_guard.REASON_HOST_REFUSED
+
+
+def test_gzip_body_in_several_members_is_decoded_once(
+    monkeypatch: pytest.MonkeyPatch, local_server: Callable[..., Any]
+) -> None:
+    """A member as long as the read size once made urllib3 repeat data until memory ran out.
+
+    Two members are enough to see it, and too few to use much memory if it ever comes back.
+    """
+    members = [letter * http_guard.STREAM_CHUNK_SIZE for letter in (b"a", b"b")]
+    server = local_server()
+    server.responder = lambda _req: StubResponse(
+        200, b"".join(gzip.compress(member) for member in members), {"Content-Encoding": "gzip"}
+    )
+    _resolves_to(monkeypatch, "127.0.0.1")
+    response = _get(server, max_bytes=1 << 20, decode_content=True)
+    assert response.body == b"".join(members)
 
 
 @pytest.mark.parametrize("address", ["10.0.0.5", "fd12:3456::1", "fec0::1", "127.0.0.1", "::1"])
