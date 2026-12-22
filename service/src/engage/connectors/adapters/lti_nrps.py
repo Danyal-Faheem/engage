@@ -187,6 +187,7 @@ def _translate_advantage_error(exc: LTIAdvantageError, *, endpoint: str = "") ->
         status_code=exc.status_code,
         message=exc.detail or exc.code,
         endpoint=endpoint,
+        hint=exc.detail,  # always fixed text, never a URL or the text of another exception
     )
 
 

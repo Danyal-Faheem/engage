@@ -1173,3 +1173,31 @@ def test_nrps_roster_is_read_from_a_platform_that_compresses_every_answer(
     enrollments = list(adapter.iter_enrollments(nrps_course.external_id))
 
     assert [enrollment.member.external_user_id for enrollment in enrollments] == ["u1", "u2"]
+
+
+@pytest.mark.django_db
+def test_nrps_sync_row_tells_a_certificate_failure_apart(
+    local_server: Callable[..., LocalServer],
+    self_signed_cert: Callable[..., tuple[str, str]],
+    settings: Any,
+    registration: LTIRegistration,
+    lti_context: LTIContext,
+    nrps_connector: Connector,
+    nrps_course: Course,
+) -> None:
+    """The operator sees why the roster failed, and not only that an LTI request did."""
+    settings.DEBUG = True
+    rotate_tool_key()
+    server = local_server(self_signed_cert("127.0.0.1"))
+    site = f"https://127.0.0.1:{server.port}"
+    registration.issuer = site
+    registration.auth_token_url = f"{site}/token"
+    registration.save()
+    lti_context.nrps_memberships_url = f"{site}/members"
+    lti_context.save()
+
+    job = _running_job(nrps_connector, nrps_course)
+    assert sync_course(job).error_code == "upstream_error"
+    job.refresh_from_db()
+    assert job.error_detail.startswith("Outbound LTI service request failed (transport, SSLError).")
+    assert str(server.port) not in job.error_detail
