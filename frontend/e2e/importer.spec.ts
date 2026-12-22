@@ -70,7 +70,12 @@ test.describe("imports", () => {
 
     // Clubs, with a row that Engage refuses and a column that it does not know.
     await expectPageIsSound(page, "the upload page");
-    await uploadFile(page, "clubs", [...FILES.clubs, "club-103,,arts_media,,listed,2015"]);
+    await uploadFile(
+      page,
+      "clubs",
+      [...FILES.clubs, "club-103,,arts_media,,listed,2015"],
+      "campusgroups_organizations_export_2026-12-22_final_version.csv",
+    );
     await expectPageIsSound(page, "an import that is being read");
     await checkRows(page);
     await expect(page.getByText("2 to create, 1 error. Nothing is imported yet.")).toBeVisible();
@@ -82,7 +87,7 @@ test.describe("imports", () => {
     const download = page.waitForEvent("download");
     await page.getByRole("button", { name: "Download errors" }).click();
     expect((await download).suggestedFilename()).toContain(".csv");
-    await applyImport(page, "This creates 2 clubs.");
+    await applyImport(page, "This creates 2 clubs.", "Imported with errors");
     await expect(page.getByText("2 created, 1 error")).toBeVisible();
 
     await importFile(
@@ -90,7 +95,12 @@ test.describe("imports", () => {
       "people",
       "This creates 3 accounts. These people appear in clubs when you import the memberships.",
     );
-    await importFile(page, "memberships", "1 officer seat waits for your approval afterwards.");
+    await page.goto("/manage/import/new");
+    await uploadFile(page, "memberships");
+    await checkRows(page);
+    // The names show a file that was uploaded under the wrong system.
+    await expect(rows.getByText("S-0002, Amara Obi in club-101, Chess Circle")).toBeVisible();
+    await applyImport(page, "1 officer seat waits for your approval afterwards.");
 
     // Nobody is an officer because of a file, so the seat waits here and on the list of imports.
     await expect(
@@ -153,6 +163,31 @@ test.describe("imports", () => {
     const jordan = roster.getByRole("listitem").filter({ hasText: "Jordan Campus" });
     await expect(jordan).toBeVisible();
     await expect(jordan).not.toContainText("Not signed in yet");
+  });
+
+  test("rows that a colleague checked again are not imported without a review", async ({
+    page,
+    context,
+  }) => {
+    await signInAs(page, "Admin", "/");
+    await page.goto("/manage/import/new");
+    await uploadFile(page, "clubs");
+    await checkRows(page);
+    await page.getByRole("button", { name: "Apply import" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText("clubs.csv");
+
+    const colleague = await context.newPage();
+    await colleague.goto(page.url());
+    await colleague.getByRole("button", { name: "Change the columns" }).click();
+    await colleague.getByLabel("category", { exact: true }).selectOption("");
+    await checkRows(colleague);
+
+    await dialog.getByRole("button", { name: "Apply import" }).click();
+    await expect(page.getByText("This import was checked again. Review it first.")).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "Review the rows" })).toBeVisible();
+    await applyImport(page, "This creates 2 clubs.");
   });
 
   test("a student cannot open the import pages", async ({ page }) => {
