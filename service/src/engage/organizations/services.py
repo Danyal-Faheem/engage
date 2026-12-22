@@ -1249,9 +1249,11 @@ def join_memberships(
         MembershipConflictError: If both accounts have a membership in one organization and the two
             cannot be merged.
     """
+    # No key lock: a seat change that holds a registration names the club when it commits, and the
+    # registrations are locked after this. Everyone who adds a member takes a lock that waits here.
     organizations = {
         organization.pk: organization
-        for organization in Organization.objects.select_for_update()
+        for organization in Organization.objects.select_for_update(no_key=True)
         .filter(
             pk__in=list(
                 Membership.objects.filter(user=joined).values_list("organization_id", flat=True)

@@ -31,6 +31,7 @@ from engage.audit.services import record
 from engage.connectors.models import Connector, Course, ExternalUser, SyncJob
 from engage.connectors.services import sync_course
 from engage.events.models import Attendance, Event, EventInterest, RecordSource, Registration
+from engage.events.services import cancel_registration
 from engage.feedback.models import EventFeedback
 from engage.identity.adapters.base import Profile
 from engage.identity.models import LoginProvider
@@ -1210,3 +1211,34 @@ def test_two_joins_at_once_merge_once(campus: Campus, race: Any) -> None:
     assert outcomes == [None] * 4
     assert Membership.objects.get().user == user
     assert AuditEvent.objects.filter(action="membership.merged").count() == 1
+
+
+@pytest.mark.django_db(transaction=True)
+@needs_row_locks
+def test_a_join_lets_a_seat_change_of_the_same_person_finish(
+    campus: Campus, race: Any, wait_for_a_lock: Any
+) -> None:
+    """The seat change holds the registration, and names the club when it commits."""
+    launched = campus.launch_only_account()
+    user = campus.sign_in()
+    club = _club()
+    _member(launched, club)
+    event = _past_event(club, RecordSource.ENGAGE)
+    seat = Registration.objects.create(event=event, user=launched)
+    launch = campus.launch()
+    held = threading.Event()
+
+    def cancel() -> None:
+        with transaction.atomic():
+            cancel_registration(launched, seat)
+            held.set()
+            wait_for_a_lock()
+
+    def join() -> None:
+        assert held.wait(10)
+        attach_lti_identity(launch, user)
+
+    assert race(cancel, join) == [None, None]
+    seat.refresh_from_db()
+    assert (seat.user, seat.status) == (user, Registration.Status.CANCELLED)
+    assert Membership.objects.get().user == user

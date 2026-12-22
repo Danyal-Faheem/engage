@@ -83,6 +83,31 @@ def race() -> Callable[..., list[BaseException | None]]:
     return run
 
 
+@pytest.fixture
+def wait_for_a_lock() -> Callable[[], None]:
+    """Return a function that waits until another PostgreSQL session waits for a lock.
+
+    A racing test calls it to force an order without a sleep that is only long enough by luck.
+    """
+
+    def wait() -> None:
+        deadline = time.monotonic() + 10
+        with connection.cursor() as cursor:
+            while time.monotonic() < deadline:
+                # Within a transaction the view would show the same answer each time.
+                cursor.execute("SELECT pg_stat_clear_snapshot()")
+                cursor.execute(
+                    "SELECT count(*) FROM pg_stat_activity"
+                    " WHERE datname = current_database() AND wait_event_type = 'Lock'"
+                )
+                if cursor.fetchone()[0]:
+                    return
+                time.sleep(0.01)
+        raise AssertionError("No session waited for a lock.")
+
+    return wait
+
+
 @functools.lru_cache(maxsize=1)
 def _doctor_tool_key() -> tuple[str, dict[str, str]]:
     """Generate one RSA tool key pair for the whole session; generating one per test is slow.
