@@ -80,6 +80,9 @@ engage-worker:
   image: {{ ENGAGE_DOCKER_IMAGE }}
   restart: unless-stopped
   stop_signal: SIGTERM
+  # Compose kills after 10 seconds. The worker finishes its job first, and a piece of an import
+  # takes up to a minute. Tutor dev merges this file under its own, so it applies there too.
+  stop_grace_period: 90s
   environment:
     DJANGO_SECRET_KEY: "{{ ENGAGE_SECRET_KEY }}"
     ENGAGE_SECRETS_KEY: "{{ ENGAGE_SECRETS_KEY }}"

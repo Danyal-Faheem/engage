@@ -176,6 +176,9 @@ services:
     build: *engage-build
     restart: unless-stopped
     stop_signal: SIGTERM
+    # Compose kills after 10 seconds. The worker finishes its job first, and a piece of an import
+    # takes up to a minute.
+    stop_grace_period: 90s
     environment:
       <<: [*engage-shared, *engage-sync]
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?set DJANGO_SECRET_KEY}

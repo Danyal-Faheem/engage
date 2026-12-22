@@ -465,6 +465,8 @@ def test_engage_compose_patches_render_worker_service(tutor_config):
     assert worker["image"] == config["ENGAGE_DOCKER_IMAGE"]
     assert worker["restart"] == "unless-stopped"
     assert worker["stop_signal"] == "SIGTERM"
+    # Longer than a piece of an import, which works for up to a minute at once.
+    assert worker["stop_grace_period"] == "90s"
     assert worker["command"] == [
         "python",
         "service/manage.py",
