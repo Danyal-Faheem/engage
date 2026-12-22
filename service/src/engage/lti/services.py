@@ -1955,18 +1955,27 @@ def approve_registration(
         if supersede_same_issuer:
             candidates = same_issuer_registrations(registration)
             lock_ids = sorted({registration.pk, *(c.pk for c in candidates)})
-            # An import holds its batch while it adds people to a registration, so take these first.
-            list(
-                ImportBatch.objects.select_for_update(no_key=True)
-                .filter(lti_registration__in=lock_ids)
-                .order_by("pk")
-            )
-            locked_rows = list(
-                LTIRegistration.objects.select_for_update(of=("self",))
-                .select_related("login_provider")
-                .filter(pk__in=lock_ids)
-                .order_by("pk")
-            )
+            imports = ImportBatch.objects.filter(lti_registration__in=lock_ids)
+            while True:
+                with transaction.atomic():
+                    # An import holds its batch while it locks people and adds them to a
+                    # registration, so take these first.
+                    locked_imports = set(
+                        imports.select_for_update(no_key=True)
+                        .order_by("pk")
+                        .values_list("pk", flat=True)
+                    )
+                    locked_rows = list(
+                        LTIRegistration.objects.select_for_update(of=("self",))
+                        .select_related("login_provider")
+                        .filter(pk__in=lock_ids)
+                        .order_by("pk")
+                    )
+                    # A locked registration gets no new imports. One that was uploaded between
+                    # the two locks has to come first as well, so let go and start again.
+                    if locked_imports.issuperset(imports.values_list("pk", flat=True)):
+                        break
+                    transaction.set_rollback(True)
             by_pk = {row.pk: row for row in locked_rows}
             locked = by_pk[registration.pk]
             if locked.enabled:

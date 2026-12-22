@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from django.db import IntegrityError, connection, transaction
+from django.db.models import QuerySet
 from django.test import Client
 from django.utils import timezone
 
@@ -31,7 +32,7 @@ from engage.imports.models import (
     ImportKind,
     ImportRow,
 )
-from engage.imports.services import apply_batch, set_mapping
+from engage.imports.services import apply_batch, locked_batch, set_mapping
 from engage.jobs.services import run_pending_jobs
 from engage.lti.models import LTIIdentity, LTIRegistration
 from engage.lti.services import approve_registration
@@ -636,3 +637,46 @@ def test_an_import_racing_the_approval_of_a_new_registration_ends_at_the_new_one
     assert LTIIdentity.objects.filter(registration=new).count() == 20
     batch.refresh_from_db()
     assert (batch.status, batch.counts["create"]) == ("applied", 20)
+
+
+@_race_guarantee
+@pytest.mark.django_db(transaction=True)
+def test_an_approval_waits_for_an_import_that_was_uploaded_in_the_meantime(
+    staff: User,
+    registration: LTIRegistration,
+    race: Callable[..., list[BaseException | None]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The approval has locked the imports that it found, and this one is not among them."""
+    new = _registration("second", enabled=False)
+    locked = QuerySet.select_for_update
+    uploaded, running = threading.Event(), threading.Event()
+
+    def upload_first(rows: QuerySet[Any], *args: Any, **kwargs: Any) -> QuerySet[Any]:
+        if rows.model is LTIRegistration and not uploaded.is_set():
+            assert race(lambda: check(staff, "people", ROW, lti_registration=registration)) == [
+                None
+            ]
+            uploaded.set()
+            assert running.wait(5)
+        return locked(rows, *args, **kwargs)
+
+    def add_people() -> None:
+        """Take the locks of a job that applies the import."""
+        assert uploaded.wait(5)
+        with transaction.atomic():
+            locked_batch(ImportBatch.objects.get().pk)
+            running.set()
+            time.sleep(0.3)
+            create_imported_account(
+                display_name="KHAN S", subject="sub-1", registration=registration
+            )
+
+    monkeypatch.setattr(QuerySet, "select_for_update", upload_first)
+    assert race(
+        lambda: approve_registration(new, approved_by=staff, supersede_same_issuer=True),
+        add_people,
+    ) == [None, None]
+
+    assert ImportBatch.objects.get().lti_registration == new
+    assert LTIIdentity.objects.get().registration == new
