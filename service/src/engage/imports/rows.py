@@ -388,12 +388,13 @@ class RowCleaner:
             cells: The mapped cells, by field.
 
         Returns:
-            One entry for each column that needs a time and has midnight without an offset.
+            One entry for each start or check-in at midnight without an offset. Many events end at
+            midnight, so an end gets none. When its time is missing, so is that of the start.
         """
         moments = {
             field: _moment(cell)
             for field, cell in cells.items()
-            if isinstance(self._serializer.fields[field], MomentCell)
+            if field != "ends_at" and isinstance(self._serializer.fields[field], MomentCell)
         }
         return [
             error(field, MIDNIGHT, _MIDNIGHT_REMARK)

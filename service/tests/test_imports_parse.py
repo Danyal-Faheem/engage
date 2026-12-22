@@ -618,7 +618,8 @@ def test_an_event_time_that_cannot_be_right_is_an_error(change: dict[str, Any], 
     ],
 )
 def test_midnight_without_an_offset_is_questioned(cell: Any, is_questioned: bool) -> None:
-    cells = {"title": "2024-04-01 00:00", "starts_at": cell, "ends_at": "2024-04-01 20:00"}
+    # Many events end at midnight, so an end is never questioned.
+    cells = {"title": "2024-04-01 00:00", "starts_at": cell, "ends_at": "2024-04-02 00:00"}
 
     remarks = RowCleaner(ImportKind.EVENTS).remarks(cells)
 
