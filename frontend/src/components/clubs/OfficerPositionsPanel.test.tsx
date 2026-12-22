@@ -136,13 +136,25 @@ describe("OfficerPositionsPanel", () => {
       user: { display_name: "Kit Diaz" } as UserMe,
     };
     const seated: PublicMember = { ...officer, id: "sam", officer_title: "Treasurer" };
-    show([seat("treasurer", "Treasurer", { holders: [SAM] })], { officers: [officer, seated] });
+    const nameless: PublicMember = {
+      ...officer,
+      id: "x",
+      officer_title: "",
+      user: { display_name: "", email: null } as UserMe,
+    };
+    const user = show([seat("treasurer", "Treasurer", { holders: [SAM] })], {
+      officers: [officer, seated, nameless],
+    });
 
     const others = await screen.findByRole("list", { name: "Officers without a position" });
-    expect(within(others).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(others).getAllByRole("listitem")).toHaveLength(2);
     expect(within(others).getByText("Kit Diaz, Founder")).toBeInTheDocument();
     expect(
       within(others).getByRole("button", { name: "End seat of Kit Diaz, Founder" }),
     ).toBeInTheDocument();
+    await user.click(
+      within(others).getByRole("button", { name: "End seat of a member with no name" }),
+    );
+    expect(screen.getByRole("dialog")).toHaveTextContent("This person stays a member.");
   });
 });

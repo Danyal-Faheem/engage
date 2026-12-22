@@ -464,13 +464,14 @@ export const OfficerPositionsPanel: React.FC<OfficerPositionsPanelProps> = ({
                 {officersWithoutPosition.map((officer) => {
                   const name = getMemberName(officer);
                   const title = officer.officer_title ?? "";
+                  const hasName = Boolean(officer.user?.display_name || officer.user?.email);
                   return (
                     <li key={officer.id} className="border-b border-border py-1">
                       <SeatLine
                         text={`${[name, title].filter(Boolean).join(", ")}${untilDay(officer.term_ends_on)}`}
                       >
                         <EndSeatButton
-                          seat={{ membershipId: officer.id, name, title }}
+                          seat={{ membershipId: officer.id, name: hasName ? name : "", title }}
                           onEnd={setEndingSeat}
                         />
                       </SeatLine>
@@ -518,7 +519,6 @@ export const OfficerPositionsPanel: React.FC<OfficerPositionsPanelProps> = ({
         <>
           <AppointOfficerSheet
             organization={organization}
-            positions={positions ?? []}
             target={vacancy ? { position: vacancy } : nominee ? { member: nominee } : null}
             onClose={() => {
               setVacancy(null);

@@ -6,7 +6,7 @@ import type React from "react";
 import { useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useDebouncedValue } from "../../hooks/useDebouncedValue";
-import { useAppointOfficer } from "../../hooks/useOfficerPositions";
+import { useAppointOfficer, useOfficerPositions } from "../../hooks/useOfficerPositions";
 import { useOrganizationMembers } from "../../hooks/useOrganizations";
 import { useTerms } from "../../hooks/useTerms";
 import { requestErrorMessage } from "../../lib/api";
@@ -18,6 +18,7 @@ import { Button } from "../common/Button";
 import { controlClassName, FormField } from "../common/FormField";
 import { Input, SearchInput } from "../common/Input";
 import { Modal } from "../common/Modal";
+import { Skeleton } from "../common/Skeleton";
 import { getMemberName } from "./memberName";
 
 /** Longest officer title. Matches the API. */
@@ -49,8 +50,6 @@ interface AppointmentDraft {
 /** Props for {@link AppointOfficerSheet}. */
 export interface AppointOfficerSheetProps {
   organization: Organization;
-  /** The club's positions, with who holds each one. */
-  positions: OfficerPosition[];
   /** Where the user started from, or null while the sheet is closed. */
   target: AppointTarget | null;
   onClose: () => void;
@@ -62,14 +61,15 @@ export interface AppointOfficerSheetProps {
  * Appoints an active member to a club position, or to a seat with only a title. The seat ends with
  * its term unless the user sets another last day.
  *
- * Closing the sheet with changes in it asks first. The question replaces the form in place.
+ * The form waits for the club's positions and the terms. Without them a quick submit would give a
+ * seat with no position or no last day. Closing the sheet with changes in it asks first, and the
+ * question replaces the form in place.
  *
- * @param props - The club, its positions, what to start from, and the callbacks.
+ * @param props - The club, what to start from, and the callbacks.
  * @returns The sheet, or nothing while it is closed.
  */
 export const AppointOfficerSheet: React.FC<AppointOfficerSheetProps> = ({
   organization,
-  positions,
   target,
   onClose,
   onAppointed,
@@ -88,9 +88,13 @@ export const AppointOfficerSheet: React.FC<AppointOfficerSheetProps> = ({
     undefined,
     searchText.length >= SEARCH_MIN_LENGTH ? searchText : undefined,
   );
-  const { data: terms } = useTerms();
+  const positionsQuery = useOfficerPositions(organization.id);
+  const termsQuery = useTerms();
   const appointMutation = useAppointOfficer(organization.id);
 
+  const isReady = Boolean(positionsQuery.data && termsQuery.data);
+  const hasFailed = !isReady && (positionsQuery.isError || termsQuery.isError);
+  const positions = positionsQuery.data ?? [];
   const today = localToday();
   const openPositions = positions.filter((position) => position.can_appoint);
   // The server refuses to move someone out of a seat the viewer may not fill, so leave them out.
@@ -100,7 +104,7 @@ export const AppointOfficerSheet: React.FC<AppointOfficerSheetProps> = ({
       .flatMap((position) => position.holders.map((holder) => holder.membership_id)),
   );
   const candidates = members.data?.filter((candidate) => !lockedIds.has(candidate.id)) ?? [];
-  const openTerms = terms?.filter((term) => term.ends_on >= today) ?? [];
+  const openTerms = termsQuery.data?.filter((term) => term.ends_on >= today) ?? [];
 
   const member = draft.member === undefined ? (target?.member ?? null) : draft.member;
   const chosenPosition =
@@ -198,6 +202,20 @@ export const AppointOfficerSheet: React.FC<AppointOfficerSheetProps> = ({
             </Button>
           </div>
         </div>
+      ) : hasFailed ? (
+        <LoadFailure
+          message="The positions and terms did not load."
+          onRetry={() => {
+            positionsQuery.refetch();
+            termsQuery.refetch();
+          }}
+        />
+      ) : !isReady ? (
+        <div role="status" aria-busy="true" className="space-y-3">
+          <span className="sr-only">Loading positions and terms</span>
+          <Skeleton className="h-11 w-full" />
+          <Skeleton className="h-11 w-full" />
+        </div>
       ) : (
         <form onSubmit={submit} className="space-y-4">
           {member ? (
@@ -247,7 +265,7 @@ export const AppointOfficerSheet: React.FC<AppointOfficerSheetProps> = ({
                 )}
               </FormField>
               {members.isError ? (
-                <Alert variant="danger">Members did not load. Close this and try again.</Alert>
+                <LoadFailure message="Members did not load." onRetry={() => members.refetch()} />
               ) : (
                 <p role="status" className="text-small text-muted">
                   {memberListStatus(members.isLoading, candidates.length, searchText)}
@@ -381,6 +399,25 @@ export const AppointOfficerSheet: React.FC<AppointOfficerSheetProps> = ({
     </Modal>
   );
 };
+
+/**
+ * Error for data the sheet needs, with a button that asks for it again.
+ *
+ * @param props - What failed, and the handler that loads it again.
+ * @returns The alert.
+ */
+const LoadFailure: React.FC<{ message: string; onRetry: () => void }> = ({ message, onRetry }) => (
+  <Alert
+    variant="danger"
+    action={
+      <Button type="button" size="sm" variant="outline" onClick={onRetry}>
+        Try again
+      </Button>
+    }
+  >
+    {message}
+  </Alert>
+);
 
 /**
  * A member's name, with their email address and any officer title below it.

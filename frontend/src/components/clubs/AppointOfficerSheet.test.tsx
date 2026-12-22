@@ -82,15 +82,16 @@ const AVA = person("ava", "Ava Hall", { role: "officer", officer_title: "Preside
 
 const getMembers = vi.spyOn(api.organizations, "getMembers");
 const appointOfficer = vi.spyOn(api.organizations, "appointOfficer");
-vi.spyOn(api.terms, "list").mockResolvedValue(TERMS);
+const getPositions = vi.spyOn(api.organizations, "getOfficerPositions");
+const listTerms = vi.spyOn(api.terms, "list");
 
-function open(target: AppointTarget, positions: OfficerPosition[] = [PRESIDENT, TREASURER]) {
+/** Opens the sheet without waiting for its data. */
+function renderSheet(target: AppointTarget) {
   const onClose = vi.fn();
   const onAppointed = vi.fn();
   renderWithProviders(
     <AppointOfficerSheet
       organization={CLUB}
-      positions={positions}
       target={target}
       onClose={onClose}
       onAppointed={onAppointed}
@@ -99,22 +100,30 @@ function open(target: AppointTarget, positions: OfficerPosition[] = [PRESIDENT, 
   return { onClose, onAppointed, user: userEvent.setup() };
 }
 
+/** Opens the sheet and waits for its form. */
+async function open(target: AppointTarget) {
+  const sheet = renderSheet(target);
+  await screen.findByLabelText("Position");
+  return sheet;
+}
+
 const appointButton = (): HTMLElement => screen.getByRole("button", { name: "Appoint" });
 const lastDay = (): HTMLElement => screen.getByLabelText(/^Last day/);
 
 describe("AppointOfficerSheet", () => {
   beforeEach(() => {
     getMembers.mockResolvedValue([AVA, SAM]);
+    getPositions.mockResolvedValue([PRESIDENT, TREASURER]);
+    listTerms.mockResolvedValue(TERMS);
     appointOfficer.mockResolvedValue({} as Membership);
   });
   afterEach(() => {
-    getMembers.mockReset();
-    appointOfficer.mockReset();
+    for (const call of [getMembers, getPositions, listTerms, appointOfficer]) call.mockReset();
   });
 
   it("fills a vacant position for the current term once a member is chosen", async () => {
-    const { user, onAppointed, onClose } = open({ position: TREASURER });
-    await waitFor(() => expect(lastDay()).toHaveValue(THIS_TERM_ENDS));
+    const { user, onAppointed, onClose } = await open({ position: TREASURER });
+    expect(lastDay()).toHaveValue(THIS_TERM_ENDS);
     expect(screen.getByLabelText("Position")).toHaveDisplayValue("Treasurer");
 
     await user.click(await screen.findByRole("button", { name: /Sam Lee/ }));
@@ -132,9 +141,40 @@ describe("AppointOfficerSheet", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
+  it.each([
+    ["positions", getPositions],
+    ["terms", listTerms],
+  ])(
+    "offers no form until the %s have loaded, and loads them again on request",
+    async (_, call) => {
+      // A form without them would appoint someone to no position, or to a seat with no last day.
+      call.mockReturnValueOnce(new Promise<never>(() => {}));
+      const { unmount } = renderWithProviders(
+        <AppointOfficerSheet
+          organization={CLUB}
+          target={{ member: SAM }}
+          onClose={() => {}}
+          onAppointed={() => {}}
+        />,
+      );
+      expect(await screen.findByText("Loading positions and terms")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Appoint" })).not.toBeInTheDocument();
+      unmount();
+
+      call.mockRejectedValueOnce(new Error("offline"));
+      const { user } = renderSheet({ member: SAM });
+      expect(await screen.findByRole("alert")).toHaveTextContent("did not load");
+      expect(screen.queryByRole("button", { name: "Appoint" })).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Try again" }));
+
+      expect(await screen.findByRole("button", { name: "Appoint" })).toBeInTheDocument();
+      expect(lastDay()).toHaveValue(THIS_TERM_ENDS);
+    },
+  );
+
   it("gives a member a title of their own with another last day", async () => {
-    const { user } = open({ member: SAM });
-    await waitFor(() => expect(lastDay()).toHaveValue(THIS_TERM_ENDS));
+    const { user } = await open({ member: SAM });
+    expect(lastDay()).toHaveValue(THIS_TERM_ENDS);
     const term = screen.getByLabelText("Term");
     expect(within(term).queryByRole("option", { name: "Last term" })).not.toBeInTheDocument();
 
@@ -155,7 +195,7 @@ describe("AppointOfficerSheet", () => {
   });
 
   it("searches on the server from the second character", async () => {
-    const { user } = open({ position: TREASURER });
+    const { user } = await open({ position: TREASURER });
     const search = screen.getByLabelText("Member");
     await screen.findByRole("button", { name: /Sam Lee/ });
     getMembers.mockResolvedValue([]);
@@ -170,7 +210,7 @@ describe("AppointOfficerSheet", () => {
   });
 
   it("asks for a member before it sends anything", async () => {
-    const { user } = open({ position: TREASURER });
+    const { user } = await open({ position: TREASURER });
     await screen.findByRole("button", { name: /Sam Lee/ });
 
     await user.click(appointButton());
@@ -181,7 +221,7 @@ describe("AppointOfficerSheet", () => {
   });
 
   it("leaves out the seat a primary contact may not change, and whoever holds it", async () => {
-    open({ position: TREASURER });
+    await open({ position: TREASURER });
     await screen.findByRole("button", { name: /Sam Lee/ });
 
     expect(screen.queryByRole("button", { name: /Ava Hall/ })).not.toBeInTheDocument();
@@ -189,8 +229,10 @@ describe("AppointOfficerSheet", () => {
   });
 
   it("says when the member or the position already has a seat", async () => {
-    const president = { ...PRESIDENT, can_appoint: true };
-    const { user } = open({ member: person("kit", "Kit Diaz", { role: "officer" }) }, [president]);
+    getPositions.mockResolvedValue([{ ...PRESIDENT, can_appoint: true }]);
+    const { user } = await open({
+      member: person("kit", "Kit Diaz", { role: "officer" }),
+    });
 
     expect(screen.getByText(/Already an officer/)).toBeInTheDocument();
     await user.selectOptions(screen.getByLabelText("Position"), "President (held)");
@@ -201,7 +243,7 @@ describe("AppointOfficerSheet", () => {
     getMembers.mockResolvedValue(
       Array.from({ length: 30 }, (_, index) => person(`p${index}`, `Person ${index}`)),
     );
-    open({ position: TREASURER });
+    await open({ position: TREASURER });
 
     expect(
       await screen.findByText("Showing 20 of 30 members. Search to find others."),
@@ -211,7 +253,7 @@ describe("AppointOfficerSheet", () => {
 
   it("shows an email address for a member without a name", async () => {
     getMembers.mockResolvedValue([person("kit", "")]);
-    const { user } = open({ position: TREASURER });
+    const { user } = await open({ position: TREASURER });
 
     await user.click(await screen.findByRole("button", { name: "kit@campus.edu" }));
 
@@ -219,7 +261,7 @@ describe("AppointOfficerSheet", () => {
   });
 
   it("closes at once when nothing was changed", async () => {
-    const { user, onClose } = open({ member: SAM });
+    const { user, onClose } = await open({ member: SAM });
 
     await user.keyboard("{Escape}");
 
@@ -227,7 +269,7 @@ describe("AppointOfficerSheet", () => {
   });
 
   it("asks before it discards changes, and keeps them when the user goes on", async () => {
-    const { user, onClose } = open({ member: SAM });
+    const { user, onClose } = await open({ member: SAM });
     await user.selectOptions(screen.getByLabelText("Position"), "Treasurer");
 
     await user.keyboard("{Escape}");
@@ -246,7 +288,7 @@ describe("AppointOfficerSheet", () => {
     appointOfficer.mockRejectedValue(
       new ApiError(403, undefined, undefined, "You cannot change your own seat. Ask campus staff."),
     );
-    const { user, onClose } = open({ member: SAM });
+    const { user, onClose } = await open({ member: SAM });
     await user.selectOptions(screen.getByLabelText("Position"), "Treasurer");
 
     await user.click(appointButton());
