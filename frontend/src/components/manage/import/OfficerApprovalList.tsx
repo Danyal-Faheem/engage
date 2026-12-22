@@ -178,6 +178,14 @@ export const OfficerApprovalList: React.FC<OfficerApprovalListProps> = ({ headin
           )}
           <FormFooter note={chosenIds.length === 0 && "Choose at least one seat first."}>
             <Button
+              variant="outline"
+              disabled={chosenIds.length === 0 || decide.isPending}
+              isLoading={decide.isPending && !decide.variables.approve}
+              onClick={() => send(false)}
+            >
+              Decline
+            </Button>
+            <Button
               disabled={chosenIds.length === 0 || decide.isPending}
               isLoading={decide.isPending && decide.variables.approve}
               onClick={() => send(true)}
@@ -185,14 +193,6 @@ export const OfficerApprovalList: React.FC<OfficerApprovalListProps> = ({ headin
               {chosenIds.length === 0
                 ? "Approve officers"
                 : `Approve ${chosenIds.length} ${pluralize(chosenIds.length, "officer")}`}
-            </Button>
-            <Button
-              variant="outline"
-              disabled={chosenIds.length === 0 || decide.isPending}
-              isLoading={decide.isPending && !decide.variables.approve}
-              onClick={() => send(false)}
-            >
-              Decline
             </Button>
           </FormFooter>
         </>
