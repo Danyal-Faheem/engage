@@ -74,6 +74,9 @@ import type {
   RecordShareExpiry,
   Registration,
   RegistrationStatus,
+  SetupAcknowledge,
+  SetupHealth,
+  SetupNetworkRun,
   Term,
   Theme,
   UserAccountDeleteResponse,
@@ -1267,6 +1270,41 @@ export const api = {
         method: "POST",
         body: JSON.stringify(data),
       });
+    },
+  },
+
+  /**
+   * The setup page of campus staff: health checks and the first-run checklist.
+   */
+  setup: {
+    /** Runs the checks that need no request to another system. */
+    health: async (): Promise<SetupHealth> => {
+      return request<SetupHealth>("/api/v1/staff/setup/");
+    },
+
+    /** Asks the background worker to test the connections. Refused within 5 minutes of the last. */
+    runNetworkChecks: async (): Promise<SetupNetworkRun> => {
+      return request<SetupNetworkRun>("/api/v1/staff/setup/network-checks/", { method: "POST" });
+    },
+
+    /** Marks a manual checklist item as done. */
+    acknowledge: async (data: SetupAcknowledge): Promise<void> => {
+      return request<void>("/api/v1/staff/setup/acknowledge/", {
+        method: "POST",
+        body: JSON.stringify(data),
+      });
+    },
+
+    /** Takes the mark on a manual checklist item back. */
+    unacknowledge: async (key: string): Promise<void> => {
+      return request<void>(`/api/v1/staff/setup/acknowledge/${encodeURIComponent(key)}/`, {
+        method: "DELETE",
+      });
+    },
+
+    /** Sends a test email to the signed-in staff member. */
+    sendTestEmail: async (): Promise<void> => {
+      return request<void>("/api/v1/staff/setup/test-email/", { method: "POST" });
     },
   },
 

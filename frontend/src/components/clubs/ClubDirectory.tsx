@@ -17,6 +17,7 @@ import { EmptyState } from "../common/EmptyState";
 import { SearchInput } from "../common/Input";
 import { Skeleton } from "../common/Skeleton";
 import { HappeningSoon } from "../events/HappeningSoon";
+import { SetupHealthBanner } from "../manage/SetupHealthBanner";
 import { ClubRow } from "./ClubRow";
 import { CourseRecommendations } from "./CourseRecommendations";
 
@@ -51,6 +52,7 @@ export const ClubDirectory: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {user?.is_staff && <SetupHealthBanner userId={user.id} />}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-title text-text">Clubs</h1>
         {user?.can_start_club && (
