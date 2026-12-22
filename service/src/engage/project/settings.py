@@ -560,6 +560,8 @@ REST_FRAMEWORK = {
         "club_founder": "30/hour",
         # Filing a report is cheap, so each account gets a small hourly budget against abuse.
         "content_report": "10/hour",
+        # Reading a file is work for the background jobs. A campus uploads a handful of them.
+        "imports": "30/hour",
         "feedback": ENGAGE_THROTTLE_FEEDBACK,
         "calendar_token": ENGAGE_THROTTLE_CALENDAR_TOKEN,
         "push_subscribe": ENGAGE_THROTTLE_PUSH_SUBSCRIBE,
@@ -592,6 +594,8 @@ SPECTACULAR_SETTINGS = {
         "StateEnum": "engage.organizations.models.Membership.State",
         "SetupItemStateEnum": "engage.health.checklist.ITEM_STATES",
         "SetupRunStateEnum": "engage.health.models.RUN_STATES",
+        "ImportKindEnum": "engage.imports.models.ImportKind",
+        "ImportedSeatOutcomeEnum": "engage.imports.models.ImportedSeat.Outcome",
     },
 }
 

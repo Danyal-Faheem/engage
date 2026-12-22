@@ -299,6 +299,14 @@ def apply_batch(actor: User, batch: ImportBatch) -> ImportBatch:
     return queue_step(locked, _Status.APPLYING)
 
 
+def import_sources() -> list[dict[str, str]]:
+    """Return the systems that were imported from before, with the last name staff gave each."""
+    labels = dict(
+        ImportBatch.objects.order_by("created_at").values_list("source_key", "source_label")
+    )
+    return [{"source_key": key, "source_label": label} for key, label in sorted(labels.items())]
+
+
 def decide_seats(actor: User, seat_ids: Iterable[int], *, approve: bool) -> int:
     """Appoint the officers that a file named, or turn their seats down.
 

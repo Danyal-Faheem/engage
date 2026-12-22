@@ -1397,6 +1397,303 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/imports/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** @description Imports: upload a file, choose its columns, review the rows, then apply or cancel. */
+    get: operations["imports_list"];
+    put?: never;
+    /**
+     * @description Store a CSV or XLSX file. A background job then reads its columns.
+     *
+     *     Args:
+     *         request: Multipart request with the file, its kind and the system it comes from.
+     *         *args: Variable arguments.
+     *         **kwargs: Keyword arguments.
+     *
+     *     Returns:
+     *         Response containing the new import, or 413 when the file is too large.
+     */
+    post: operations["imports_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/imports/{batch_id}/errors.csv": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description Return every problem and remark about the rows as CSV.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         batch_id: The import.
+     *
+     *     Returns:
+     *         CSV with one line for each problem.
+     */
+    get: operations["imports_errors.csv_retrieve"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/imports/{id}/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** @description Imports: upload a file, choose its columns, review the rows, then apply or cancel. */
+    get: operations["imports_retrieve"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/imports/{id}/apply/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Import the checked rows, or the rest of them after a failure, in a background job.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: The import.
+     *
+     *     Returns:
+     *         Response containing the import, with status 202.
+     */
+    post: operations["imports_apply_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/imports/{id}/cancel/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Stop an import that has not started writing, and delete its file.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: The import.
+     *
+     *     Returns:
+     *         Response containing the import.
+     */
+    post: operations["imports_cancel_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/imports/{id}/mapping/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /**
+     * @description Set which column is which field. A background job then checks the rows.
+     *
+     *     Args:
+     *         request: The incoming HTTP request; the body carries ``mapping``.
+     *         pk: The import.
+     *
+     *     Returns:
+     *         Response containing the import.
+     */
+    put: operations["imports_mapping_update"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/imports/{id}/reread/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Try again to read a file whose columns were never read.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: The import.
+     *
+     *     Returns:
+     *         Response containing the import, with status 202.
+     */
+    post: operations["imports_reread_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/imports/{id}/rows/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description List the rows of an import, in the order of the file.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         pk: The import.
+     *
+     *     Returns:
+     *         Response containing one page of rows.
+     */
+    get: operations["imports_rows_list"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/imports/choices/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description List what staff can choose: kinds of file with their fields, sources and sign-ins.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *
+     *     Returns:
+     *         Response containing the choices.
+     */
+    get: operations["imports_choices_retrieve"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/imports/seats/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** @description Officer seats from imported files. Each one waits until campus staff approve it. */
+    get: operations["imports_seats_list"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/imports/seats/decide/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Approve or decline seats. One that cannot be given is skipped, with the reason.
+     *
+     *     Args:
+     *         request: The incoming HTTP request; the body carries ``seat_ids`` and ``approve``.
+     *
+     *     Returns:
+     *         Response containing the seats as they are now.
+     */
+    post: operations["imports_seats_decide_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/imports/templates/{kind}.csv": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description Return the column names as CSV.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         kind: What the rows describe.
+     *
+     *     Returns:
+     *         CSV with one line.
+     *
+     *     Raises:
+     *         NotFound: If there is no such kind of file.
+     */
+    get: operations["imports_templates_.csv_retrieve"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/me/badges/": {
     parameters: {
       query?: never;
@@ -4205,11 +4502,178 @@ export interface components {
      * @enum {string}
      */
     GranularityEnum: "day" | "week";
+    /**
+     * @description An import: its file, where it stands, and how many rows had which result.
+     *
+     *     ``mapping`` is a suggestion until staff save it. ``counts`` says what is expected once the rows
+     *     are checked, and what happened once they are applied.
+     */
+    ImportBatch: {
+      /** Format: uuid */
+      readonly id: string;
+      readonly kind: components["schemas"]["ImportKindEnum"];
+      readonly source_key: string;
+      readonly source_label: string;
+      /** @description The sign-in that the people of the file use. Empty for other kinds of file. */
+      readonly sign_in_name: string;
+      readonly original_filename: string;
+      readonly status: components["schemas"]["ImportBatchStatusEnum"];
+      readonly headers: string[];
+      readonly mapping: {
+        [key: string]: string;
+      };
+      readonly counts: {
+        [key: string]: number;
+      };
+      readonly error_message: string;
+      /** @description Return who uploaded the file. An erased account has no name. */
+      readonly created_by_name: string;
+      /** Format: date-time */
+      readonly created_at: string;
+      /** Format: date-time */
+      readonly validated_at: string | null;
+      /** Format: date-time */
+      readonly applied_at: string | null;
+      /** Format: date-time */
+      readonly finished_at: string | null;
+    };
+    /** @description Multipart fields for uploading a file to import. */
+    ImportBatchCreate: {
+      /** Format: uri */
+      file: string;
+      kind: components["schemas"]["ImportKindEnum"];
+      /** @description Short name of the other system. Its ids are unique within it. */
+      source_key: string;
+      /** @description Name of the other system, shown on imported history. */
+      source_label: string;
+      /** Format: uuid */
+      login_provider_id?: string | null;
+      /** Format: uuid */
+      lti_registration_id?: string | null;
+    };
+    /**
+     * @description * `reading` - Reading the file
+     *     * `uploaded` - Waiting for the columns
+     *     * `validating` - Checking the rows
+     *     * `validated` - Ready to import
+     *     * `applying` - Importing
+     *     * `applied` - Imported
+     *     * `failed` - Failed
+     *     * `cancelled` - Cancelled
+     * @enum {string}
+     */
+    ImportBatchStatusEnum:
+      | "reading"
+      | "uploaded"
+      | "validating"
+      | "validated"
+      | "applying"
+      | "applied"
+      | "failed"
+      | "cancelled";
+    /** @description What staff can choose when they upload a file and set its columns. */
+    ImportChoices: {
+      readonly kinds: components["schemas"]["ImportKindOption"][];
+      readonly sources: components["schemas"]["ImportSource"][];
+      readonly login_providers: components["schemas"]["ImportSignIn"][];
+      readonly lti_registrations: components["schemas"]["ImportSignIn"][];
+    };
+    /** @description A field that a column can be set to. */
+    ImportColumn: {
+      readonly name: string;
+      readonly required: boolean;
+    };
+    /**
+     * @description * `clubs` - Clubs
+     *     * `people` - People
+     *     * `memberships` - Memberships and officers
+     *     * `events` - Past events
+     *     * `attendance` - Attendance
+     * @enum {string}
+     */
+    ImportKindEnum: "clubs" | "people" | "memberships" | "events" | "attendance";
+    /** @description A kind of file and its fields. */
+    ImportKindOption: {
+      readonly kind: components["schemas"]["ImportKindEnum"];
+      readonly columns: components["schemas"]["ImportColumn"][];
+    };
+    /** @description Which column is which field. */
+    ImportMapping: {
+      /** @description Column name to field name. An empty field leaves the column out. */
+      mapping: {
+        [key: string]: string;
+      };
+    };
+    /** @description A row of an import, with what it does. This is the only place that shows ``email_hint``. */
+    ImportRow: {
+      readonly row_number: number;
+      readonly action: components["schemas"]["ImportRowActionEnum"];
+      readonly values: {
+        [key: string]: unknown;
+      };
+      readonly errors: components["schemas"]["ImportRowNote"][];
+      /** Format: date-time */
+      readonly applied_at: string | null;
+    };
+    /**
+     * @description * `create` - Create
+     *     * `update` - Update
+     *     * `unchanged` - No change
+     *     * `skip` - Skip
+     *     * `error` - Error
+     * @enum {string}
+     */
+    ImportRowActionEnum: "create" | "update" | "unchanged" | "skip" | "error";
+    /** @description One problem or remark about a row. An empty ``field`` means the whole row. */
+    ImportRowNote: {
+      readonly field: string;
+      readonly code: string;
+      readonly message: string;
+    };
+    /** @description Request body that approves or declines officer seats. */
+    ImportSeatDecision: {
+      seat_ids: number[];
+      approve: boolean;
+    };
+    /** @description A sign-in that the people of a file can use. */
+    ImportSignIn: {
+      /** Format: uuid */
+      readonly id: string;
+      readonly name: string;
+    };
+    /** @description A system that something was imported from before. */
+    ImportSource: {
+      readonly source_key: string;
+      readonly source_label: string;
+    };
     /** @description Imported past events and their attendance in the range. No other count includes them. */
     ImportedHistory: {
       events: number;
       attendances: number;
     };
+    /** @description An officer seat from a file, with the decision of campus staff. */
+    ImportedSeat: {
+      readonly id: number;
+      readonly organization: components["schemas"]["OrganizationShort"];
+      readonly member_name: string;
+      /** @description Return whether anyone has used the member's account. */
+      readonly has_signed_in: boolean;
+      readonly officer_title: string;
+      /** @default  */
+      readonly term_name: string;
+      /** Format: date */
+      readonly ends_on: string | null;
+      readonly outcome: components["schemas"]["ImportedSeatOutcomeEnum"];
+      readonly skip_reason: string;
+    };
+    /**
+     * @description * `pending` - Waiting for staff
+     *     * `appointed` - Appointed
+     *     * `declined` - Declined
+     *     * `skipped` - Skipped
+     * @enum {string}
+     */
+    ImportedSeatOutcomeEnum: "pending" | "appointed" | "declined" | "skipped";
     /** @description Whether the signed-in student marked an event interested, after a save or clear request. */
     InterestState: {
       is_interested: boolean;
@@ -4362,6 +4826,8 @@ export interface components {
       readonly officer_title: string;
       /** Format: date */
       readonly term_ends_on: string | null;
+      /** @description False for a member whose account came from an import and is not used yet. */
+      readonly has_signed_in: boolean;
       /** Format: date-time */
       readonly created_at: string;
     };
@@ -4894,6 +5360,51 @@ export interface components {
        */
       previous?: string | null;
       results: components["schemas"]["EventList"][];
+    };
+    PaginatedImportBatchList: {
+      /** @example 123 */
+      count: number;
+      /**
+       * Format: uri
+       * @example http://api.example.org/accounts/?page=4
+       */
+      next?: string | null;
+      /**
+       * Format: uri
+       * @example http://api.example.org/accounts/?page=2
+       */
+      previous?: string | null;
+      results: components["schemas"]["ImportBatch"][];
+    };
+    PaginatedImportRowList: {
+      /** @example 123 */
+      count: number;
+      /**
+       * Format: uri
+       * @example http://api.example.org/accounts/?page=4
+       */
+      next?: string | null;
+      /**
+       * Format: uri
+       * @example http://api.example.org/accounts/?page=2
+       */
+      previous?: string | null;
+      results: components["schemas"]["ImportRow"][];
+    };
+    PaginatedImportedSeatList: {
+      /** @example 123 */
+      count: number;
+      /**
+       * Format: uri
+       * @example http://api.example.org/accounts/?page=4
+       */
+      next?: string | null;
+      /**
+       * Format: uri
+       * @example http://api.example.org/accounts/?page=2
+       */
+      previous?: string | null;
+      results: components["schemas"]["ImportedSeat"][];
     };
     PaginatedMembershipList: {
       /** @example 123 */
@@ -7008,6 +7519,296 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["EventReviewQueue"][];
+        };
+      };
+    };
+  };
+  imports_list: {
+    parameters: {
+      query?: {
+        /** @description A page number within the paginated result set. */
+        page?: number;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PaginatedImportBatchList"];
+        };
+      };
+    };
+  };
+  imports_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "multipart/form-data": components["schemas"]["ImportBatchCreate"];
+      };
+    };
+    responses: {
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ImportBatch"];
+        };
+      };
+    };
+  };
+  "imports_errors.csv_retrieve": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        batch_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "text/csv": string;
+        };
+      };
+    };
+  };
+  imports_retrieve: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ImportBatch"];
+        };
+      };
+    };
+  };
+  imports_apply_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ImportBatch"];
+        };
+      };
+    };
+  };
+  imports_cancel_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ImportBatch"];
+        };
+      };
+    };
+  };
+  imports_mapping_update: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ImportMapping"];
+        "application/x-www-form-urlencoded": components["schemas"]["ImportMapping"];
+        "multipart/form-data": components["schemas"]["ImportMapping"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ImportBatch"];
+        };
+      };
+    };
+  };
+  imports_reread_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ImportBatch"];
+        };
+      };
+    };
+  };
+  imports_rows_list: {
+    parameters: {
+      query?: {
+        /** @description Only rows with this result. */
+        action?: "create" | "error" | "skip" | "unchanged" | "update";
+        /** @description A page number within the paginated result set. */
+        page?: number;
+      };
+      header?: never;
+      path: {
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PaginatedImportRowList"];
+        };
+      };
+    };
+  };
+  imports_choices_retrieve: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ImportChoices"];
+        };
+      };
+    };
+  };
+  imports_seats_list: {
+    parameters: {
+      query?: {
+        /** @description A page number within the paginated result set. */
+        page?: number;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["PaginatedImportedSeatList"];
+        };
+      };
+    };
+  };
+  imports_seats_decide_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ImportSeatDecision"];
+        "application/x-www-form-urlencoded": components["schemas"]["ImportSeatDecision"];
+        "multipart/form-data": components["schemas"]["ImportSeatDecision"];
+      };
+    };
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ImportedSeat"][];
+        };
+      };
+    };
+  };
+  "imports_templates_.csv_retrieve": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        kind: "attendance" | "clubs" | "events" | "memberships" | "people";
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "text/csv": string;
         };
       };
     };
