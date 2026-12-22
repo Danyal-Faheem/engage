@@ -1,0 +1,17 @@
+Running Engage operational doctor diagnostics...
+[OK]   Database connected (sqlite).
+[WARN] SECRET_KEY uses an insecure dev key with DEBUG=True; use a strong secret in production.
+[OK]   ENGAGE_SECRETS_KEY is valid.
+[OK]   All database migrations are applied.
+[OK]   DatabaseCache table 'engage_doctor_cache' exists.
+[WARN] No enabled login providers or LTI tools are configured.
+[OK]   An active LTI tool key exists and can sign.
+[INFO] The campus time zone is Asia/Dubai.
+[OK]   Static files manifest check skipped (DEBUG=True).
+[OK]   ENGAGE_PUBLIC_BASE_URL is set (https://engage.example.edu).
+[WARN] DJANGO_DEBUG is on, but ENGAGE_PUBLIC_BASE_URL is not a local address (https://engage.example.edu). Error pages show code and settings to visitors, and cookies omit the Secure flag. Set DJANGO_DEBUG=0. Also remove ENGAGE_TEST_FAKE_SSO, ENGAGE_DEMO_MODE: for testing only, and Engage does not start with them once debug mode is off.
+[OK]   LTI Dynamic Registration will register https://engage.example.edu/lti/ URLs.
+[WARN] SECURE_PROXY_SSL_HEADER is None (ENGAGE_TRUST_PROXY off); reverse proxy deployments must set ENGAGE_TRUST_PROXY=1.
+
+Doctor diagnostics complete: 8 passed, 4 warnings, 0 failures.
+exit code 1

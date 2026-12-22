@@ -1,0 +1,19 @@
+Running Engage operational doctor diagnostics...
+[OK]   Database connected (sqlite).
+[FAIL] SECRET_KEY is insecure or unset while DEBUG=False; a secure secret must be configured.
+[FAIL] ENGAGE_SECRETS_KEY is not set, so secrets cannot be stored. Event check-in, LTI signing and the Moodle connect wizard need a valid key. Generate one with: python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'
+[OK]   All database migrations are applied.
+[FAIL] DatabaseCache table 'engage_no_such_table' is missing; cache reads and writes fail until it exists. Run: manage.py createcachetable
+[OK]   LoginProvider 'Shibboleth' (00000000-0000-0000-0000-000000000001): primary IdP X.509 certificate is valid.
+[FAIL] LoginProvider 'Shibboleth' (00000000-0000-0000-0000-000000000001): SAML SP URLs unavailable (ENGAGE_PUBLIC_BASE_URL is not set.).
+[FAIL] No active LTI tool key: /lti/jwks/ publishes no keys and Deep Linking cannot sign responses. Run 'engage_rotate_tool_key --if-missing'.
+[INFO] ENGAGE_TIME_ZONE is not set, so the campus time zone is UTC.
+[INFO] Rate limits are approximate and global API throttles are off; configure ENGAGE_CACHE_URL (Redis) for production.
+[FAIL] STATIC_ROOT directory does not exist: <tmp>/nowhere
+[FAIL] ENGAGE_PUBLIC_BASE_URL is not set. Set it to the public HTTPS address of Engage, for example https://engage.institution.edu.
+[WARN] ENGAGE_INSECURE_LOCAL is on: session, CSRF, and LTI cookies omit the Secure flag over plain http://. Use only for local testing, never in production.
+[WARN] ENGAGE_DR_ALLOW_PRIVATE_HOSTS is on, so Dynamic Registration will contact loopback and private addresses. Use it for development only.
+[WARN] SECURE_PROXY_SSL_HEADER is None (ENGAGE_TRUST_PROXY off); reverse proxy deployments must set ENGAGE_TRUST_PROXY=1.
+
+Doctor diagnostics complete: 3 passed, 3 warnings, 7 failures.
+CommandError: Doctor diagnostics found 7 failure(s).

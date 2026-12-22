@@ -1,0 +1,18 @@
+Running Engage operational doctor diagnostics...
+[OK]   Database connected (sqlite).
+[OK]   SECRET_KEY is configured securely.
+[OK]   ENGAGE_SECRETS_KEY is valid.
+[FAIL] Migration check failed: server closed the connection
+[FAIL] DatabaseCache table check failed: server closed the connection
+[WARN] No enabled login providers or LTI tools are configured.
+[OK]   An active LTI tool key exists and can sign.
+[INFO] ENGAGE_TIME_ZONE is not set, so the campus time zone is UTC.
+[WARN] Could not read the time zones of events: server closed the connection
+[INFO] Rate limits are approximate and global API throttles are off; configure ENGAGE_CACHE_URL (Redis) for production.
+[OK]   Static files manifest found at <tmp>/static/staticfiles.json.
+[OK]   ENGAGE_PUBLIC_BASE_URL is set (https://engage.example.edu).
+[OK]   LTI Dynamic Registration will register https://engage.example.edu/lti/ URLs.
+[OK]   SECURE_PROXY_SSL_HEADER is configured.
+
+Doctor diagnostics complete: 8 passed, 2 warnings, 2 failures.
+CommandError: Doctor diagnostics found 2 failure(s).

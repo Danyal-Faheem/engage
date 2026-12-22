@@ -1,0 +1,58 @@
+Running Engage operational doctor diagnostics...
+[OK]   Database connected (sqlite).
+[OK]   SECRET_KEY is configured securely.
+[OK]   ENGAGE_SECRETS_KEY is valid.
+[OK]   All database migrations are applied.
+[OK]   DatabaseCache table 'engage_doctor_cache' exists.
+[FAIL] LoginProvider 'Blocked name' (00000000-0000-0000-0000-00000000000b): 'DATABASE_URL' is one of Engage's own settings, so it is not used as this secret. Put the secret in its own variable and name that one.
+[OK]   LoginProvider 'Both' (00000000-0000-0000-0000-00000000000d): secret found in environment 'BOTH_SECRETS'.
+[WARN] LoginProvider 'Both' (00000000-0000-0000-0000-00000000000d): a stored secret also exists but the environment variable wins, so a Moodle rotation push would be ignored until the variable is removed.
+[FAIL] LoginProvider 'OIDC bad URLs' (00000000-0000-0000-0000-000000000015): OIDC issuer must use https:// outside local development.
+[FAIL] LoginProvider 'OIDC bad URLs' (00000000-0000-0000-0000-000000000015): invalid OIDC discovery_url URL.
+[OK]   LoginProvider 'OIDC bad URLs' (00000000-0000-0000-0000-000000000015): secret found in environment 'LOGIN_SECRET'.
+[WARN] LoginProvider 'OIDC bad URLs' (00000000-0000-0000-0000-000000000015): scopes 'email profile' missing 'openid'.
+[FAIL] LoginProvider 'OIDC blank' (00000000-0000-0000-0000-000000000014): OIDC issuer URL is empty.
+[FAIL] LoginProvider 'OIDC blank' (00000000-0000-0000-0000-000000000014): OIDC client_id is empty.
+[FAIL] LoginProvider 'OIDC blank' (00000000-0000-0000-0000-000000000014): invalid OIDC issuer URL.
+[WARN] LoginProvider 'OIDC blank' (00000000-0000-0000-0000-000000000014): no client secret configured (valid only for public PKCE OIDC clients).
+[FAIL] LoginProvider 'SAML broken text' (00000000-0000-0000-0000-000000000022): invalid primary IdP X.509 certificate PEM.
+[FAIL] LoginProvider 'SAML broken text' (00000000-0000-0000-0000-000000000022): invalid rollover IdP X.509 certificate PEM.
+[FAIL] LoginProvider 'SAML broken text' (00000000-0000-0000-0000-000000000022): stored SAML SP private key cannot be decrypted with ENGAGE_SECRETS_KEY.
+[FAIL] LoginProvider 'SAML broken text' (00000000-0000-0000-0000-000000000022): invalid SAML sp_x509_cert_pem.
+[FAIL] LoginProvider 'SAML broken text' (00000000-0000-0000-0000-000000000022): SAML authn_requests_signed requires a resolvable SP key.
+[OK]   LoginProvider 'SAML broken text' (00000000-0000-0000-0000-000000000022): SAML SP configured (entityID=https://engage.example.edu/auth/saml/metadata/00000000-0000-0000-0000-000000000022/, acs=https://engage.example.edu/auth/saml/acs/00000000-0000-0000-0000-000000000022/).
+[FAIL] LoginProvider 'SAML empty' (00000000-0000-0000-0000-00000000001f): SAML idp_entity_id is empty.
+[FAIL] LoginProvider 'SAML empty' (00000000-0000-0000-0000-00000000001f): SAML idp_sso_url is empty.
+[FAIL] LoginProvider 'SAML empty' (00000000-0000-0000-0000-00000000001f): missing primary IdP X.509 certificate.
+[FAIL] LoginProvider 'SAML empty' (00000000-0000-0000-0000-00000000001f): SAML authn_requests_signed requires sp_x509_cert_pem.
+[FAIL] LoginProvider 'SAML empty' (00000000-0000-0000-0000-00000000001f): SAML authn_requests_signed requires a resolvable SP key.
+[OK]   LoginProvider 'SAML empty' (00000000-0000-0000-0000-00000000001f): SAML SP configured (entityID=https://engage.example.edu/auth/saml/metadata/00000000-0000-0000-0000-00000000001f/, acs=https://engage.example.edu/auth/saml/acs/00000000-0000-0000-0000-00000000001f/).
+[FAIL] LoginProvider 'SAML expired' (00000000-0000-0000-0000-000000000020): SAML idp_sso_url must use https:// outside local development.
+[FAIL] LoginProvider 'SAML expired' (00000000-0000-0000-0000-000000000020): primary IdP X.509 certificate has expired.
+[WARN] LoginProvider 'SAML expired' (00000000-0000-0000-0000-000000000020): rollover IdP X.509 certificate has expired.
+[FAIL] LoginProvider 'SAML expired' (00000000-0000-0000-0000-000000000020): SAML SP X.509 certificate has expired.
+[FAIL] LoginProvider 'SAML expired' (00000000-0000-0000-0000-000000000020): SAML SP private key is not a valid PEM key.
+[OK]   LoginProvider 'SAML expired' (00000000-0000-0000-0000-000000000020): SAML SP configured (entityID=https://engage.example.edu/auth/saml/metadata/00000000-0000-0000-0000-000000000020/, acs=https://engage.example.edu/auth/saml/acs/00000000-0000-0000-0000-000000000020/).
+[FAIL] LoginProvider 'SAML too early' (00000000-0000-0000-0000-000000000021): invalid SAML idp_sso_url.
+[FAIL] LoginProvider 'SAML too early' (00000000-0000-0000-0000-000000000021): primary IdP X.509 certificate is not yet valid.
+[WARN] LoginProvider 'SAML too early' (00000000-0000-0000-0000-000000000021): rollover IdP X.509 certificate is not yet valid.
+[FAIL] LoginProvider 'SAML too early' (00000000-0000-0000-0000-000000000021): SAML SP X.509 certificate is not yet valid.
+[FAIL] LoginProvider 'SAML too early' (00000000-0000-0000-0000-000000000021): SAML SP private key must use RSA or ECDSA.
+[OK]   LoginProvider 'SAML too early' (00000000-0000-0000-0000-000000000021): SAML SP configured (entityID=https://engage.example.edu/auth/saml/metadata/00000000-0000-0000-0000-000000000021/, acs=https://engage.example.edu/auth/saml/acs/00000000-0000-0000-0000-000000000021/).
+[FAIL] LoginProvider 'SAML without settings' (00000000-0000-0000-0000-00000000001e): missing SAMLProviderConfig.
+[OK]   LoginProvider 'SAML wrong pair' (00000000-0000-0000-0000-000000000023): primary IdP X.509 certificate is valid.
+[FAIL] LoginProvider 'SAML wrong pair' (00000000-0000-0000-0000-000000000023): SAML SP certificate does not match SP private key.
+[OK]   LoginProvider 'SAML wrong pair' (00000000-0000-0000-0000-000000000023): SAML SP configured (entityID=https://engage.example.edu/auth/saml/metadata/00000000-0000-0000-0000-000000000023/, acs=https://engage.example.edu/auth/saml/acs/00000000-0000-0000-0000-000000000023/).
+[FAIL] LoginProvider 'Unknown kind' has an unsupported login provider kind.
+[FAIL] LoginProvider 'Unknown kind' (00000000-0000-0000-0000-00000000000a): missing or empty environment secret 'MISSING_SECRET' and no stored secret.
+[FAIL] LoginProvider 'Unreadable' (00000000-0000-0000-0000-00000000000c): the stored secret cannot be decrypted with ENGAGE_SECRETS_KEY (wrong or missing key).
+[FAIL] LTI signing: LTI tool key tool-key-1 cannot be decrypted with ENGAGE_SECRETS_KEY. Restore the key that encrypted it, or run engage_rotate_tool_key to replace it.
+[INFO] The campus time zone is Asia/Dubai.
+[INFO] Rate limits are approximate and global API throttles are off; configure ENGAGE_CACHE_URL (Redis) for production.
+[OK]   Static files manifest found at <tmp>/static/staticfiles.json.
+[OK]   ENGAGE_PUBLIC_BASE_URL is set (https://engage.example.edu).
+[OK]   LTI Dynamic Registration will register https://engage.example.edu/lti/ URLs.
+[OK]   SECURE_PROXY_SSL_HEADER is configured.
+
+Doctor diagnostics complete: 17 passed, 5 warnings, 30 failures.
+CommandError: Doctor diagnostics found 30 failure(s).

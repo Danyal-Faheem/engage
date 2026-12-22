@@ -1,0 +1,46 @@
+Running Engage operational doctor diagnostics...
+[OK]   Database connected (sqlite).
+[OK]   SECRET_KEY is configured securely.
+[OK]   ENGAGE_SECRETS_KEY is valid.
+[OK]   All database migrations are applied.
+[OK]   DatabaseCache table 'engage_doctor_cache' exists.
+[OK]   LoginProvider 'Open edX' (00000000-0000-0000-0000-000000000001): secret found in environment 'LOGIN_SECRET'.
+[OK]   Connector 'Crashed' (00000000-0000-0000-0000-000000000034): secret found in environment 'CONNECTOR_SECRET'.
+[WARN] Connector 'Crashed': HTTP_PROXY, HTTPS_PROXY or ALL_PROXY covers the LMS address, but connectors ignore proxies and connect directly. Make sure Engage can reach the LMS without the proxy, then add its host to NO_PROXY.
+[OK]   Connector 'Crashed': job queue healthy.
+[WARN] Connector 'Crashed': stale RUNNING SyncJob (00000000-0000-0000-0000-000000000035) claimed longer than 2 * sync_interval (13:00:00 > 12:00:00); sync worker may have crashed.
+[OK]   Connector 'Failing' (00000000-0000-0000-0000-000000000036): secret found in environment 'CONNECTOR_SECRET'.
+[WARN] Connector 'Failing': HTTP_PROXY, HTTPS_PROXY or ALL_PROXY covers the LMS address, but connectors ignore proxies and connect directly. Make sure Engage can reach the LMS without the proxy, then add its host to NO_PROXY.
+[WARN] Connector 'Failing': 7 course(s) failing repeatedly (latest sync job failed, or is backing off after 3+ attempts): course-v1:Edu+C0+2026 (queued, 3 attempts, error auth_failed); course-v1:Edu+C1+2026 (failed, 4 attempts, error auth_failed: HTTP 401 POST /courses/{course_key}); course-v1:Edu+C2+2026 (queued, 5 attempts, error auth_failed: HTTP 401 POST /courses/{course_key}); course-v1:Edu+C3+2026 (failed, 6 attempts, error auth_failed: HTTP 401 POST /courses/{course_key}); course-v1:Edu+C4+2026 (queued, 7 attempts, error auth_failed: HTTP 401 POST /courses/{course_key}); and 2 more.
+[WARN] Connector 'NRPS 46' (00000000-0000-0000-0000-00000000002e): LTI registration 'https://off.example.edu (engage-tool)' is disabled.
+[OK]   Connector 'NRPS 46': job queue healthy.
+[FAIL] Connector 'NRPS 47' (00000000-0000-0000-0000-00000000002f): LTI registration has no auth_token_url.
+[OK]   Connector 'NRPS 47': job queue healthy.
+[FAIL] Connector 'NRPS 48' (00000000-0000-0000-0000-000000000030): no active LTI tool signing key is configured.
+[OK]   Connector 'NRPS 48': job queue healthy.
+[FAIL] Connector 'No secret' (00000000-0000-0000-0000-00000000002a): missing or empty environment secret 'MISSING_SECRET' and no stored secret.
+[WARN] Connector 'No secret': HTTP_PROXY, HTTPS_PROXY or ALL_PROXY covers the LMS address, but connectors ignore proxies and connect directly. Make sure Engage can reach the LMS without the proxy, then add its host to NO_PROXY.
+[OK]   Connector 'No secret': job queue healthy.
+[FAIL] Connector 'No secret named' (00000000-0000-0000-0000-000000000031): missing or empty environment secret and no stored secret.
+[WARN] Connector 'No secret named': HTTP_PROXY, HTTPS_PROXY or ALL_PROXY covers the LMS address, but connectors ignore proxies and connect directly. Make sure Engage can reach the LMS without the proxy, then add its host to NO_PROXY.
+[OK]   Connector 'No secret named': job queue healthy.
+[OK]   Connector 'Plain http' (00000000-0000-0000-0000-000000000029): secret found in environment 'CONNECTOR_SECRET'.
+[WARN] Connector 'Plain http': the base URL is plain http://, so the client secret and the rosters travel unencrypted. Use an https:// base URL.
+[OK]   Connector 'Plain http': job queue healthy.
+[OK]   Connector 'Shared client' (00000000-0000-0000-0000-000000000028): secret found in environment 'CONNECTOR_SECRET'.
+[WARN] Connector 'Shared client': HTTP_PROXY, HTTPS_PROXY or ALL_PROXY covers the LMS address, but connectors ignore proxies and connect directly. Make sure Engage can reach the LMS without the proxy, then add its host to NO_PROXY.
+[WARN] Connector 'Shared client' uses the same client_id as its LoginProvider 'Open edX'; use separate client credentials for connector and login.
+[OK]   Connector 'Shared client': job queue healthy.
+[OK]   Connector 'Waiting' (00000000-0000-0000-0000-000000000032): secret found in environment 'CONNECTOR_SECRET'.
+[WARN] Connector 'Waiting': HTTP_PROXY, HTTPS_PROXY or ALL_PROXY covers the LMS address, but connectors ignore proxies and connect directly. Make sure Engage can reach the LMS without the proxy, then add its host to NO_PROXY.
+[WARN] Connector 'Waiting': oldest due SyncJob (00000000-0000-0000-0000-000000000033) has waited longer than 2 * sync_interval (13:00:00 > 12:00:00); sync worker not running.
+[FAIL] No active LTI tool key: /lti/jwks/ publishes no keys and Deep Linking cannot sign responses. Run 'engage_rotate_tool_key --if-missing'.
+[INFO] The campus time zone is Asia/Dubai.
+[INFO] Rate limits are approximate and global API throttles are off; configure ENGAGE_CACHE_URL (Redis) for production.
+[OK]   Static files manifest found at <tmp>/static/staticfiles.json.
+[OK]   ENGAGE_PUBLIC_BASE_URL is set (https://engage.example.edu).
+[OK]   LTI Dynamic Registration will register https://engage.example.edu/lti/ URLs.
+[OK]   SECURE_PROXY_SSL_HEADER is configured.
+
+Doctor diagnostics complete: 23 passed, 12 warnings, 5 failures.
+CommandError: Doctor diagnostics found 5 failure(s).
