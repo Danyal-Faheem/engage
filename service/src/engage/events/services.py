@@ -92,8 +92,10 @@ _INTEREST_CLOSED_REFUSAL = "This account is closed. Erased or inactive users can
 # Background job that tells a club's members about a newly published event.
 NEW_EVENT_FANOUT_JOB = "event.new_fanout"
 
+# When an event happens. A change to any of these is kept in the audit log.
+SCHEDULE_FIELDS = ("starts_at", "ends_at", "timezone")
 # Changes attendees need to act on. Only these notify registrants. Other calendar fields do not.
-SCHEDULE_OR_PLACE_FIELDS = frozenset({"starts_at", "ends_at", "timezone", "location"})
+SCHEDULE_OR_PLACE_FIELDS = frozenset({*SCHEDULE_FIELDS, "location"})
 
 # Waitlist settings. Editing them does not change what attendees see in the calendar.
 WAITLIST_FIELDS = frozenset({"waitlist_enabled", "waitlist_mode", "offer_hours"})
@@ -1147,7 +1149,7 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
         replaced_cover_id = _change_event_cover(actor, locked, changes.pop("cover_id"))
 
     old_status = locked.status
-    old_start = locked.starts_at
+    old_schedule = {field: getattr(locked, field) for field in SCHEDULE_FIELDS}
     old_online_url = locked.online_url
     requested_status = changes.pop("status", locked.status)
     if requested_status == Event.Status.CANCELLED and not can_manage_organization(
@@ -1207,7 +1209,7 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
         locked.calendar_sequence += 1
     locked.save()
     _orphan_if_unused(replaced_cover_id)
-    if locked.starts_at != old_start:
+    if locked.starts_at != old_schedule["starts_at"]:
         # A reminder sent for the old time must not stop the one for the new time.
         ReminderDispatch.objects.filter(registration__event=locked).delete()
     if locked.status == Event.Status.PUBLISHED:
@@ -1242,6 +1244,19 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
                 "title": locked.title,
                 "status": [old_status, locked.status],
             },
+        )
+    schedule_changes = {
+        field: [old, getattr(locked, field)]
+        for field, old in old_schedule.items()
+        if getattr(locked, field) != old
+    }
+    if schedule_changes:
+        record(
+            "event.schedule_changed",
+            locked,
+            actor=actor,
+            organization=locked.organization,
+            changes={"title": locked.title, **schedule_changes},
         )
     if join_link_changed:
         record(

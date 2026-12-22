@@ -43,6 +43,19 @@ describe("formatAuditEvent", () => {
     expect(rotated.summary).toBe("Check-in PIN rotated (Robotics Expo)");
   });
 
+  it("names a time change by its event", () => {
+    const changed = formatAuditEvent(
+      makeEvent({
+        action: "event.schedule_changed",
+        changes: {
+          title: "Robotics Expo",
+          ends_at: ["2026-11-03T18:00:00+00:00", "2026-11-03T20:00:00+00:00"],
+        },
+      }),
+    );
+    expect(changed.summary).toBe("Event time changed (Robotics Expo)");
+  });
+
   it("names a join link change by its event, and never shows the link", () => {
     const changed = formatAuditEvent(
       makeEvent({
