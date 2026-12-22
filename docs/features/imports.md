@@ -11,7 +11,7 @@ It is in the top bar, under **Manage > Import data**. The list has every import,
 3. **Review the rows.** Engage checks every row and says what it will do. Nothing is written yet. A row with an **error** is left out. A row with a **remark** is imported, so read the remark first: it says, for example, that the row creates a second account for someone. The list opens on these rows. The errors and remarks can be downloaded as a CSV file.
 
    Look at the names, not only at the numbers. Each row shows the names that Engage has for its IDs. When they are not the ones you expect, the file has the wrong system or an ID column is the wrong one. An update shows the name of the club or event in Engage now. Open a row to see what each value became, from which column, and what changes.
-4. **Apply.** Engage first asks you to compare the system, the file and the numbers. If a colleague had the rows checked again in the meantime, nothing starts, and you see the new numbers first. Rows without an error are imported in the background. If the import stops because of a technical problem, apply it again, and it goes on where it stopped.
+4. **Apply.** Engage first asks you to compare the system, the file and the numbers. If a colleague had the rows checked again in the meantime, nothing starts, and you see the new numbers first. Rows without an error are imported in the background. If the import stops because of a technical problem, apply it again, and it goes on where it stopped. After an import has written rows, its columns cannot change. Import the rest, or upload the file again.
 
 Finish an import within 7 days of the upload. After that Engage deletes the file and cancels the import.
 
@@ -63,7 +63,7 @@ So an imported event stays in the past. An officer can correct its times, but ca
 
 - **An account that somebody uses.** An imported file changes no name, address or role of it. It can only add memberships and attendance.
 - **A name.** A later file never changes a person's name, not even before the first sign-in.
-- **A decision made in Engage.** Someone who was removed from a club, or left it, stays out. A field of a club or event that someone edited in Engage keeps the edited value.
+- **A decision made in Engage.** Someone who was removed from a club, or left it, stays out. A field of a club or event that someone edited in Engage keeps the edited value. The start, end and time zone of an event count as one field.
 
 ## Unused accounts
 
