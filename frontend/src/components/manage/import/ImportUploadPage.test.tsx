@@ -7,7 +7,7 @@ import { ApiError, api } from "../../../lib/api";
 import { MAX_IMPORT_BYTES } from "../../../lib/imports";
 import { IMPORT_CHOICES, makeBatch } from "../../../test/imports";
 import { renderWithProviders } from "../../../test/render";
-import type { ImportChoices } from "../../../types";
+import type { ImportBatch, ImportChoices } from "../../../types";
 import { ImportUploadPage } from "./ImportUploadPage";
 
 const FILE = new File(["source_id,name\n1,Chess\n"], "clubs.csv", { type: "text/csv" });
@@ -111,6 +111,7 @@ describe("ImportUploadPage", () => {
       "Sign-in: This sign-in identifies people by email address.",
     );
     expect(screen.getByLabelText("Sign-in")).toBeInvalid();
+    expect(screen.getByLabelText("Sign-in")).toHaveFocus();
 
     await userEvent.selectOptions(screen.getByLabelText("Sign-in"), "Campus LMS");
     expect(screen.queryByRole("alert")).toBeNull();
@@ -170,6 +171,32 @@ describe("ImportUploadPage", () => {
     await userEvent.upload(screen.getByLabelText("File"), FILE);
     await upload();
     expect(await screen.findByRole("alert")).toHaveTextContent(advice);
+  });
+
+  it("cannot be changed or sent twice while the file uploads", async () => {
+    let finish = (_batch: ImportBatch) => {};
+    vi.mocked(api.imports.create).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    open();
+    await userEvent.click(await screen.findByRole("radio", { name: /Clubs/ }));
+    await userEvent.upload(screen.getByLabelText("File"), FILE);
+    await upload();
+
+    for (const control of [
+      screen.getByRole("radio", { name: /People/ }),
+      screen.getByLabelText("System"),
+      screen.getByLabelText("File"),
+      screen.getByRole("button", { name: "Upload file" }),
+      screen.getByRole("button", { name: "Cancel" }),
+    ]) {
+      expect(control).toBeDisabled();
+    }
+    finish(makeBatch({ status: "reading" }));
+    expect(await screen.findByText("The import")).toBeVisible();
+    expect(api.imports.create).toHaveBeenCalledTimes(1);
   });
 
   it("says at once that the file was not sent when there is no connection", async () => {
