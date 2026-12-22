@@ -280,7 +280,8 @@ def request_network_checks(user: User) -> HealthCheckRun:
     """
     now = timezone.now()
     newest = HealthCheckRun.objects.first()
-    if newest is not None and newest.created_at > now - NETWORK_RUN_INTERVAL:
+    # A run dated in the future is from before a correction of the clock, so it is not recent.
+    if newest is not None and now - NETWORK_RUN_INTERVAL < newest.created_at <= now:
         raise TooSoonError(newest.created_at + NETWORK_RUN_INTERVAL - now)
     with transaction.atomic():
         run = HealthCheckRun.objects.create(requested_by=user, created_at=now)
@@ -320,7 +321,7 @@ def run_network_checks(payload: dict[str, Any]) -> None:
             alone, so a worker that was down for a day does not repeat every request of that day.
     """
     run = HealthCheckRun.objects.filter(pk=payload["run"]).first()
-    if run is None or HealthCheckRun.objects.filter(created_at__gt=run.created_at).exists():
+    if run is None or HealthCheckRun.objects.filter(pk__gt=run.pk).exists():
         return
     run.started_at = timezone.now()
     run.save(update_fields=["started_at"])
@@ -372,7 +373,7 @@ def _finish_run(run: HealthCheckRun, rows: list[CheckRow]) -> None:
     run.finished_at = timezone.now()
     with transaction.atomic():
         run.save(update_fields=["results", "finished_at"])
-        HealthCheckRun.objects.filter(created_at__lt=run.created_at).delete()
+        HealthCheckRun.objects.filter(pk__lt=run.pk).delete()
 
 
 def queue_test_email(user: User) -> None:
@@ -392,7 +393,9 @@ def queue_test_email(user: User) -> None:
     now = timezone.now()
     hour = timedelta(hours=1)
     recent = list(
-        OutboundEmail.objects.filter(user=user, kind=TEST_EMAIL_KIND, created_at__gt=now - hour)
+        OutboundEmail.objects.filter(
+            user=user, kind=TEST_EMAIL_KIND, created_at__range=(now - hour, now)
+        )
         .order_by("created_at")
         .values_list("created_at", flat=True)
     )

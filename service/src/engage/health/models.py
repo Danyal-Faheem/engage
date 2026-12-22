@@ -41,14 +41,14 @@ class HealthCheckRun(models.Model):
         on_delete=models.SET_NULL,
         related_name="health_check_runs",
     )
-    created_at = models.DateTimeField(default=timezone.now, db_index=True)
+    created_at = models.DateTimeField(default=timezone.now)
     started_at = models.DateTimeField(null=True, blank=True)
     finished_at = models.DateTimeField(null=True, blank=True)
     # Rows as the API sends them. Only the browser texts are stored, never the command line's.
     results = models.JSONField(default=list, blank=True)
 
     class Meta:
-        ordering = ("-created_at", "-id")
+        ordering = ("-id",)  # not by time, because a clock can be corrected
 
     def __str__(self) -> str:
         """Return when the run was asked for."""

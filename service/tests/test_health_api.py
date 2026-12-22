@@ -655,6 +655,23 @@ def test_no_text_of_a_row_reaches_a_connection_check(
     }
 
 
+def test_a_run_from_before_a_clock_correction_blocks_nothing(
+    client: APIClient, staff: User, lms: LocalServer
+) -> None:
+    """A run dated in the future is not recent, and the new run takes its place."""
+    HealthCheckRun.objects.create(
+        created_at=timezone.now() + timedelta(days=1), finished_at=timezone.now()
+    )
+
+    assert client.post(NETWORK_CHECKS).status_code == 202
+    assert _network_run(client)["state"] == "waiting"
+    process_next_job("test")
+
+    assert lms.requests
+    assert HealthCheckRun.objects.get().requested_by == staff
+    assert _network_run(client)["state"] == "finished"
+
+
 # --- Manual items ---
 
 
@@ -717,7 +734,10 @@ def test_a_fourth_test_email_in_an_hour_is_refused(client: APIClient, staff: Use
     assert 9 * 60 < int(response["Retry-After"]) <= 10 * 60
     assert OutboundEmail.objects.count() == 3
 
-    OutboundEmail.objects.update(created_at=now - timedelta(minutes=61))
+    # Older emails do not count, nor do those from before a correction of the clock.
+    OutboundEmail.objects.update(created_at=now + timedelta(days=1))
+    assert client.post(TEST_EMAIL).status_code == 204
+    OutboundEmail.objects.update(created_at=now - timedelta(minutes=61), dedupe_key=None)
     assert client.post(TEST_EMAIL).status_code == 204
 
 
