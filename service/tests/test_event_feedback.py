@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from collections.abc import Callable
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -54,6 +55,24 @@ def learner(db: None) -> User:
     return User.objects.create_user(email="fb-learner@example.edu")
 
 
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Callable[[datetime], None]:
+    """Return a function that sets the current time for the services."""
+
+    def move(when: datetime) -> None:
+        monkeypatch.setattr(timezone, "now", lambda: when)
+
+    return move
+
+
+@pytest.fixture
+def president(staff: User, club: Organization) -> User:
+    """An officer of the hosting club who did not attend."""
+    officer = User.objects.create_user(email="fb-president@example.edu")
+    appoint_officer(staff, create_membership_for_staff(staff, club, officer), title="President")
+    return officer
+
+
 def _ended_event(
     staff: User, club: Organization, title: str, *, ended_days_ago: float = 1.0
 ) -> Event:
@@ -93,6 +112,38 @@ def _peers(count: int, prefix: str = "fb-peer") -> list[User]:
         )
         for index in range(count)
     ]
+
+
+def _summary_bytes(viewer: User, event: Event) -> bytes:
+    """Return the summary exactly as the API sends it to a manager of the event.
+
+    One changed count is enough to work out one person's answer, so tests compare the bytes.
+    """
+    response = APIClient().get(_summary_url(event), **auth_header_for_user(viewer))
+    assert response.status_code == 200, response.content
+    return response.content
+
+
+def _move_end(officer: User, event: Event, end: datetime) -> None:
+    """Have an officer move the end of an event through the API, keeping its length."""
+    response = APIClient().patch(
+        f"/api/v1/events/{event.pk}/",
+        {"starts_at": (end - timedelta(hours=2)).isoformat(), "ends_at": end.isoformat()},
+        format="json",
+        **auth_header_for_user(officer),
+    )
+    assert response.status_code == 200, response.content
+    event.refresh_from_db()
+
+
+def _rated_event(staff: User, club: Organization, title: str) -> tuple[Event, list[User]]:
+    """Return an event that ended a day ago and the seven attendees who each rated it."""
+    event = _ended_event(staff, club, title)
+    people = _peers(7)
+    for index, person in enumerate(people):
+        _attend(staff, event, person)
+        save_feedback(person, event, rating=(index % 5) + 1, comment=f"Note {index}")
+    return event, people
 
 
 def test_a_checked_in_student_may_give_feedback_inside_the_window(
@@ -306,6 +357,74 @@ def test_results_appear_only_from_five_responses(
         assert summary["average"] is None
         assert summary["distribution"] is None
         assert summary["comments"] is None
+
+
+def test_managers_see_live_results_from_the_moment_the_event_ends(
+    staff: User,
+    club: Organization,
+    president: User,
+    learner: User,
+    clock: Callable[[datetime], None],
+) -> None:
+    event = _ended_event(staff, club, "Live results")
+    people = [*_peers(4), learner]
+    for person in people:
+        _attend(staff, event, person)
+
+    clock(event.ends_at - timedelta(microseconds=1))
+    for viewer in (president, staff):
+        with pytest.raises(ValidationError, match="once the event has ended"):
+            feedback_summary(viewer, event)
+
+    # From the end on, each answer shows at once. Fewer than five give their number only.
+    clock(event.ends_at)
+    for count, person in enumerate(people, start=1):
+        save_feedback(person, event, rating=2, comment=f"Note {count}")
+        assert json.loads(_summary_bytes(president, event)) == {
+            "response_count": count,
+            "minimum_shown": 5,
+            "average": 2.0 if count == 5 else None,
+            "distribution": {"1": 0, "2": 5, "3": 0, "4": 0, "5": 0} if count == 5 else None,
+            "comments": [f"Note {n}" for n in range(1, 6)] if count == 5 else None,
+        }
+
+    save_feedback(learner, event, rating=5, comment="Changed my mind")
+    for viewer in (president, staff):
+        assert "Changed my mind" in json.loads(_summary_bytes(viewer, event))["comments"]
+
+
+def test_moving_the_end_into_the_future_hides_the_results_until_it_has_passed(
+    staff: User, club: Organization, president: User, clock: Callable[[datetime], None]
+) -> None:
+    event, people = _rated_event(staff, club, "Not over after all")
+    before = _summary_bytes(president, event)
+
+    new_end = timezone.now() + timedelta(days=3)
+    _move_end(president, event, new_end)
+
+    for viewer in (president, staff):
+        refused = APIClient().get(_summary_url(event), **auth_header_for_user(viewer))
+        assert refused.status_code == 400
+        # Not even the number of answers is given away.
+        assert "response_count" not in refused.json()
+    # Nobody can answer either. The 14 days start again when the event has ended again.
+    assert feedback_status(people[0], event).can_give is False
+    clock(new_end)
+    assert _summary_bytes(president, event) == before
+    assert feedback_status(people[0], event).can_give is True
+    assert feedback_status(people[0], event).closes_at == new_end + timedelta(days=14)
+
+
+def test_moving_the_end_two_weeks_back_closes_feedback_and_keeps_the_results(
+    staff: User, club: Organization, president: User
+) -> None:
+    event, people = _rated_event(staff, club, "Closed early")
+    before = _summary_bytes(president, event)
+
+    _move_end(president, event, timezone.now() - timedelta(days=14))
+
+    assert feedback_status(people[0], event).can_give is False
+    assert _summary_bytes(president, event) == before
 
 
 def test_the_summary_is_anonymous_and_its_comments_are_sorted(

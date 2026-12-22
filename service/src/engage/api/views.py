@@ -4103,7 +4103,10 @@ class EventViewSet(ApiTokenReadMixin, viewsets.ModelViewSet):
     @extend_schema(responses=EventFeedbackSummarySerializer)
     @action(detail=True, methods=["get"], url_path="feedback-summary")
     def feedback_summary_view(self, request: Request, pk: str | None = None) -> Response:
-        """Return the anonymous feedback summary to the officers and staff who run the event.
+        """Return the feedback summary, without names, to the officers and staff of the event.
+
+        The results are live once the event has ended. Before that the request is refused, also
+        when the end of a past event was moved into the future.
 
         Args:
             request: The incoming HTTP request.

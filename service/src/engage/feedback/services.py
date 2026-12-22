@@ -32,6 +32,7 @@ RATING_MAX = 5
 _CLOSED_REFUSAL = "This account is closed. Erased or inactive users cannot send feedback."
 _WINDOW_REFUSAL = "Feedback is open for 14 days after the event, for people who checked in."
 _OFFICER_REFUSAL = "Officers of the hosting or co-hosting club cannot rate its events."
+_RESULTS_REFUSAL = "Feedback results appear once the event has ended."
 
 
 @dataclass(frozen=True)
@@ -234,13 +235,18 @@ def save_feedback(user: User, event: Event, *, rating: int, comment: str) -> Eve
 
 
 def feedback_summary(actor: User, event: Event) -> FeedbackSummary:
-    """Return the anonymous feedback summary for officers and staff of the event.
+    """Return the feedback summary, without names, for officers and staff of the event.
 
-    Results appear only once MIN_RESPONSES_SHOWN people have answered, so a few answers cannot be
-    traced back to one person. The payload never carries ids, names or timestamps. Only people
-    with a check-in that is not voided count, and officers of the hosting or a co-host club are
-    left out of every figure, so the officers who run the event cannot see their own ratings
-    counted in the results.
+    Nothing is shown before the event has ended. An officer may move the end, and moving it into
+    the future hides the results until the event has ended again.
+
+    Below MIN_RESPONSES_SHOWN answers only their number is given. That is a minimum and not a
+    guarantee: the results are live, so a manager who reads them before and after one person
+    answers can work out what that person sent. The payload never carries ids, names or timestamps.
+
+    Only people with a check-in that is not voided count, and officers of the hosting or a co-host
+    club are left out of every figure, so the officers who run the event cannot see their own
+    ratings counted in the results.
 
     Args:
         actor: The signed-in user asking. Must run the event.
@@ -251,9 +257,12 @@ def feedback_summary(actor: User, event: Event) -> FeedbackSummary:
 
     Raises:
         PermissionDenied: If the actor does not run the event.
+        ValidationError: If the event has not ended yet.
     """
     if not can_manage_event(actor, event):
         raise PermissionDenied("You cannot see feedback for this event.")
+    if timezone.now() < event.ends_at:
+        raise ValidationError(_RESULTS_REFUSAL)
     rows = (
         EventFeedback.objects.filter(event=event)
         .filter(Exists(_checked_in(event).filter(registration__user=OuterRef("user"))))

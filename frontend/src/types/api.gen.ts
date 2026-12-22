@@ -932,7 +932,10 @@ export interface paths {
       cookie?: never;
     };
     /**
-     * @description Return the anonymous feedback summary to the officers and staff who run the event.
+     * @description Return the feedback summary, without names, to the officers and staff of the event.
+     *
+     *     The results are live once the event has ended. Before that the request is refused, also
+     *     when the end of a past event was moved into the future.
      *
      *     Args:
      *         request: The incoming HTTP request.
