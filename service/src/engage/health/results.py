@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Literal
 
 from django.db import DatabaseError
+
+# Added to a page text that says less than the command line.
+MORE_DETAIL = "Run engage_doctor on the server for the details."
 
 Level = Literal["ok", "info", "warn", "fail"]
 
@@ -106,3 +110,24 @@ def exception_label(exc: Exception) -> str:
         return str(exc)
     reason = getattr(exc, "reason", None)
     return type(reason if isinstance(reason, BaseException) else exc).__name__
+
+
+def isolate(name: str, results: Iterator[CheckResult]) -> Iterator[CheckResult]:
+    """Yield what a check finds, and report an error inside it as one more finding.
+
+    A check that breaks is a problem of its own. It must not hide what the other checks found.
+
+    Args:
+        name: What is being checked, as the page and the command line name it.
+        results: The findings of the check.
+
+    Yields:
+        The findings, then one failure if the check stopped with an error.
+    """
+    try:
+        yield from results
+    except Exception as exc:
+        yield fail(
+            f"{name}: this check could not finish. {MORE_DETAIL}",
+            command=f"{name}: this check could not finish ({exception_label(exc)}).",
+        )

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from functools import partial
 
 from . import install_checks, lms_checks
-from .results import CheckResult, info
+from .results import CheckResult, info, isolate
 
 
 @dataclass(frozen=True)
@@ -127,6 +127,7 @@ def all_checks(*, network: bool) -> tuple[Check, ...]:
 def run_checks(*, network: bool) -> Iterator[tuple[Check, CheckResult]]:
     """Run every check and yield each finding as soon as it is known.
 
+    A check that stops with an error becomes one failure, and the others still run.
     When the database is down, the checks that read it are skipped, so an outage is one reported
     failure and not an error from the first query.
 
@@ -151,7 +152,7 @@ def run_checks(*, network: bool) -> Iterator[tuple[Check, CheckResult]]:
                     ),
                 )
             continue
-        for result in check.run():
+        for result in isolate(check.title, check.run()):
             if check.id == _DATABASE.id and result.level == "fail":
                 database_up = False
             yield check, result

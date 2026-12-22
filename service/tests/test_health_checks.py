@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import io
 import socket
 from collections.abc import Callable
 from typing import Any
 
 import pytest
+from django.core.management import call_command
+from django.core.management.base import CommandError
 
 from engage.health.lms_checks import check_lti_registrations, check_sign_in
 from engage.health.results import CheckResult
@@ -138,3 +141,33 @@ def test_no_request_is_sent_unless_network_checks_are_on(
     assert results
     assert not any(result.network for result in results)
     assert server.requests == []
+
+
+def test_one_broken_row_does_not_hide_the_other_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A check that raises becomes one failure without the text of the exception."""
+    monkeypatch.setenv("TEST_HEALTH_SECRET", "secret-value")
+    _provider(name="Broken", kind="canvas", base_url="https://canvas.example.edu")
+    _provider(name="Working")
+    read = LoginProvider.client_secret.fget  # type: ignore[attr-defined]
+
+    def client_secret(self: LoginProvider) -> str:
+        if self.name == "Broken":
+            raise RuntimeError("Authorization: Bearer secret-value")
+        return str(read(self))
+
+    def stop() -> Any:
+        raise ValueError("secret-value")
+
+    monkeypatch.setattr(LoginProvider, "client_secret", property(client_secret))
+    monkeypatch.setattr("engage.health.install_checks.key_problem", stop)
+    out = io.StringIO()
+
+    with pytest.raises(CommandError):
+        call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
+
+    lines = out.getvalue().splitlines()
+    assert "[FAIL] Encryption key: this check could not finish (ValueError)." in lines
+    assert "[FAIL] Login provider 'Broken': this check could not finish (RuntimeError)." in lines
+    assert any(line.startswith("[OK]   LoginProvider 'Working'") for line in lines)
+    assert any("SECURE_PROXY_SSL_HEADER" in line for line in lines)
+    assert "secret-value" not in out.getvalue()

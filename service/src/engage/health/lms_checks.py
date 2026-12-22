@@ -40,7 +40,7 @@ from engage.lti.services import PublicUrlNotConfiguredError
 from engage.secret_store import SecretStoreError, decrypt
 
 from .install_checks import tool_key_problem
-from .results import CheckResult, exception_label, fail, ok, warn
+from .results import MORE_DETAIL, CheckResult, exception_label, fail, isolate, ok, warn
 
 # A sync job is treated as repeatedly failing once it has been attempted this many times.
 REPEATED_FAILURE_ATTEMPTS = 3
@@ -68,7 +68,6 @@ _REFUSED_PROBES = {
     REASON_UNRESOLVABLE: "its host name does not resolve from the Engage server",
     REASON_URL: "its URL uses plain http:// or is not valid",
 }
-_MORE_DETAIL = "Run engage_doctor on the server for the details."
 
 
 @dataclass(frozen=True)
@@ -525,7 +524,9 @@ def check_sign_in(network: bool) -> Iterator[CheckResult]:
     if not sign_in_is_configured():
         yield warn("No enabled login providers or LTI tools are configured.")
     for provider in LoginProvider.objects.filter(enabled=True):
-        yield from _check_login_provider(provider, network=network)
+        yield from isolate(
+            f"Login provider '{provider.name}'", _check_login_provider(provider, network=network)
+        )
 
 
 def _lms_host(url: str) -> str:
@@ -644,7 +645,7 @@ def _probe_connector(connector: Connector) -> Iterator[CheckResult]:
         findings = get_adapter(connector).check()
     except Exception as exc:
         yield warn(
-            f"{name}: the test request to the LMS failed. {_MORE_DETAIL}",
+            f"{name}: the test request to the LMS failed. {MORE_DETAIL}",
             command=f"{name} upstream probe failed: {exception_label(exc)}",
             network=True,
         )
@@ -656,7 +657,7 @@ def _probe_connector(connector: Connector) -> Iterator[CheckResult]:
             "the test of this connector found a problem.",
         )
         yield warn(
-            f"{name}: {problem} {_MORE_DETAIL}",
+            f"{name}: {problem} {MORE_DETAIL}",
             command=f"{name} check finding: {finding}",
             network=True,
         )
@@ -775,7 +776,9 @@ def check_connectors(network: bool) -> Iterator[CheckResult]:
     for connector in Connector.objects.filter(enabled=True).select_related(
         "login_provider", "registration"
     ):
-        yield from _check_connector(connector, network=network)
+        yield from isolate(
+            f"Connector '{connector.name}'", _check_connector(connector, network=network)
+        )
 
 
 def _repeatedly_failing_jobs(connector: Connector) -> list[SyncJob]:
