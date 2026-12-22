@@ -2080,14 +2080,18 @@ def _refresh_linked_courses(
             pass
 
 
+# A sign-in rebuilds a course itself only up to this many people, because it reads the whole roster.
+SIGN_IN_REBUILD_LIMIT = 1000
+
+
 def _reconcile_linked_course(course_id: uuid.UUID) -> None:
     """Rebuild one course's memberships after a learner links, without an LMS fetch.
 
     Runs after the link commits, in its own transaction. The course row is locked with SKIP LOCKED,
     so a login never waits behind a sync that holds it. The reconcile is skipped, and the normal
     launch sync queued instead, when the row is busy, the connector is disabled, the course is
-    missing from the LMS, or the reconcile fails. A disabled connector's jobs wait unclaimed, so
-    the queued job does the same.
+    missing from the LMS or has more than SIGN_IN_REBUILD_LIMIT people, or the reconcile fails. A
+    disabled connector's jobs wait unclaimed, so the queued job does the same.
 
     Args:
         course_id: Primary key of the tracked course.
@@ -2104,6 +2108,7 @@ def _reconcile_linked_course(course_id: uuid.UUID) -> None:
                 course is not None
                 and course.connector.enabled
                 and course.status != Course.Status.MISSING
+                and course.enrollments.filter(is_active=True).count() <= SIGN_IN_REBUILD_LIMIT
             ):
                 reconcile_spaces(course)
                 return

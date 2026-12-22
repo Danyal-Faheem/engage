@@ -343,6 +343,28 @@ def test_a_student_already_in_the_mirror_does_not_wait_when_a_sync_is_due(
 
 
 @pytest.mark.django_db(transaction=True)
+def test_a_sign_in_leaves_a_large_course_to_the_sync(
+    client: Client, campus: Campus, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rebuilding thousands of memberships would hold up the sign-in, so the worker does it."""
+    monkeypatch.setattr("engage.connectors.services.SIGN_IN_REBUILD_LIMIT", 1)
+    _mirror(campus.course, STUDENT_ID)
+    _mirror(campus.course, "5555")
+    _set_synced(campus.course, datetime.timedelta(minutes=1))
+    campus.lms.enrol(STUDENT_ID, "5555")
+
+    _launch(client, campus, f"event:{campus.event.pk}")
+
+    assert _course_access(client) == "waiting"
+    assert _event_status(client, campus, campus.event.pk) == 404
+
+    _run_worker()
+
+    assert _course_access(client) is None
+    assert _event_status(client, campus, campus.event.pk) == 200
+
+
+@pytest.mark.django_db(transaction=True)
 def test_a_student_mirrored_by_lti_subject_does_not_wait(client: Client, campus: Campus) -> None:
     """A roster keyed by the LTI subject opens at once for a student with a provider account."""
     _use_nrps(campus)
