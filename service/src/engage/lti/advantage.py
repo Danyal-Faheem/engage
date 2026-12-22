@@ -338,6 +338,20 @@ def _validate_granted_scope(data: dict[str, Any], sorted_scopes: tuple[str, ...]
         )
 
 
+def _failure_text(err: GuardError) -> str:
+    """Describe a failed request for a job row, without the text of the exception.
+
+    Args:
+        err: The error of the guard.
+
+    Returns:
+        The reason, and the class of the transport error if there was one, such as
+        ``transport, SSLError``.
+    """
+    cause = err.__cause__
+    return err.reason if cause is None else f"{err.reason}, {type(cause).__name__}"
+
+
 @sensitive_variables("headers", "body", "url")
 def _send_manual_request(
     method: str,
@@ -386,7 +400,7 @@ def _send_manual_request(
             ) from None
         raise LTIAdvantageError(
             "service_request_failed",
-            detail=f"Outbound LTI service request failed ({err.reason}).",
+            detail=f"Outbound LTI service request failed ({_failure_text(err)}).",
         ) from None
     return response.status_code, dict(response.headers), response.body
 
@@ -459,9 +473,10 @@ def fetch_service_token(
                 timeout=TOKEN_TIMEOUT,
                 decode_content=True,
             )
-        except (GuardError, ResponseTooLarge):
+        except GuardError as err:
             raise LTIAdvantageTokenError(
-                "token_request_failed", detail="Token endpoint request failed."
+                "token_request_failed",
+                detail=f"Token endpoint request failed ({_failure_text(err)}).",
             ) from None
         status_code = guarded.status_code
         resp_body = guarded.body
@@ -598,9 +613,10 @@ def advantage_request(
                     "response_too_large",
                     detail="LTI service response exceeded maximum allowed size.",
                 ) from None
-            except GuardError:
+            except GuardError as err:
                 raise LTIAdvantageError(
-                    "service_request_failed", detail="LTI service request failed."
+                    "service_request_failed",
+                    detail=f"LTI service request failed ({_failure_text(err)}).",
                 ) from None
             return AdvantageResponse(
                 status_code=guarded.status_code,

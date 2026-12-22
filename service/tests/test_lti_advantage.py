@@ -1192,6 +1192,37 @@ def test_manual_platform_with_a_private_ca_needs_the_ca_bundle(
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("source", LTIRegistration.Source.values)
+def test_transport_failure_names_the_kind_of_error_and_not_its_text(
+    local_server: Callable[..., Any],
+    self_signed_cert: Callable[..., tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    settings: Any,
+    source: str,
+) -> None:
+    """An untrusted certificate looks different from a closed port in the grade job's row."""
+    settings.DEBUG = True
+    settings.ENGAGE_DR_ALLOW_PRIVATE_HOSTS = True
+    rotate_tool_key()
+    server = local_server(self_signed_cert("127.0.0.1"))
+    for port, kind in ((server.port, "SSLError"), (1, "NewConnectionError")):
+        site = f"https://127.0.0.1:{port}"
+        registration = _make_registration(
+            issuer=site, client_id=kind, auth_token_url=f"{site}/token", source=source
+        )
+        with pytest.raises(LTIAdvantageTokenError) as token_error:
+            fetch_service_token(registration, [AGS_LINEITEM_SCOPE])
+        with (
+            mock.patch("engage.lti.advantage.fetch_service_token", return_value="tok"),
+            pytest.raises(LTIAdvantageError) as error,
+        ):
+            _post_score(registration)
+        for failure in (token_error.value, error.value):
+            detail = _handle_advantage_exception(failure)[3]
+            assert detail.endswith(f"request failed (transport, {kind}).")
+
+
+@pytest.mark.django_db
 def test_manual_platform_may_be_private_but_never_link_local(
     monkeypatch: pytest.MonkeyPatch, settings: Any
 ) -> None:
