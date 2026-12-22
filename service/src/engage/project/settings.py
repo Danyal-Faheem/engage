@@ -463,8 +463,8 @@ ENGAGE_THROTTLE_AUTH_LOGIN: str = _validated_rate("ENGAGE_THROTTLE_AUTH_LOGIN", 
 ENGAGE_THROTTLE_AUTH_CALLBACK: str = _validated_rate("ENGAGE_THROTTLE_AUTH_CALLBACK", "60/min")
 ENGAGE_THROTTLE_SAML_ACS: str = _validated_rate("ENGAGE_THROTTLE_SAML_ACS", "60/min")
 ENGAGE_THROTTLE_CALENDAR_FEED: str = _validated_rate("ENGAGE_THROTTLE_CALENDAR_FEED", "60/min")
-# Counts only personal feed requests refused for their token, so working links behind a shared
-# campus address never use it up.
+# Counts only calendar feed and shared record requests refused for their token, so working links
+# behind a shared campus address never use it up.
 ENGAGE_THROTTLE_CALENDAR_FEED_ADDRESS: str = _validated_rate(
     "ENGAGE_THROTTLE_CALENDAR_FEED_ADDRESS", "600/min"
 )
@@ -547,7 +547,7 @@ REST_FRAMEWORK = {
         # Public API tokens: each token gets its own budget for read requests.
         "api_token": "120/minute",
         "calendar_feed": ENGAGE_THROTTLE_CALENDAR_FEED,
-        # The public record link uses the calendar feeds' budget, in a bucket of its own.
+        # Each shared record link gets the calendar links' rate, in a bucket of its own.
         "public_record": ENGAGE_THROTTLE_CALENDAR_FEED,
         "export": ENGAGE_THROTTLE_EXPORT,
         # Report CSV downloads have a budget of their own, so they never use up the personal export.

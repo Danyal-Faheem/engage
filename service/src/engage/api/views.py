@@ -700,6 +700,29 @@ class PublicCalendarFeedThrottle(CalendarFeedTokenThrottle):
         return self.cache_format % {"scope": self.scope, "ident": ident}
 
 
+def _count_bad_link(view: APIView, request: Request, scope: str) -> None:
+    """Count one request with a bad link token against its client address.
+
+    Requests with a working link never count here and are never refused for it. So nobody can stop
+    the other links behind a shared campus address by sending bad ones.
+
+    Args:
+        view: The view that refuses the token.
+        request: The incoming HTTP request.
+        scope: Which kind of link was bad. Each kind has a budget of its own.
+
+    Raises:
+        Throttled: When this address has used up its budget for bad links.
+    """
+    allowed, retry_after = check_rate_limit(
+        scope,
+        rate_limit_client_key(request._request),
+        settings.ENGAGE_THROTTLE_CALENDAR_FEED_ADDRESS,
+    )
+    if not allowed:
+        view.throttled(request, retry_after)
+
+
 class MyRecordView(APIView):
     """Return the signed-in student's own involvement record, grouped by term."""
 
@@ -832,14 +855,27 @@ class MyRecordShareRevokeView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-class PublicRecordThrottle(PublicCalendarFeedThrottle):
-    """Throttle the public record link per client IP, in a bucket of its own.
+class PublicRecordThrottle(CalendarFeedTokenThrottle):
+    """Throttle each working record link, whoever opens it.
 
-    The budget is ``ENGAGE_THROTTLE_CALENDAR_FEED``, the calendar feeds' budget, so guessing tokens
-    is slow from any one address. The bucket is separate, so the two do not share their budget.
+    The rate is ``ENGAGE_THROTTLE_CALENDAR_FEED``, as for calendar links. ``PublicRecordView`` runs
+    it only for a live link, so a made-up token never gets a budget, or a cache row, of its own.
     """
 
     scope = "public_record"
+
+    def get_cache_key(self, request: Request, view: Any) -> str | None:
+        """Build the cache key from the SHA-256 of the token in the link's path.
+
+        Args:
+            request: The incoming HTTP request.
+            view: The view being throttled, whose ``token`` comes from the URL.
+
+        Returns:
+            The cache key for this link's bucket.
+        """
+        ident = f"token:{hashlib.sha256(view.kwargs['token'].encode('utf-8')).hexdigest()}"
+        return self.cache_format % {"scope": self.scope, "ident": ident}
 
 
 class PublicRecordView(APIView):
@@ -848,7 +884,8 @@ class PublicRecordView(APIView):
     # The link is the only credential, so no session is read and no CSRF check applies.
     authentication_classes = []
     permission_classes = [AllowAny]
-    throttle_classes = [PublicRecordThrottle]
+    # ``get`` applies the limits, because which one counts depends on whether the link is live.
+    throttle_classes = []
 
     @extend_schema(
         auth=[],
@@ -869,11 +906,18 @@ class PublicRecordView(APIView):
 
         Returns:
             The record with the day the link stops working, or a 404.
+
+        Raises:
+            Throttled: When this link, or this address's budget for bad links, is used up.
         """
         share = live_record_share_for_token(token)
         if share is None:
+            _count_bad_link(self, request, "public_record_address")
             response = Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
         else:
+            throttle = PublicRecordThrottle()
+            if not throttle.allow_request(request, self):
+                self.throttled(request, throttle.wait() or 0.0)
             record_data = build_involvement_record(
                 share.user, include_unlisted=share.include_unlisted
             )
@@ -975,9 +1019,6 @@ class UserCalendarFeedView(APIView):
     def _refuse_token(self, request: Request, detail: str) -> Response:
         """Answer 401 for a missing, unknown or revoked token, counted per client address.
 
-        Requests with a working link never count here and are never refused for it. So nobody can
-        stop the other calendars behind a shared campus address by sending bad links.
-
         Args:
             request: The incoming HTTP request.
             detail: Why the token was refused.
@@ -988,13 +1029,7 @@ class UserCalendarFeedView(APIView):
         Raises:
             Throttled: When this address has used up its budget for bad links.
         """
-        allowed, retry_after = check_rate_limit(
-            "calendar_feed_address",
-            rate_limit_client_key(request._request),
-            settings.ENGAGE_THROTTLE_CALENDAR_FEED_ADDRESS,
-        )
-        if not allowed:
-            self.throttled(request, retry_after)
+        _count_bad_link(self, request, "calendar_feed_address")
         return Response({"detail": detail}, status=status.HTTP_401_UNAUTHORIZED)
 
 

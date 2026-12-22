@@ -2745,6 +2745,9 @@ export interface paths {
      *
      *     Returns:
      *         The record with the day the link stops working, or a 404.
+     *
+     *     Raises:
+     *         Throttled: When this link, or this address's budget for bad links, is used up.
      */
     get: operations["record_retrieve"];
     put?: never;
