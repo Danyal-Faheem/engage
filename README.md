@@ -300,7 +300,6 @@ Engage v0.3.1 is the latest stable release. The [CHANGELOG](CHANGELOG.md) lists 
 
 - Not yet verified: a remote HTTPS Open edX install, Canvas Dynamic Registration and Deep Linking, an institutional SAML or OIDC identity provider in staging, and HTTPS Moodle Deep Linking.
 - Brightspace Dynamic Registration is untested.
-- Course-space reports are available through the API only. There is no screen for them.
 - Manual screen-reader audits (VoiceOver, NVDA and JAWS) are still in progress. Automated accessibility checks run on every change.
 
 ## License
