@@ -124,25 +124,47 @@ def test_xlsx_reads_the_first_visible_sheet_and_not_the_active_one() -> None:
     assert _read(_book(["wrong"], ["x"], change=change)).headers == ["id"]
 
 
-def test_merged_cells_give_their_value_to_the_first_row_only() -> None:
-    sheet = _read(
-        _book(
-            ["club", "name"],
-            ["c-1", "A"],
-            [None, "B"],
-            change=lambda book: book.active.merge_cells("A2:A3"),
-        )
-    )
+def test_merged_cells_are_refused_on_the_sheet_that_is_read() -> None:
+    """Only the first of them has the value, so the other rows would say nothing."""
 
-    assert sheet.rows == [(2, ["c-1", "A"]), (3, [None, "B"])]
+    def merge(book: Workbook) -> None:
+        book.active.merge_cells("A2:A3")
+
+    def merge_elsewhere(book: Workbook) -> None:
+        book.create_sheet("Notes").merge_cells("A1:B1")
+
+    rows = ["club", "name"], ["c-1", "A"], [None, "B"]
+    with pytest.raises(ImportFileError, match="merged cells"):
+        _read(_book(*rows, change=merge))
+    assert _read(_book(*rows, change=merge_elsewhere)).rows == [
+        (2, ["c-1", "A"]),
+        (3, [None, "B"]),
+    ]
 
 
 def test_a_formula_gives_its_saved_result_and_never_its_text() -> None:
     unsaved = _book(["id", "name"], ["1", '=HYPERLINK("http://x","y")'])
     saved = _patched(unsaved, SHEET, b"<v></v>", b"<v>42</v>")
 
-    assert _read(unsaved).rows == [(2, ["1"])]
     assert _read(saved).rows == [(2, ["1", 42])]
+
+
+def test_a_formula_without_a_saved_result_is_refused_on_the_sheet_that_is_read() -> None:
+    """A leave date that nobody sees would keep someone in the club."""
+
+    def add_elsewhere(book: Workbook) -> None:
+        book.create_sheet("Notes").append(["=1+1"])
+
+    row = ["1", '=IF(A2="","",A2)']
+    unsaved = _book(["id", "name"], row)
+    with pytest.raises(ImportFileError, match="formula without a saved result"):
+        _read(unsaved)
+    with pytest.raises(ImportFileError, match="formula without a saved result"):
+        _read(_patched(unsaved, SHEET, b"<v></v>", b""))
+    assert _read(_book(["id"], ["1"], change=add_elsewhere)).rows == [(2, ["1"])]
+    # A spreadsheet marks the result as text, and here that text is empty.
+    empty = _patched(unsaved, SHEET, b'<c r="B2">', b'<c r="B2" t="str">')
+    assert _read(empty).rows == [(2, ["1"])]
 
 
 def test_a_spreadsheet_error_is_not_text() -> None:
