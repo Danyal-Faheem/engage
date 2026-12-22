@@ -52,6 +52,7 @@ REASON_TRANSPORT = "transport"
 REASON_REDIRECT = "redirect"
 REASON_TOO_LARGE = "too_large"
 REASON_ENCODING = "encoding"
+REASON_HEADER = "header"
 
 
 class ResponseTooLarge(Exception):  # noqa: N818
@@ -725,8 +726,9 @@ def guarded_request(
         max_bytes is returned empty.
 
     Raises:
-        GuardError: If the URL or address is refused, the host cannot be reached, the server
-            answers with a redirect or an encoded body, or a successful body is over max_bytes.
+        GuardError: If the URL or address is refused, a header cannot be sent, the host cannot be
+            reached, the server answers with a redirect or an encoded body, or a successful body
+            is over max_bytes.
     """
     target = parse_target(url, allow_http=allow_http)
     addresses = resolve_pinned(target.host, target.port, allow_private=allow_private)
@@ -774,6 +776,11 @@ def guarded_request(
                 last_error = err
                 if not _is_connect_failure(err) or deadline.expired:
                     break
+            except ValueError:
+                # http.client refuses a header value with a line break and puts the whole value,
+                # so also a credential, in its message. Nothing has been sent at that point.
+                reason = REASON_HEADER if response is None else REASON_TRANSPORT
+                raise GuardError(reason) from None
             finally:
                 if response is not None:
                     response.release_conn()

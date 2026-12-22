@@ -6,6 +6,7 @@ import socket
 import ssl
 import threading
 import time
+import traceback
 from collections.abc import Callable, Iterator
 from typing import Any
 from unittest import mock
@@ -792,6 +793,28 @@ def test_post_sends_the_body_and_only_the_headers_it_was_given(
     assert first.headers["content-type"] == "application/json"
     assert "authorization" not in first.headers
     assert second.headers["authorization"] == "Bearer t0k"
+
+
+@pytest.mark.parametrize(
+    "credential", ["s3cret-0042\n", "s3cret-0042\r\nX: y", "s3cret-0042\u201d"]
+)
+def test_a_header_that_cannot_be_sent_is_refused_without_its_text(
+    local_server: Callable[..., Any], credential: str
+) -> None:
+    """A credential with a line break or a stray character never reaches the error text."""
+    server = local_server()
+    with pytest.raises(GuardError) as error:
+        guarded_request(
+            "GET",
+            f"http://127.0.0.1:{server.port}/x",
+            max_bytes=100,
+            headers={"Authorization": f"JWT {credential}"},
+            allow_http=True,
+            allow_private=True,
+        )
+    assert error.value.reason == http_guard.REASON_HEADER
+    assert "s3cret" not in "".join(traceback.format_exception(error.value))
+    assert server.requests == []
 
 
 def test_proxy_environment_is_ignored(

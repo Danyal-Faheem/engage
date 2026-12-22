@@ -59,6 +59,22 @@ PLACEHOLDER_PUBLIC_BASE_URL = "http://testserver"
 FILE_BASED_CACHE_BACKEND = "django.core.cache.backends.filebased.FileBasedCache"
 
 
+def _exception_label(exc: Exception) -> str:
+    """Describe an unexpected exception without its text, which can hold a request header.
+
+    Args:
+        exc: The exception.
+
+    Returns:
+        The text of a database error, which names the server and the role. For anything else the
+        class name, taken from the cause when urllib wrapped one (``ConnectionRefusedError``).
+    """
+    if isinstance(exc, DatabaseError):
+        return str(exc)
+    reason = getattr(exc, "reason", None)
+    return type(reason if isinstance(reason, BaseException) else exc).__name__
+
+
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Return a 3xx response to the caller instead of following it.
 
@@ -210,7 +226,7 @@ class Command(BaseCommand):
         try:
             connection.ensure_connection()
         except Exception as exc:
-            self._fail(f"Database connectivity failed: {exc}")
+            self._fail(f"Database connectivity failed: {_exception_label(exc)}")
             return False
 
         if connection.vendor == "postgresql":
@@ -223,7 +239,7 @@ class Command(BaseCommand):
                 else:
                     self._ok("Database connected with least-privilege role.")
             except Exception as exc:
-                self._warn(f"Could not verify PostgreSQL superuser status: {exc}")
+                self._warn(f"Could not verify PostgreSQL superuser status: {_exception_label(exc)}")
         else:
             self._ok(f"Database connected ({connection.vendor}).")
         return True
@@ -245,7 +261,7 @@ class Command(BaseCommand):
             else:
                 self._ok("All database migrations are applied.")
         except Exception as exc:
-            self._fail(f"Migration check failed: {exc}")
+            self._fail(f"Migration check failed: {_exception_label(exc)}")
 
     def check_staticfiles(self) -> None:
         """Validate staticfiles directory and manifest in production."""
@@ -306,7 +322,7 @@ class Command(BaseCommand):
                 else:
                     self._warn(f"{label} returned HTTP {code} at {url}.")
         except Exception as exc:
-            self._warn(f"{label} unreachable at {url} ({exc}).")
+            self._warn(f"{label} unreachable at {url} ({_exception_label(exc)}).")
 
     def _check_stored_secret(
         self, label: str, env_name: str, source: str, secret: str, stored: str = ""
@@ -664,7 +680,10 @@ class Command(BaseCommand):
                     else:
                         self._ok(f"Connector '{connector.name}' upstream probe passed.")
                 except Exception as exc:
-                    self._warn(f"Connector '{connector.name}' upstream probe failed: {exc}")
+                    self._warn(
+                        f"Connector '{connector.name}' upstream probe failed: "
+                        f"{_exception_label(exc)}"
+                    )
 
             now = timezone.now()
             threshold = 2 * connector.sync_interval
@@ -807,7 +826,7 @@ class Command(BaseCommand):
         try:
             status = database_cache_status()
         except Exception as exc:
-            self._fail(f"DatabaseCache table check failed: {exc}")
+            self._fail(f"DatabaseCache table check failed: {_exception_label(exc)}")
             return
         if status is None:
             return

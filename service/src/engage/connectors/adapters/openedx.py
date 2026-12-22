@@ -823,7 +823,9 @@ class OpenEdxConnectorAdapter(ConnectorAdapter):
                 )
                 return findings
             except Exception as err:
-                findings.append(f"OAuth2 authentication failed ({token_type}): {err}")
+                findings.append(
+                    f"OAuth2 authentication failed ({token_type}): {type(err).__name__}"
+                )
                 return findings
 
         # 2. Check API endpoint reachability
@@ -832,7 +834,7 @@ class OpenEdxConnectorAdapter(ConnectorAdapter):
         except ConnectorHttpError as err:
             findings.append(f"Courses API check failed: [{err.error_code}] {err.message}")
         except Exception as err:
-            findings.append(f"Courses API check failed: {err}")
+            findings.append(f"Courses API check failed: {type(err).__name__}")
 
         # 3. Prove the enrolment permission: the staff credential is refused without it (403)
         course_id = (
@@ -849,7 +851,7 @@ class OpenEdxConnectorAdapter(ConnectorAdapter):
             except ConnectorHttpError as err:
                 findings.append(f"Enrollments API check failed: [{err.error_code}] {err.message}")
             except Exception as err:
-                findings.append(f"Enrollments API check failed: {err}")
+                findings.append(f"Enrollments API check failed: {type(err).__name__}")
 
         return findings
 

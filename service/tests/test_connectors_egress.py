@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import dataclasses
+import io
 import json
+import logging
 import re
 import socket
 from collections.abc import Callable
@@ -12,6 +14,8 @@ from unittest import mock
 
 import pytest
 from django.core.cache import cache
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.utils import timezone
 
 from engage import http_guard
@@ -399,3 +403,86 @@ def test_username_lookups_stay_under_the_url_limit(
     lookups = [request.path for request in server.requests if "username=" in request.path]
     assert len(lookups) > 3
     assert all(len(internal + path) < MAX_URL_LENGTH for path in lookups)
+
+
+@pytest.mark.parametrize("kind", [Connector.Kind.CANVAS, Connector.Kind.OPENEDX])
+def test_malformed_secret_never_reaches_the_doctor_the_log_or_the_job(
+    kind: str,
+    make_connector: MakeConnector,
+    local_server: Callable[..., LocalServer],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A secret, or a token from the LMS, that ends in a line break is reported by its fault."""
+    server = local_server()
+    issued = {"access_token": "SENSITIVE-0042\r\n", "token_type": "JWT", "expires_in": 3600}
+    server.responder = lambda _request: StubResponse(200, body=json.dumps(issued).encode())
+    if kind == Connector.Kind.CANVAS:
+        monkeypatch.setenv("TEST_EGRESS_SECRET", "SENSITIVE-0042\n")
+    connector = make_connector(kind, "https://lms.example.edu", f"http://127.0.0.1:{server.port}")
+    if kind == Connector.Kind.OPENEDX:
+        # The bearer token comes first in the check, and this LMS only issues JWTs.
+        monkeypatch.setattr(
+            "engage.connectors.adapters.openedx.OpenEdxConnectorAdapter.get_token",
+            lambda _self, _token_type: (issued["access_token"], 3600),
+        )
+    course = Course.objects.create(connector=connector, external_id="2", title="Intro")
+    now = timezone.now()
+    job = SyncJob.objects.create(
+        connector=connector,
+        course=course,
+        status=SyncJob.Status.RUNNING,
+        claimed_at=now,
+        not_before=now,
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        sync_course(job)
+        output = io.StringIO()
+        try:
+            call_command("engage_doctor", stdout=output, stderr=output)
+        except CommandError:
+            pass  # this test database has other findings
+
+    job.refresh_from_db()
+    assert job.error_code == "auth_failed"
+    assert job.error_detail.startswith("The connector's secret, or the token the LMS issued")
+    assert "line break" in output.getvalue()
+    logged = "".join(logging.Formatter().format(record) for record in caplog.records)
+    assert "SENSITIVE" not in f"{job.error_detail}{output.getvalue()}{logged}"
+
+
+@pytest.mark.django_db
+def test_doctor_names_an_unexpected_exception_without_its_text(
+    make_connector: MakeConnector,
+) -> None:
+    """The text of an exception nobody planned for can hold a secret, so only its class shows."""
+    make_connector(Connector.Kind.CANVAS, "https://lms.example.edu")
+    output = io.StringIO()
+    failure = RuntimeError("header b'Bearer SENSITIVE-0042'")
+    with mock.patch(
+        "engage.connectors.adapters.canvas.CanvasConnectorAdapter.check", side_effect=failure
+    ):
+        try:
+            call_command("engage_doctor", stdout=output, stderr=output)
+        except CommandError:
+            pass  # this test database has other findings
+    assert "upstream probe failed: RuntimeError" in output.getvalue()
+    assert "SENSITIVE" not in output.getvalue()
+
+
+@pytest.mark.django_db
+def test_open_edx_check_names_an_unexpected_exception_without_its_text(
+    make_connector: MakeConnector,
+) -> None:
+    """The Open edX check reports the class of an exception nobody planned for."""
+    adapter = get_adapter(make_connector(Connector.Kind.OPENEDX, "https://lms.example.edu"))
+    failure = RuntimeError("header b'JWT SENSITIVE-0042'")
+    client = "engage.connectors.http.ConnectorHttpClient"
+    with mock.patch(f"{client}.get_access_token", side_effect=failure):
+        assert adapter.check() == ["OAuth2 authentication failed (bearer): RuntimeError"]
+    with (
+        mock.patch(f"{client}.get_access_token", return_value="t"),
+        mock.patch(f"{client}.get", side_effect=failure),
+    ):
+        assert adapter.check() == ["Courses API check failed: RuntimeError"]

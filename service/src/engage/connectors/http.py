@@ -22,6 +22,7 @@ from engage.connectors.models import Connector
 from engage.http_guard import (
     DEFAULT_CONNECT_TIMEOUT,
     REASON_ENCODING,
+    REASON_HEADER,
     REASON_HOST_REFUSED,
     REASON_REDIRECT,
     REASON_TOO_LARGE,
@@ -77,6 +78,11 @@ _GUARD_FAILURES: dict[str, tuple[str, str]] = {
         "forbidden",
         "The LMS URL is not usable. Check the base URL and the internal URL on this connector: "
         "no user name or password, and no dot at the end of the host name.",
+    ),
+    REASON_HEADER: (
+        "auth_failed",
+        "The connector's secret, or the token the LMS issued, contains a line break or another "
+        "character that is not allowed. Set the secret again without it.",
     ),
     REASON_REDIRECT: (
         "upstream_error",
