@@ -902,6 +902,7 @@ class ConnectorHttpClient:
                     token_type,
                 )
                 refreshed_token = True
+                attempt -= 1  # a new token is no retry, so it uses up none of them
                 self.invalidate_token_cache(token_type)
                 new_token = self.get_access_token(token_type, effective_fetcher)
                 req_headers["Authorization"] = _authorization_header(token_type, new_token)

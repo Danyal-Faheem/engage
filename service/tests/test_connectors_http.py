@@ -461,6 +461,56 @@ def test_401_repeated_failure_raises_auth_failed(connector: Connector, allowlist
     assert exc_info.value.status_code == 401
 
 
+@pytest.mark.parametrize(
+    ("method", "statuses", "max_attempts", "sent", "error"),
+    [
+        # A caller that allows one attempt still gets the retry with the new token.
+        ("GET", [401, 200], 1, 2, None),
+        ("GET", [401, 401, 200], 1, 2, "auth_failed"),
+        # A lasting 401 ends after one new token, however many attempts are left.
+        ("GET", [401, 401, 200], 3, 2, "auth_failed"),
+        # The retries of a sync still end: one request more than its three attempts at most.
+        ("GET", [401, 503, 503, 503, 200], 3, 4, "upstream_error"),
+        ("GET", [503, 503, 401, 200], 3, 4, None),
+        # What the LMS accepted is never sent again.
+        ("POST", [200, 200], 3, 1, None),
+        ("POST", [401, 200, 200], 3, 2, None),
+        ("POST", [401, 200, 200], 1, 2, None),
+    ],
+)
+def test_a_new_token_after_a_401_costs_no_attempt(
+    method: str,
+    statuses: list[int],
+    max_attempts: int,
+    sent: int,
+    error: str | None,
+    connector: Connector,
+) -> None:
+    """One refused token is replaced once, and the failures after it are retried as usual."""
+    cache.clear()
+    session = MagicMock(spec=requests.Session)
+    session.request.side_effect = [make_mock_response(status) for status in statuses]
+    fetch_token = MagicMock(side_effect=[("old", 3600), ("new", 3600)])
+    client = ConnectorHttpClient(
+        connector,
+        [(method, re.compile(r"^/api/thing$"))],
+        token_fetcher=fetch_token,
+        session=session,
+        max_attempts=max_attempts,
+        backoff_factor=0,
+    )
+
+    if error is None:
+        assert client.request(method, "/api/thing").status_code == 200
+    else:
+        with pytest.raises(ConnectorHttpError) as exc_info:
+            client.request(method, "/api/thing")
+        assert exc_info.value.error_code == error
+
+    assert session.request.call_count == sent
+    assert fetch_token.call_count == (2 if 401 in statuses else 1)
+
+
 def test_redaction_in_logs_and_exceptions(
     connector: Connector,
     allowlist: Any,
