@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import socket
 from collections.abc import Callable
@@ -9,6 +10,7 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from cryptography.fernet import Fernet
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.utils import timezone
@@ -21,6 +23,7 @@ from engage.health.lms_checks import (
     check_sign_in,
 )
 from engage.health.results import CheckResult
+from engage.identity.adapters import OAuthExchangeError, get_adapter
 from engage.identity.models import LoginProvider
 from engage.lti.models import (
     AgsScoreJob,
@@ -30,6 +33,7 @@ from engage.lti.models import (
     LTIRegistration,
 )
 from engage.organizations.models import Organization
+from engage.secret_store import encrypt
 from local_server import LocalServer, StubResponse
 
 pytestmark = pytest.mark.django_db
@@ -96,6 +100,65 @@ def test_a_probe_never_connects_where_sign_in_would_not(
     assert result.level == "warn"
     assert reason in result.page
     assert reason in result.command
+
+
+@pytest.mark.parametrize("stored", [False, True], ids=["env secret", "stored secret"])
+@pytest.mark.parametrize("kind", ["openedx", "moodle", "moodle_core", "canvas"])
+def test_a_probe_reaches_a_private_lms_when_sign_in_does(
+    kind: str,
+    stored: bool,
+    settings: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    local_server: Callable[..., LocalServer],
+) -> None:
+    """A sign-in that works must not be reported as unreachable, nor a refused one as fine."""
+    settings.DEBUG = False
+    settings.ENGAGE_SECRETS_KEY = Fernet.generate_key().decode()
+    monkeypatch.setenv("TEST_HEALTH_SECRET", "a-secret")
+    server = local_server()
+    server.responder = lambda _request: StubResponse(200, body=b"{}")
+    provider = _provider(
+        kind=kind,
+        base_url=f"http://127.0.0.1:{server.port}",
+        client_secret_encrypted=encrypt("a-secret") if stored else "",
+    )
+    with contextlib.suppress(OAuthExchangeError):
+        get_adapter(provider).exchange("code", "verifier", "https://engage.example.edu/callback")
+    sign_in_reaches_it = bool(server.requests)
+    server.requests.clear()
+
+    result = _probe_of(check_sign_in(network=True))
+
+    assert (result.level == "ok") is sign_in_reaches_it is bool(server.requests)
+    assert sign_in_reaches_it is (kind != "openedx" and not stored)
+
+
+def test_a_sign_in_through_a_proxy_is_not_called_unreachable(
+    settings: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The guard ignores proxies, so a probe says nothing about a sign-in that uses one."""
+    settings.DEBUG = False
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.edu:3128")
+    provider = _provider(kind="moodle", base_url="https://127.0.0.1")
+
+    result = _probe_of(check_sign_in(network=True))
+    assert (result.level, "through the proxy" in result.page) == ("info", True)
+
+    provider.kind = "openedx"  # its sign-in is guarded, so it ignores the proxy too
+    provider.save()
+    assert _probe_of(check_sign_in(network=True)).level == "warn"
+
+
+@pytest.mark.parametrize("kind", ["openedx", "moodle", "moodle_core", "canvas"])
+@pytest.mark.parametrize("field", ["base_url", "internal_base_url"])
+def test_a_probe_never_reaches_a_cloud_metadata_address(kind: str, field: str) -> None:
+    """Also where sign-in itself runs without the guard."""
+    _provider(kind=kind, **{field: "http://169.254.169.254"})
+
+    result = _probe_of(check_sign_in(network=True))
+
+    assert result.level == "warn"
+    assert "169.254" not in result.page
 
 
 def test_a_key_set_that_staff_typed_may_be_private_and_one_from_the_platform_may_not(

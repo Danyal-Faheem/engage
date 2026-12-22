@@ -473,7 +473,7 @@ def network(install: Install) -> None:
         internal_base_url="http://127.0.0.1:1",
         client_secret_env="LOGIN_SECRET",
     )
-    # Without an internal URL, sign-in refuses these addresses because they are private.
+    # Without an internal URL, sign-in reaches a private address here, and OIDC refuses it.
     _provider(74, "canvas", "Private", base_url=f"{internal}/200", client_secret_env="LOGIN_SECRET")
     _provider(
         75,

@@ -33,7 +33,7 @@ from engage.http_guard import (
     guarded_request,
     parse_target,
 )
-from engage.identity.adapters import get_adapter as get_login_adapter
+from engage.identity.adapters import sign_in_is_guarded
 from engage.identity.models import LoginProvider, SAMLProviderConfig, is_loopback_host
 from engage.identity.saml import build_sp_urls
 from engage.lti.models import AgsScoreJob, LTIRegistration
@@ -41,7 +41,7 @@ from engage.lti.services import PublicUrlNotConfiguredError
 from engage.secret_store import SecretStoreError, decrypt
 
 from .install_checks import tool_key_problem
-from .results import MORE_DETAIL, CheckResult, exception_label, fail, isolate, ok, warn
+from .results import MORE_DETAIL, CheckResult, exception_label, fail, info, isolate, ok, warn
 
 # A sync job is treated as repeatedly failing once it has been attempted this many times.
 REPEATED_FAILURE_ATTEMPTS = 3
@@ -478,8 +478,9 @@ def _check_login_provider(provider: LoginProvider, *, network: bool) -> Iterator
         yield from _check_saml_provider(provider, subject)
         return
 
+    guarded = True
     try:
-        get_login_adapter(provider)
+        guarded = sign_in_is_guarded(provider)
     except ValueError:
         problem = "has an unsupported login provider kind."
         yield fail(f"{name} {problem}", command=f"LoginProvider '{provider.name}' {problem}")
@@ -497,15 +498,27 @@ def _check_login_provider(provider: LoginProvider, *, network: bool) -> Iterator
         provider.client_secret_encrypted,
     )
     probe_url = provider.internal_base_url or provider.base_url
-    if network and probe_url:
-        yield _probe(
-            probe_url,
-            Subject(
-                f"The LMS of login provider '{provider.name}'",
-                f"LoginProvider '{provider.name}' endpoint",
-            ),
-            egress_policy_for(probe_url, internal_base_url=provider.internal_base_url),
+    if not (network and probe_url):
+        return
+    if not guarded and select_proxy(probe_url, get_environ_proxies(probe_url)):
+        yield info(
+            f"Login provider '{provider.name}': sign-in reaches the LMS through the proxy of this "
+            "server, which this check does not use. Sign in once to test it.",
+            network=True,
         )
+        return
+    yield _probe(
+        probe_url,
+        Subject(
+            f"The LMS of login provider '{provider.name}'",
+            f"LoginProvider '{provider.name}' endpoint",
+        ),
+        # Without the guard, sign-in reaches any address. The guard still keeps this probe away
+        # from link-local ones, such as cloud metadata.
+        egress_policy_for(probe_url, internal_base_url=provider.internal_base_url)
+        if guarded
+        else EgressPolicy(allow_private=True, allow_http=True),
+    )
 
 
 def sign_in_is_configured() -> bool:

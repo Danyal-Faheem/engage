@@ -17,7 +17,7 @@ Running Engage operational doctor diagnostics...
 [OK]   LoginProvider 'Down' (00000000-0000-0000-0000-000000000046): secret found in environment 'LOGIN_SECRET'.
 [WARN] LoginProvider 'Down' endpoint unreachable at http://127.0.0.1:1 (ConnectionRefusedError).
 [OK]   LoginProvider 'Private' (00000000-0000-0000-0000-00000000004a): secret found in environment 'LOGIN_SECRET'.
-[WARN] LoginProvider 'Private' endpoint unreachable at http://127.0.0.1:<port>/200 (its URL uses plain http:// or is not valid).
+[OK]   LoginProvider 'Private' endpoint reachable (http://127.0.0.1:<port>/200) [status 200].
 [OK]   LoginProvider 'Private OIDC' (00000000-0000-0000-0000-00000000004b): secret found in environment 'LOGIN_SECRET'.
 [WARN] LoginProvider 'Private OIDC' OIDC discovery unreachable at http://127.0.0.1:<port>/200/.well-known/openid-configuration (its URL uses plain http:// or is not valid).
 [OK]   LTIRegistration 'https://jwks200.example.edu (engage-tool)' JWKS endpoint reachable (http://127.0.0.1:<port>/200/jwks?format=json) [status 200].
@@ -40,5 +40,5 @@ Running Engage operational doctor diagnostics...
 [OK]   LTI Dynamic Registration will register https://engage.example.edu/lti/ URLs.
 [OK]   SECURE_PROXY_SSL_HEADER is configured.
 
-Doctor diagnostics complete: 30 passed, 8 warnings, 0 failures.
+Doctor diagnostics complete: 31 passed, 7 warnings, 0 failures.
 exit code 1
