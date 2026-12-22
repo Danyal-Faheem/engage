@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
 
 import pytest
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError, connection
+from django.db import IntegrityError, connection, transaction
 from django.db.models import QuerySet
 from django.utils import timezone
 
@@ -441,6 +442,37 @@ _race_guarantee = pytest.mark.skipif(
     connection.vendor != "postgresql",
     reason="needs two connections at the same time, so PostgreSQL only",
 )
+
+
+@_race_guarantee
+@pytest.mark.django_db(transaction=True)
+def test_an_account_that_was_joined_in_the_meantime_is_not_kept_locked(
+    provider: LoginProvider,
+    race: Callable[..., list[BaseException | None]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second lock, on the account it was joined to, could be in the wrong order."""
+    old, present = (User.objects.create_user(display_name=name) for name in ("Old", "Present"))
+    ProviderAccount.objects.create(provider=provider, external_user_id="sub-1", user=old)
+    locked = QuerySet.select_for_update
+    joined = threading.Event()
+
+    def join_first(rows: QuerySet[Any], *args: Any, **kwargs: Any) -> QuerySet[Any]:
+        if not joined.is_set():
+            joined.set()
+            assert race(lambda: ProviderAccount.objects.update(user=present)) == [None]
+        return locked(rows, *args, **kwargs)
+
+    monkeypatch.setattr(QuerySet, "select_for_update", join_first)
+    with transaction.atomic():
+        found, is_new = create_imported_account(
+            display_name="KHAN S", subject="sub-1", provider=provider
+        )
+        assert (found, is_new) == (present, False)
+        free = race(
+            transaction.atomic(lambda: User.objects.select_for_update(nowait=True).get(pk=old.pk))
+        )
+    assert free == [None]
 
 
 @_race_guarantee

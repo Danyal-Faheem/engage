@@ -120,13 +120,20 @@ def _locked_owner(
         identities: A query that matches at most one identity.
 
     Returns:
-        The locked account, or None when nobody has the identity.
+        The locked account, or None when nobody has the identity, or it has moved just now. No
+        account is locked then.
     """
     user_id = identities.values_list("user_id", flat=True).first()
     if user_id is None:
         return None
-    user = User.objects.select_for_update(no_key=True).get(pk=user_id)
-    return user if identities.filter(user=user).exists() else None
+    with transaction.atomic():
+        user = User.objects.select_for_update(no_key=True).get(pk=user_id)
+        if identities.filter(user=user).exists():
+            return user
+        # The caller locks the present owner next. A join holds both accounts, in primary-key
+        # order, so nobody may wait for one of them with the other one locked.
+        transaction.set_rollback(True)
+    return None
 
 
 @transaction.atomic
