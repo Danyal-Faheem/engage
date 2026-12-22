@@ -132,8 +132,8 @@ export const ClubReportsPage: React.FC = () => {
       <header className="space-y-1">
         <h1 className="text-title text-text">Reports for {org.name}</h1>
         <p className="text-body text-muted">
-          Activity for complete days. Co-hosted events count for the club that runs them. Counts of
-          1 to 4 show as &lt;5.
+          Activity for complete days. Co-hosted events count for the club that runs them. Counts are
+          exact, because you can already see your members.
         </p>
       </header>
 

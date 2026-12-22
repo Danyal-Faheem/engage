@@ -83,4 +83,14 @@ describe("ClubReportsPage", () => {
     expect(table).toHaveTextContent("Week starting");
     expect(table).not.toHaveTextContent("Day");
   });
+
+  it("says that a club's counts are exact, small ones included", async () => {
+    stubApi(CLUB);
+    openReport();
+
+    expect(await screen.findByText(/Counts are exact/)).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent("<5");
+    // RSVPs, then check-ins.
+    expect(await screen.findByRole("row", { name: /^Build night .* 3 2$/ })).toBeInTheDocument();
+  });
 });

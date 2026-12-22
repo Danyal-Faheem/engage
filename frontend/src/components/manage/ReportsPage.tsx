@@ -85,7 +85,12 @@ export const ReportsPage: React.FC = () => {
       <header className="space-y-1">
         <h1 className="text-title text-text">Reports</h1>
         <p className="text-body text-muted">
-          Campus activity for complete days. Counts of 1 to 4 about students show as &lt;5.
+          Campus activity for complete days. Totals and daily figures are exact, because staff can
+          already see every roster.
+        </p>
+        <p className="text-body text-muted">
+          The breakdowns by club and by category hide counts of 1 to 4. If the total would give a
+          hidden count away, the next smallest count is hidden too.
         </p>
       </header>
 
