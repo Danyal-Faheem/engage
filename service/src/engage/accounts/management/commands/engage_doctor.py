@@ -20,6 +20,7 @@ from django.db import DatabaseError, connection
 from django.db.migrations.executor import MigrationExecutor
 from django.db.models import OuterRef, Q, Subquery
 from django.utils import timezone
+from requests.utils import get_environ_proxies, select_proxy
 
 from engage.connectors.adapters import get_adapter
 from engage.connectors.models import Connector, SyncJob
@@ -639,6 +640,7 @@ class Command(BaseCommand):
                     connector.client_secret,
                     connector.client_secret_encrypted,
                 )
+                self._check_connector_route(connector)
 
             connector_provider = connector.login_provider
             if (
@@ -710,6 +712,33 @@ class Command(BaseCommand):
                     f"claimed longer than 2 * sync_interval ({age} > {threshold}); "
                     "sync worker may have crashed."
                 )
+
+    def _check_connector_route(self, connector: Connector) -> None:
+        """Warn about a connector that sends its secret unencrypted or expects a proxy.
+
+        A private LMS address needs a lookup, so the connector's own network probe reports it.
+
+        Args:
+            connector: A connector that calls the LMS API, so not an LTI NRPS connector.
+        """
+        url = connector.internal_base_url or connector.base_url
+        # Moodle and Canvas requests to an http:// base URL are refused, so nothing is sent.
+        if (
+            connector.kind == Connector.Kind.OPENEDX
+            and not connector.internal_base_url
+            and url.lower().startswith("http://")
+        ):
+            self._warn(
+                f"Connector '{connector.name}': the base URL is plain http://, so the client "
+                "secret and the rosters travel unencrypted. Use an https:// base URL."
+            )
+        # The value can hold a password, so only the variable names are printed.
+        if select_proxy(url, get_environ_proxies(url)):
+            self._warn(
+                f"Connector '{connector.name}': HTTP_PROXY, HTTPS_PROXY or ALL_PROXY covers the "
+                "LMS address, but connectors ignore proxies and connect directly. Make sure "
+                "Engage can reach the LMS without the proxy, then add its host to NO_PROXY."
+            )
 
     def _repeatedly_failing_jobs(self, connector: Connector) -> list[SyncJob]:
         """Find courses whose most recent sync job is failing.

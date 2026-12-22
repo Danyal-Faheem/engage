@@ -620,6 +620,119 @@ def test_doctor_connector_distinct_client_id_no_warning(
     assert "uses the same client_id as its LoginProvider" not in output
 
 
+def _connector_doctor_output(
+    provider: LoginProvider,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    skip_network: bool,
+    env: dict[str, str] | None = None,
+    **fields: Any,
+) -> str:
+    """Create one connector, run the doctor outside DEBUG and return its output."""
+    monkeypatch.setattr(settings, "DEBUG", False)
+    monkeypatch.setenv("TEST_CONNECTOR_SECRET", "secret-conn")
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    for name, value in (env or {}).items():
+        monkeypatch.setenv(name, value)
+    provider.enabled = False  # so that the doctor does not probe the provider's address
+    provider.save(update_fields=["enabled"])
+    Connector.objects.create(
+        name="Campus",
+        login_provider=provider,
+        client_id="connector-client",
+        client_secret_env="TEST_CONNECTOR_SECRET",
+        **fields,
+    )
+    out = io.StringIO()
+    # Other checks may fail outside DEBUG. Only the connector lines matter here.
+    with contextlib.suppress(CommandError):
+        call_command("engage_doctor", skip_network=skip_network, no_color=True, stdout=out)
+    return out.getvalue()
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
+@pytest.mark.parametrize("kind", ["openedx", "moodle", "canvas"])
+def test_doctor_warns_about_a_private_lms_address(
+    kind: str, test_login_provider: LoginProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A connector whose LMS address is private and has no internal URL gets one clear warning."""
+    output = _connector_doctor_output(
+        test_login_provider,
+        monkeypatch,
+        skip_network=False,
+        kind=kind,
+        base_url="https://127.0.0.1",
+    )
+    lines = [line for line in output.splitlines() if "The LMS address is private." in line]
+    assert len(lines) == 1
+    assert lines[0].startswith("[WARN] Connector 'Campus'")
+    assert "Set the internal URL on this connector." in lines[0]
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
+@pytest.mark.parametrize(
+    ("kind", "base_url", "internal_base_url", "warns"),
+    [
+        ("openedx", "http://lms.example.edu", "", True),
+        ("openedx", "http://lms.example.edu", "http://lms:8000", False),
+        ("openedx", "https://lms.example.edu", "", False),
+        ("moodle", "http://lms.example.edu", "", False),
+    ],
+)
+def test_doctor_warns_when_the_connector_secret_is_unencrypted(
+    kind: str,
+    base_url: str,
+    internal_base_url: str,
+    warns: bool,
+    test_login_provider: LoginProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Plain http is a warning unless every request uses the internal URL, as with Tutor."""
+    output = _connector_doctor_output(
+        test_login_provider,
+        monkeypatch,
+        skip_network=True,
+        kind=kind,
+        base_url=base_url,
+        internal_base_url=internal_base_url,
+    )
+    assert ("[WARN] Connector 'Campus': the base URL is plain http://" in output) is warns
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
+@pytest.mark.parametrize(
+    ("env", "warns"),
+    [
+        ({"HTTPS_PROXY": "http://user:proxy-pass@proxy.example.edu:3128"}, True),
+        ({"all_proxy": "http://user:proxy-pass@proxy.example.edu:3128"}, True),
+        ({"HTTP_PROXY": "http://user:proxy-pass@proxy.example.edu:3128"}, False),
+        ({"HTTPS_PROXY": "http://proxy.example.edu:3128", "NO_PROXY": ".example.edu"}, False),
+    ],
+)
+def test_doctor_warns_when_a_proxy_would_be_ignored(
+    env: dict[str, str],
+    warns: bool,
+    test_login_provider: LoginProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A proxy that covers the LMS address is named as ignored, without its value."""
+    output = _connector_doctor_output(
+        test_login_provider,
+        monkeypatch,
+        skip_network=True,
+        kind="openedx",
+        base_url="https://lms.example.edu",
+        env=env,
+    )
+    assert ("connectors ignore proxies and connect directly" in output) is warns
+    assert "proxy-pass" not in output
+
+
 # --- engage_purge_expired tests ---
 
 
