@@ -16,7 +16,9 @@ from django.db.models import Exists, OuterRef, Q
 
 from engage.accounts.models import User
 from engage.accounts.privacy import ACCOUNTS_PER_RUN, erase_user
+from engage.identity.models import ProviderAccount
 from engage.jobs.models import Job
+from engage.lti.models import LTIIdentity
 from engage.organizations.models import Membership
 
 from .jobs import fail_apply
@@ -78,7 +80,11 @@ def purge_import_data(*, now: datetime, dry_run: bool = False) -> dict[str, int]
 
 
 def purge_unclaimed_accounts(*, now: datetime, dry_run: bool = False) -> dict[str, int]:
-    """Erase imported accounts that nobody signed in to, and forget people not imported lately.
+    """Erase imported accounts that nobody signed in to, and forget people who are gone.
+
+    A person is gone when no file had them lately, or when their sign-in does not exist any more.
+    An erasure deletes both, but it can miss a person who moves to another LTI registration of
+    the same platform at that moment.
 
     The time counts from the last file that had the person. A club can lose an officer this way,
     also its last one, so the log names the club. An account that staff closed is left alone,
@@ -100,7 +106,16 @@ def purge_unclaimed_accounts(*, now: datetime, dry_run: bool = False) -> dict[st
         is_staff=False,
         is_superuser=False,
     )
-    forgotten = ImportedPerson.objects.filter(last_imported_at__lte=cutoff)
+    has_sign_in = Exists(
+        ProviderAccount.objects.filter(
+            provider=OuterRef("login_provider"), external_user_id=OuterRef("subject")
+        )
+    ) | Exists(
+        LTIIdentity.objects.filter(
+            registration=OuterRef("lti_registration"), subject=OuterRef("subject")
+        )
+    )
+    forgotten = ImportedPerson.objects.filter(Q(last_imported_at__lte=cutoff) | ~has_sign_in)
     counts = {"User": unclaimed.count(), "ImportedPerson": forgotten.count()}
     if dry_run:
         return counts

@@ -38,6 +38,7 @@ from engage.imports.services import apply_batch, create_batch, set_mapping
 from engage.integrations.models import WebhookEndpoint, WebhookEventType
 from engage.jobs.models import Job
 from engage.jobs.services import run_pending_jobs
+from engage.lti.models import LTIIdentity, LTIRegistration
 from engage.organizations.models import Membership, Organization
 from imports_support import NOTHING, run, sent
 
@@ -306,9 +307,31 @@ def test_no_other_account_is_erased(staff: User, provider: LoginProvider, used: 
     assert ImportedPerson.objects.exists() == (used == "imported_again")
 
 
-def test_an_account_that_staff_closed_stays_closed(
+def test_the_link_of_a_person_without_a_sign_in_goes_with_the_next_purge(
     staff: User, provider: LoginProvider
 ) -> None:
+    """An erasure that meets an approval of the LTI platform can miss it."""
+    registration = LTIRegistration.objects.create(
+        issuer="https://lms.example.edu",
+        client_id="engage",
+        platform_jwks_url="https://lms.example.edu/jwks",
+    )
+    people = [{**SARA, "source_id": f"p-{n}", "subject": f"sub-{n}"} for n in range(4)]
+    run(staff, "people", *people[:2], login_provider=provider)
+    run(staff, "people", *people[2:], lti_registration=registration)
+    ProviderAccount.objects.filter(external_user_id="sub-1").delete()
+    LTIIdentity.objects.filter(subject="sub-3").delete()
+    # The same ID at another sign-in is somebody else.
+    LTIIdentity.objects.create(registration=registration, subject="sub-1", user=staff)
+
+    counted = purge_unclaimed_accounts(now=timezone.now(), dry_run=True)
+
+    assert purge_unclaimed_accounts(now=timezone.now()) == counted
+    assert counted == {"User": 0, "ImportedPerson": 2}
+    assert set(ImportedPerson.objects.values_list("source_id", flat=True)) == {"p-0", "p-2"}
+
+
+def test_an_account_that_staff_closed_stays_closed(staff: User, provider: LoginProvider) -> None:
     """Without the account, its person could sign in and would get a new, open one."""
     user = _imported(staff, provider, days=900)
     User.objects.filter(pk=user.pk).update(is_active=False)
