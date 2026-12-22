@@ -48,7 +48,7 @@ export const LineChart: React.FC<LineChartProps> = ({ label, points, emptyText }
   ].filter((index) => index >= 0 && index < points.length);
 
   return (
-    <figure className="m-0">
+    <figure>
       <svg
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
         role="img"

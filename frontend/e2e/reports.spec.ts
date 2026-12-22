@@ -17,12 +17,17 @@ async function signInAs(page: Page, persona: "Learner" | "Officer" | "Admin", ne
 }
 
 /**
- * Fails the test when the page has serious or critical WCAG A/AA violations.
+ * Fails the test when the page has serious or critical WCAG A/AA violations. Running transitions
+ * finish first: axe reads colours, and a scan taken while the colour scheme changes sees a mix of
+ * the light and dark tokens.
  *
  * @param page - Browser page to audit in its current state.
  * @param screen - Human-readable name used in the failure message.
  */
 async function expectNoSeriousViolations(page: Page, screen: string) {
+  await page.evaluate(() =>
+    Promise.all(document.getAnimations().map((a) => a.finished.catch(() => undefined))),
+  );
   const results = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"])
     .analyze();
