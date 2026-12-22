@@ -288,6 +288,7 @@ The full command list and the fake LMS harness are in [docs/development.md](docs
 | [Canvas](docs/lms/canvas.md) | Canvas setup with developer keys |
 | [Reports and exports](docs/features/reports-and-exports.md) | Reports and CSV exports |
 | [Calendar feeds](docs/features/calendar-feeds.md) | Personal and public calendar feeds |
+| [Clubs and officers](docs/features/clubs-and-officers.md) | Officer positions, appointments and who may make them |
 | [Changelog](CHANGELOG.md) | What changed in each release, and the upgrade steps |
 | [Operations](docs/operations.md) | Health checks, upgrades, backups, retention and course data |
 | [Development](docs/development.md) | Test commands, tooling and the fake LMS harness |
