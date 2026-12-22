@@ -8,6 +8,7 @@ import urllib.error
 import urllib.request
 from http.client import HTTPMessage
 from typing import IO, Any
+from urllib.parse import urlparse
 
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
@@ -851,6 +852,40 @@ class Command(BaseCommand):
                 "flag over plain http://. Use only for local testing, never in production."
             )
 
+    def check_debug_exposed(self) -> None:
+        """Warn when debug mode is on and Engage has an address that other machines can reach.
+
+        ``local.openedx.io`` and its subdomains resolve to loopback and serve ``tutor dev``, so they
+        count as local. A private address does not: the whole network can reach it. An unset or
+        placeholder address already fails in check_public_base_url.
+        """
+        base_url = str(getattr(settings, "ENGAGE_PUBLIC_BASE_URL", "") or "").strip().rstrip("/")
+        if not settings.DEBUG or not base_url or base_url == PLACEHOLDER_PUBLIC_BASE_URL:
+            return
+        host = (urlparse(base_url).hostname or "").rstrip(".")
+        if is_loopback_host(host) or f".{host}".endswith((".localhost", ".local.openedx.io")):
+            return
+        # Settings attribute, then the variable that the operator set.
+        switches = (
+            ("ENABLE_FAKE_OAUTH", "ENGAGE_TEST_FAKE_OAUTH"),
+            ("ENABLE_FAKE_LMS", "ENGAGE_TEST_FAKE_LMS"),
+            ("ENABLE_FAKE_CANVAS", "ENGAGE_TEST_FAKE_CANVAS"),
+            ("ENABLE_FAKE_SSO", "ENGAGE_TEST_FAKE_SSO"),
+            ("ENGAGE_DEMO_MODE", "ENGAGE_DEMO_MODE"),
+        )
+        enabled = [name for attribute, name in switches if getattr(settings, attribute, False)]
+        also = (
+            f" Also remove {', '.join(enabled)}: for testing only, and Engage does not start with "
+            "them once debug mode is off."
+            if enabled
+            else ""
+        )
+        self._warn(
+            f"DJANGO_DEBUG is on, but ENGAGE_PUBLIC_BASE_URL is not a local address ({base_url}). "
+            "Error pages show code and settings to visitors, and cookies omit the Secure flag. "
+            f"Set DJANGO_DEBUG=0.{also}"
+        )
+
     def check_dynamic_registration(self) -> None:
         """Verify LTI Dynamic Registration can build the URLs it sends to a platform.
 
@@ -966,6 +1001,7 @@ class Command(BaseCommand):
         self.check_staticfiles()
         self.check_public_base_url()
         self.check_insecure_local()
+        self.check_debug_exposed()
         self.check_dynamic_registration()
         self.check_proxy_ssl()
 

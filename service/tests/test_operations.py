@@ -1574,6 +1574,57 @@ def test_doctor_strict_fails_on_insecure_local_alone(
     assert "1 warnings, 0 failures." in output
 
 
+@pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
+@pytest.mark.parametrize(
+    ("debug", "base_url", "warns"),
+    [
+        (True, "https://engage.example.edu", True),
+        # The whole network can reach a private address.
+        (True, "http://192.168.1.20:8000", True),
+        (True, "http://engage.local", True),
+        (True, "http://notlocal.openedx.io", True),
+        (False, "https://engage.example.edu", False),
+        # make demo, a loopback address and tutor dev.
+        (True, "http://localhost:8000", False),
+        (True, "http://127.0.0.1:8000", False),
+        (True, "http://[::1]:8000", False),
+        (True, "http://engage.local.openedx.io:8010", False),
+        # Unset and the placeholder already fail in the public address check.
+        (True, "", False),
+        (True, "http://testserver", False),
+    ],
+)
+def test_doctor_warns_about_debug_mode_on_a_reachable_address(
+    monkeypatch: pytest.MonkeyPatch, debug: bool, base_url: str, warns: bool
+) -> None:
+    """Debug mode is normal on this machine and dangerous anywhere others can reach."""
+    monkeypatch.setattr(settings, "DEBUG", debug)
+    monkeypatch.setattr(settings, "ENGAGE_PUBLIC_BASE_URL", base_url)
+    monkeypatch.setattr(settings, "ENGAGE_DEMO_MODE", True)
+    out = io.StringIO()
+    with contextlib.suppress(CommandError):
+        call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
+    assert ("[WARN] DJANGO_DEBUG is on" in out.getvalue()) is warns
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
+def test_doctor_names_the_test_switches_that_are_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The warning uses the variable names that the operator set, and only those that are on."""
+    monkeypatch.setattr(settings, "DEBUG", True)
+    monkeypatch.setattr(settings, "ENGAGE_PUBLIC_BASE_URL", "https://engage.example.edu")
+    for attribute in ("ENABLE_FAKE_OAUTH", "ENABLE_FAKE_LMS", "ENABLE_FAKE_CANVAS"):
+        monkeypatch.setattr(settings, attribute, False)
+    monkeypatch.setattr(settings, "ENABLE_FAKE_SSO", True)
+    monkeypatch.setattr(settings, "ENGAGE_DEMO_MODE", True)
+
+    out = io.StringIO()
+    call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
+
+    assert "Also remove ENGAGE_TEST_FAKE_SSO, ENGAGE_DEMO_MODE:" in out.getvalue()
+
+
 # --- DatabaseCache table check: engage_doctor and /healthz?detail=1 ---
 
 DATABASE_CACHE_BACKEND = "django.core.cache.backends.db.DatabaseCache"
@@ -1686,6 +1737,8 @@ def test_doctor_notes_production_rate_limits_on_a_non_atomic_cache(
         "engage.accounts.management.commands.engage_doctor.database_cache_status",
         lambda: {"table": "engage_cache", "present": True},
     )
+    if debug:  # Debug mode on a public address warns on its own.
+        monkeypatch.setattr(settings, "ENGAGE_PUBLIC_BASE_URL", "http://localhost:8000")
     out = io.StringIO()
     with override_settings(CACHES={"default": {"BACKEND": backend, "LOCATION": str(tmp_path)}}):
         call_command("engage_doctor", skip_network=True, strict=True, no_color=True, stdout=out)
