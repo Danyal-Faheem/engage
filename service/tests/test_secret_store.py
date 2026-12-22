@@ -2,25 +2,35 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from datetime import timedelta
 from io import StringIO
 from typing import Any
 
 import jwt
 import pytest
+from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.core.management import CommandError, call_command
+from django.db.models import Model
 from django.test import override_settings
+from django.utils import timezone
 from jwt.algorithms import RSAAlgorithm
 
 from engage import secret_store
+from engage.accounts.models import User
 from engage.connectors.models import Connector
-from engage.identity.models import LoginProvider
+from engage.events.models import CalendarFeedToken, Event
+from engage.identity.models import LoginProvider, SAMLProviderConfig
+from engage.integrations.models import WebhookEndpoint
+from engage.lti.models import ToolKey
 from engage.lti.tool_keys import (
     active_and_recent_public_jwks,
     get_active_tool_key,
     rotate_tool_key,
     signing_key,
 )
+from engage.organizations.models import Organization
 
 KEY_A = secret_store.generate_key()
 KEY_B = secret_store.generate_key()
@@ -161,6 +171,89 @@ def test_reencrypt_command_keeps_lti_signing_working_without_the_old_key() -> No
         token = jwt.encode({"sub": "s"}, signing_key(get_active_tool_key()), algorithm="RS256")
     published = next(jwk for jwk in active_and_recent_public_jwks() if jwk["kid"] == tool_key.kid)
     assert jwt.decode(token, RSAAlgorithm.from_jwk(published), algorithms=["RS256"]) == {"sub": "s"}
+
+
+def _event() -> Event:
+    officer = User.objects.create_user(email="officer@example.edu")
+    club = Organization.objects.create(slug="club", name="Club", created_by=officer)
+    start = timezone.now()
+    return Event.objects.create(
+        organization=club,
+        creator=officer,
+        title="Event",
+        starts_at=start,
+        ends_at=start + timedelta(hours=1),
+    )
+
+
+# One row to hold a value in every encrypted column of the model.
+ENCRYPTED_ROWS: dict[type[Model], Callable[[], Model]] = {
+    CalendarFeedToken: lambda: CalendarFeedToken.objects.create(
+        user=User.objects.create_user(email="feed@example.edu"), token_hash="hash"
+    ),
+    Connector: lambda: Connector.objects.create(name="Connector"),
+    Event: _event,
+    LoginProvider: _provider,
+    SAMLProviderConfig: lambda: SAMLProviderConfig.objects.create(
+        provider=_provider(kind="saml", client_id="saml")
+    ),
+    ToolKey: lambda: ToolKey.objects.create(kid="kid", public_jwk={}, is_active=True),
+    WebhookEndpoint: lambda: WebhookEndpoint.objects.create(
+        name="Webhook", url="https://hooks.example.edu/"
+    ),
+}
+
+
+@pytest.mark.django_db
+def test_reencrypt_command_covers_every_encrypted_field() -> None:
+    """A model field the command forgets would be unreadable once the old key is dropped."""
+    fields = [
+        (model, field.name)
+        for model in apps.get_models()
+        for field in model._meta.local_fields
+        if field.name.endswith("_encrypted")
+        or (model is Event and field.name in {"checkin_pin", "checkin_secret"})
+    ]
+    unknown = {model for model, _name in fields} - ENCRYPTED_ROWS.keys()
+    assert not unknown, "Cover these in engage_reencrypt_secrets, then add a row above."
+    rows = {model: create() for model, create in ENCRYPTED_ROWS.items()}
+    with override_settings(ENGAGE_SECRETS_KEYS=(KEY_A,)):
+        for model, name in fields:
+            token = secret_store.encrypt(f"{model.__name__}.{name}")
+            model._default_manager.filter(pk=rows[model].pk).update(**{name: token})
+
+    out = StringIO()
+    with override_settings(ENGAGE_SECRETS_KEYS=(KEY_B, KEY_A)):
+        call_command("engage_reencrypt_secrets", stdout=out)
+    assert f"re-encrypted {len(fields)} stored secret(s)" in out.getvalue()
+
+    missed = []
+    with override_settings(ENGAGE_SECRETS_KEYS=(KEY_B,)):
+        for model, name in fields:
+            token = model._default_manager.values_list(name, flat=True).get(pk=rows[model].pk)
+            try:
+                assert secret_store.decrypt(token) == f"{model.__name__}.{name}"
+            except secret_store.SecretStoreError:
+                missed.append(f"{model.__name__}.{name}")
+    assert missed == []
+
+
+@pytest.mark.django_db
+def test_reencrypt_command_names_a_webhook_it_cannot_open() -> None:
+    """A webhook left behind by an earlier key rotation is named, and nothing is changed."""
+    with override_settings(ENGAGE_SECRETS_KEYS=(KEY_A,)):
+        good = _provider(client_secret_encrypted=secret_store.encrypt("v"))
+    before = good.client_secret_encrypted
+    WebhookEndpoint.objects.create(
+        name="Old hook", url="https://hooks.example.edu/", secret_encrypted="garbage"
+    )
+    with (
+        override_settings(ENGAGE_SECRETS_KEYS=(KEY_B, KEY_A)),
+        pytest.raises(CommandError, match='"Old hook".*Nothing was changed'),
+    ):
+        call_command("engage_reencrypt_secrets")
+    good.refresh_from_db()
+    assert good.client_secret_encrypted == before
 
 
 @pytest.mark.django_db

@@ -234,8 +234,6 @@ docker compose exec engage python service/manage.py engage_doctor --strict
 2. Run `python service/manage.py engage_reencrypt_secrets --dry-run`, then run it again without `--dry-run`.
 3. Remove the old key from the list, restart every process again, and run `engage_doctor`.
 
-If you use webhooks, keep the old key in the list. The command does not re-encrypt webhook signing secrets yet, so deliveries stop when the old key is removed.
-
 ### LTI Signing Key
 
 Engage signs Deep Linking responses and its grade and roster requests with an RSA key. The private half is encrypted in the database with `ENGAGE_SECRETS_KEY`. The public half is served at `/lti/jwks/`.

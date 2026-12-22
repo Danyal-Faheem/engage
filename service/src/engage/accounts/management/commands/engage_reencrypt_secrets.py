@@ -10,17 +10,19 @@ from django.db import transaction
 from engage.connectors.models import Connector
 from engage.events.models import CalendarFeedToken, Event
 from engage.identity.models import LoginProvider, SAMLProviderConfig
+from engage.integrations.models import WebhookEndpoint
 from engage.lti.models import ToolKey
 from engage.secret_store import SecretStoreError, key_problem, reencrypt
 
 
 class Command(BaseCommand):
-    """Re-encrypt stored secrets, check-in PINs and the LTI signing key under the first key."""
+    """Re-encrypt everything stored under ENGAGE_SECRETS_KEY with its first key."""
 
     help = (
-        "Re-encrypt stored connector and login-provider secrets, check-in PINs and the LTI "
-        "signing key under the first key of ENGAGE_SECRETS_KEY. Put the new key first and keep "
-        "the old one in the list while this runs, then drop the old key."
+        "Re-encrypt everything stored under ENGAGE_SECRETS_KEY with its first key: the LTI "
+        "signing key, connector and login-provider secrets, SAML private keys, webhook signing "
+        "secrets, check-in PINs, room-code secrets and calendar feed links. Put the new key first "
+        "and keep the old one in the list while this runs, then drop the old key."
     )
 
     def add_arguments(self, parser: CommandParser) -> None:
@@ -75,6 +77,21 @@ class Command(BaseCommand):
                     tool_key.private_key_encrypted = reencrypt(tool_key.private_key_encrypted)
                     if not dry_run:
                         tool_key.save(update_fields=["private_key_encrypted"])
+                    count += 1
+                for endpoint in WebhookEndpoint.objects.exclude(
+                    secret_encrypted=""
+                ).select_for_update():
+                    try:
+                        endpoint.secret_encrypted = reencrypt(endpoint.secret_encrypted)
+                    except SecretStoreError as err:
+                        # Older releases skipped these, so a past rotation may have left one behind.
+                        raise CommandError(
+                            f'Webhook endpoint "{endpoint.name}": {err.detail} Nothing was '
+                            "changed. Add the key that encrypted it to the list, or delete the "
+                            "endpoint in Django admin and create it again."
+                        ) from None
+                    if not dry_run:
+                        endpoint.save(update_fields=["secret_encrypted"])
                     count += 1
                 event_rows = Event.objects.exclude(checkin_pin="", checkin_secret="")
                 for event in event_rows.select_for_update():
