@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import io
 import time
 from collections.abc import Callable
@@ -414,6 +415,25 @@ def test_the_api_tells_imported_history_from_what_engage_recorded(
     (attendance,) = client.get("/api/v1/me/involvement/").json()["attendances"]
 
     assert event["source"] == attendance["source"] == "imported"
+
+
+def test_the_attendance_file_of_an_event_says_which_check_ins_were_imported(
+    staff: User, campus: Organization, client: Client
+) -> None:
+    run(staff, "attendance", CAME)
+    event = Event.objects.get()
+    Attendance.objects.create(
+        registration=Registration.objects.create(event=event, user=person("sub-2")),
+        checked_in_at=event.starts_at,
+    )
+    Registration.objects.create(event=event, user=staff)
+    client.force_login(staff)
+
+    response = client.get(f"/api/v1/events/{event.pk}/attendance.csv")
+
+    text = b"".join(response.streaming_content).decode()  # type: ignore[attr-defined]
+    rows = {row["display_name"]: row["source"] for row in csv.DictReader(io.StringIO(text))}
+    assert rows == {"KHAN S": "imported", "Tom Lee": "engage", "Campus Staff": ""}
 
 
 def test_the_same_attendance_again_changes_nothing(staff: User, campus: Organization) -> None:

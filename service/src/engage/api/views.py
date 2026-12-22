@@ -1339,7 +1339,8 @@ class EventAttendanceCsvView(APIView):
                 .order_by("registered_at", "id")
             )
         else:
-            columns = ["display_name", "registration_status", "checked_in_at", "voided"]
+            # An import never puts anyone in a course space, so only this file names the source.
+            columns = ["display_name", "registration_status", "checked_in_at", "voided", "source"]
             registrations = event.registrations.select_related("user", "attendance").order_by(
                 "registered_at", "id"
             )
@@ -1392,6 +1393,7 @@ class EventAttendanceCsvView(APIView):
                         _sanitize_csv_cell(reg.status),
                         _sanitize_csv_cell(checked_in_str),
                         _sanitize_csv_cell(voided_str),
+                        _sanitize_csv_cell(att.source if att else ""),
                     ]
                 row.extend(
                     _sanitize_csv_cell(_answer_text(answers.get((reg.pk, question.pk))))

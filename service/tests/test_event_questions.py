@@ -654,7 +654,7 @@ def test_csv_column_count_follows_the_questions(
             )
         )
     )
-    assert plain[0] == ["display_name", "registration_status", "checked_in_at", "voided"]
+    assert plain[0] == ["display_name", "registration_status", "checked_in_at", "voided", "source"]
 
     question = _ask(officer, event, kind=KIND.SHORT_TEXT, label="Dietary")
     register_for_event(event, member)
