@@ -670,8 +670,10 @@ def link_external_users(
     is linked through the LTIIdentity of the connector's registration whose subject equals the
     external user id. That is the same issuer and the same id namespace; email and username are
     never used. A row linked through an LTIIdentity follows it when adoption moves the
-    identity to another user. Rows are locked in external_user_id order (see
-    _lock_rows_in_sync_order), so call this inside the sync transaction.
+    identity to another user. An imported account that nobody has signed in to yet is left out of
+    both ways, so it stays out of course spaces until its first sign-in. Rows are locked in
+    external_user_id order (see _lock_rows_in_sync_order), so call this inside the sync
+    transaction.
 
     Args:
         connector: Connector whose rows are linked.
@@ -686,14 +688,14 @@ def link_external_users(
     ids = list(external_ids)
     linked = 0
     provider_id = connector.login_provider_id
+    accounts = ProviderAccount.objects.filter(
+        provider_id=provider_id, user__unclaimed_since__isnull=True
+    )
     if provider_id is not None:
-        pa_subquery = ProviderAccount.objects.filter(
-            provider_id=provider_id,
-            external_user_id=OuterRef("external_user_id"),
-        ).values("user_id")[:1]
-        matching = ProviderAccount.objects.filter(provider_id=provider_id).values(
-            "external_user_id"
-        )
+        pa_subquery = accounts.filter(external_user_id=OuterRef("external_user_id")).values(
+            "user_id"
+        )[:1]
+        matching = accounts.values("external_user_id")
         pks = _lock_rows_in_sync_order(
             ExternalUser.objects.filter(
                 connector=connector, user__isnull=True, external_user_id__in=ids
@@ -703,21 +705,17 @@ def link_external_users(
             linked += ExternalUser.objects.filter(pk__in=pks).update(user=Subquery(pa_subquery))
     use_lti_identity = lti_subject_is_user_id or connector.kind == Connector.Kind.LTI_NRPS
     if use_lti_identity and connector.registration_id is not None:
-        identity_user = LTIIdentity.objects.filter(
-            registration_id=connector.registration_id,
-            subject=OuterRef("external_user_id"),
-        ).values("user_id")[:1]
-        candidates = ExternalUser.objects.filter(connector=connector, external_user_id__in=ids)
-        if provider_id is not None:
-            candidates = candidates.exclude(
-                external_user_id__in=ProviderAccount.objects.filter(provider_id=provider_id).values(
-                    "external_user_id"
-                )
-            )
         has_identity = LTIIdentity.objects.filter(
             registration_id=connector.registration_id,
             subject=OuterRef("external_user_id"),
+            user__unclaimed_since__isnull=True,
         )
+        identity_user = has_identity.values("user_id")[:1]
+        candidates = ExternalUser.objects.filter(connector=connector, external_user_id__in=ids)
+        if provider_id is not None:
+            candidates = candidates.exclude(
+                external_user_id__in=accounts.values("external_user_id")
+            )
         unlinked = _lock_rows_in_sync_order(
             candidates.filter(user__isnull=True).filter(Exists(has_identity))
         )

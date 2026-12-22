@@ -121,13 +121,14 @@ def _live_active_officers(organization: Organization) -> QuerySet[Membership]:
     """Return an organization's active officer memberships held by live accounts.
 
     An erased or deactivated account can keep an ACTIVE officer row until the membership is
-    ended, so every officer quorum check must exclude it.
+    ended, so every officer quorum check must exclude it. An imported officer who has never
+    signed in runs nothing yet, so a club with only such officers counts as one without officers.
 
     Args:
         organization: Organization whose officers are counted.
 
     Returns:
-        QuerySet of active officer memberships whose user is active and not erased.
+        QuerySet of active officer memberships whose user is active, not erased and has signed in.
     """
     return Membership.objects.filter(
         organization=organization,
@@ -135,7 +136,24 @@ def _live_active_officers(organization: Organization) -> QuerySet[Membership]:
         state=Membership.State.ACTIVE,
         user__is_active=True,
         user__deleted_at__isnull=True,
+        user__unclaimed_since__isnull=True,
     )
+
+
+def _name_clubs(names: Iterable[str]) -> str:
+    """List club names in a notice, cut off after 20.
+
+    Args:
+        names: The club names, in any order.
+
+    Returns:
+        The sorted names, such as ``"Art, Chess and 4 more"``.
+    """
+    ordered = sorted(names)
+    listed = ", ".join(ordered[:20])
+    if len(ordered) > 20:
+        listed = f"{listed} and {len(ordered) - 20} more"
+    return listed
 
 
 def _active_officer(user: User | AnonymousUser | object, organization: Organization) -> bool:
@@ -2122,21 +2140,18 @@ def _tell_staff_about_clubs_without_officers(clubs: list[Organization]) -> None:
     Args:
         clubs: Clubs whose officers had their seats ended in this pass.
     """
-    empty = sorted(
+    empty = [
         club.name
         for club in clubs
         if club.status != Organization.Status.ARCHIVED and not _live_active_officers(club).exists()
-    )
+    ]
     if not empty:
         return
     recipients = list(User.objects.filter(is_staff=True, is_active=True, deleted_at__isnull=True))
     if not recipients:
         return
-    listed = ", ".join(empty[:20])
-    if len(empty) > 20:
-        listed = f"{listed} and {len(empty) - 20} more"
     text = (
-        f"These clubs have no officers now that their terms have ended: {listed}. "
+        f"These clubs have no officers now that their terms have ended: {_name_clubs(empty)}. "
         "Appoint new officers for them."
     )
     notify_many(
@@ -4140,6 +4155,9 @@ def _newest_owed_lapsed_term(organization: Organization, *, day: date) -> Term |
 def open_renewal_window_if_due(*, today: date | None = None) -> Term | None:
     """Open the renewal window for the current term, once, and tell each club's officers.
 
+    Campus staff get one notice that names the clubs with nobody to tell. Otherwise such a club
+    would become inactive without anyone knowing.
+
     The term row is locked and its marker is set in the same transaction, so a repeated run, or a
     second worker, does nothing. A term that is already open is skipped.
 
@@ -4165,16 +4183,20 @@ def open_renewal_window_if_due(*, today: date | None = None) -> Term | None:
         deadline = renewal_grace_ends_on(locked)
         deadline_text = _long_date(deadline) if deadline is not None else ""
         clubs = list(_clubs_due_for_renewal(locked))
+        unreached: list[str] = []
         for club in clubs:
+            officers = [
+                membership.user for membership in _live_active_officers(club).select_related("user")
+            ]
+            if not officers:
+                unreached.append(club.name)
+                continue
             text = (
                 f"Renewal for {club.name} is open for {locked.name}. Confirm that your officers "
                 f"are up to date, then submit by {deadline_text}."
             )
             notify_many(
-                [
-                    membership.user
-                    for membership in _live_active_officers(club).select_related("user")
-                ],
+                officers,
                 NotificationKind.CLUB_RENEWAL,
                 title=f"Renew {club.name} for {locked.name}",
                 body=text,
@@ -4183,10 +4205,25 @@ def open_renewal_window_if_due(*, today: date | None = None) -> Term | None:
                 email_subject=f"Renew {club.name} for {locked.name}",
                 email_body=text,
             )
+        if unreached:
+            text = (
+                f"No officer of these clubs uses Engage, so nobody was asked to renew them for "
+                f"{locked.name}: {_name_clubs(unreached)}. Appoint an officer, or ask the officers "
+                f"to sign in, so that they can renew by {deadline_text}."
+            )
+            notify_many(
+                User.objects.filter(is_staff=True, is_active=True, deleted_at__isnull=True),
+                NotificationKind.CLUB_RENEWAL,
+                title=f"Clubs with nobody to renew them for {locked.name}",
+                body=text,
+                url="/clubs",
+                email_subject=f"Clubs with nobody to renew them for {locked.name}",
+                email_body=text,
+            )
         record(
             "term.renewal_window_opened",
             locked,
-            changes={"term": locked.name, "clubs_notified": len(clubs)},
+            changes={"term": locked.name, "clubs_notified": len(clubs) - len(unreached)},
         )
     return locked
 
