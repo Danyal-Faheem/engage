@@ -470,7 +470,7 @@ const StageBody: React.FC<StageBodyProps> = ({
                 </p>
               )}
             </div>
-            <div className="flex flex-wrap items-start gap-2">
+            <div className="flex flex-wrap gap-2">
               {canApply ? (
                 <Button onClick={onApply}>Apply import</Button>
               ) : (
@@ -506,7 +506,7 @@ const StageBody: React.FC<StageBodyProps> = ({
                 : "Go on with the next file, or check the result in the clubs."}
             {tone === "warning" && ' The other rows then say "No change".'}
           </Alert>
-          <div className="flex flex-wrap items-start gap-2">
+          <div className="flex flex-wrap gap-2">
             <UploadLink label="Upload the next file" variant="outline" />
             {downloadErrors}
           </div>
