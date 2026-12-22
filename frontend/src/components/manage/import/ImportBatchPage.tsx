@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   type ImportStep,
+  importKey,
   useImportBatch,
   useImportChoices,
   useImportStep,
@@ -19,6 +20,7 @@ import {
   cancelledHalfway,
   countsText,
   hasRowsToApply,
+  type ImportStage,
   importStage,
   isImportRunning,
   KIND_INFO,
@@ -101,6 +103,14 @@ export const ImportBatchPage: React.FC<{ batchId: string }> = ({ batchId }) => {
   );
 };
 
+/** Why the server did not take a step. */
+interface Refusal {
+  reason: string;
+  action: ImportStep["action"];
+  /** Where the import stood after that. */
+  stage: ImportStage;
+}
+
 /** Props for {@link Batch}. */
 interface BatchProps {
   batch: ImportBatch;
@@ -118,29 +128,52 @@ const Batch: React.FC<BatchProps> = ({ batch, isUpToDate }) => {
   const step = useImportStep(batch.id);
   const [dialog, setDialog] = useState<"apply" | "cancel" | null>(null);
   const [isChangingColumns, setIsChangingColumns] = useState(false);
+  const [refusal, setRefusal] = useState<Refusal | null>(null);
+  const [hasLostForm, setHasLostForm] = useState(false);
   const stage = importStage(batch);
+  const isEditingReview = isChangingColumns && stage === "review";
+  const isMapping = stage === "mapping" || stage === "check_failed" || isEditingReview;
   const statusRef = useRef<HTMLDivElement>(null);
-  const shownStage = useRef(stage);
+  const shown = useRef({ stage, isMapping });
+  // Whether the next stage comes from a step that was started here, and not from a colleague.
+  const isOwnStep = useRef(false);
 
   useEffect(() => {
-    if (shownStage.current === stage) return;
-    shownStage.current = stage;
+    const before = shown.current;
+    shown.current = { stage, isMapping };
+    if (before.stage === stage) return;
     setIsChangingColumns(false);
     setDialog(null);
+    // What the page said during a check still explains the numbers after it.
+    if (before.stage !== "checking" || stage !== "review") {
+      setHasLostForm(before.isMapping && !isOwnStep.current);
+      // A refusal is over when the import goes on, unless it came together with this stage.
+      setRefusal((last) => (last?.stage === stage ? last : null));
+    }
+    isOwnStep.current = false;
     // The button or form that had the focus is gone with the old stage. Somebody who reads
     // another part of the page is left alone.
     const focused = document.activeElement;
     if (!focused || focused === document.body || focused.closest("[role=dialog]")) {
       statusRef.current?.focus();
     }
-  }, [stage]);
+  }, [stage, isMapping]);
 
-  const run = (next: ImportStep) => step.mutate(next, { onSettled: () => setDialog(null) });
-  const isEditingReview = isChangingColumns && stage === "review";
-  const isMapping = stage === "mapping" || stage === "check_failed" || isEditingReview;
-  // The mapping form shows its own refusals.
-  const refusal =
-    step.isError && step.variables.action !== "mapping" ? failureAdvice(step.error) : null;
+  const run = (next: ImportStep) => {
+    isOwnStep.current = true;
+    setRefusal(null);
+    step.mutate(next, {
+      onError: (error, _next, _result, { client }) => {
+        // The import was loaded again, but the page may not show it yet.
+        const now = importStage(client.getQueryData<ImportBatch>(importKey(batch.id)) ?? batch);
+        isOwnStep.current = now !== shown.current.stage;
+        setRefusal({ reason: failureAdvice(error), action: next.action, stage: now });
+      },
+      onSettled: () => setDialog(null),
+    });
+  };
+  // The form shows its own refusals, as long as it is there.
+  const isAboutForm = isMapping && refusal?.action === "mapping";
 
   const cancelButton = (
     <Button type="button" variant="outline" onClick={() => setDialog("cancel")}>
@@ -171,16 +204,23 @@ const Batch: React.FC<BatchProps> = ({ batch, isUpToDate }) => {
         </div>
       </header>
 
-      {refusal && (
+      {refusal && !isAboutForm && (
         <Alert variant="danger" title="That did not work">
-          {refusal}
+          {refusal.reason}
+        </Alert>
+      )}
+      {hasLostForm && (
+        <Alert role="status" variant="warning" title="This import changed in the meantime">
+          The columns you chose here were not saved.
         </Alert>
       )}
 
       {isMapping ? (
         <MappingStep
           batch={batch}
-          step={step}
+          isSaving={step.isPending && step.variables.action === "mapping"}
+          refusal={isAboutForm ? refusal.reason : null}
+          onSubmit={(mapping) => run({ action: "mapping", mapping })}
           secondaryAction={
             isEditingReview ? (
               <Button type="button" variant="outline" onClick={() => setIsChangingColumns(false)}>
@@ -202,7 +242,7 @@ const Batch: React.FC<BatchProps> = ({ batch, isUpToDate }) => {
           onApply={() => setDialog("apply")}
           onContinue={() => run({ action: "apply" })}
           onChangeColumns={() => {
-            step.reset();
+            setRefusal(null);
             setIsChangingColumns(true);
           }}
           cancelButton={cancelButton}
@@ -262,7 +302,10 @@ const Batch: React.FC<BatchProps> = ({ batch, isUpToDate }) => {
 /** Props for {@link MappingStep}. */
 interface MappingStepProps {
   batch: ImportBatch;
-  step: ReturnType<typeof useImportStep>;
+  isSaving: boolean;
+  /** Why the server refused the columns, if it did. */
+  refusal: string | null;
+  onSubmit: (mapping: Record<string, string>) => void;
   /** The button beside "Check the rows". */
   secondaryAction: React.ReactNode;
 }
@@ -270,10 +313,16 @@ interface MappingStepProps {
 /**
  * Choosing the columns, before the first check and after one that failed.
  *
- * @param props - The import and its steps.
+ * @param props - The import, the last refusal and the actions.
  * @returns The form, once the fields are known.
  */
-const MappingStep: React.FC<MappingStepProps> = ({ batch, step, secondaryAction }) => {
+const MappingStep: React.FC<MappingStepProps> = ({
+  batch,
+  isSaving,
+  refusal,
+  onSubmit,
+  secondaryAction,
+}) => {
   const choices = useImportChoices();
   const columns = choices.data?.kinds.find((option) => option.kind === batch.kind)?.columns;
   return (
@@ -316,9 +365,9 @@ const MappingStep: React.FC<MappingStepProps> = ({ batch, step, secondaryAction 
           <ColumnMappingForm
             batch={batch}
             columns={columns}
-            isSaving={step.isPending && step.variables.action === "mapping"}
-            error={step.isError && step.variables.action === "mapping" ? step.error : null}
-            onSubmit={(mapping) => step.mutate({ action: "mapping", mapping })}
+            isSaving={isSaving}
+            refusal={refusal}
+            onSubmit={onSubmit}
             secondaryAction={secondaryAction}
           />
         )}

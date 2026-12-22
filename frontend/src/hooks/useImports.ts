@@ -19,6 +19,13 @@ import type {
 
 const IMPORTS_KEY = ["imports"] as const;
 const SEATS_KEY = ["imported-seats"] as const;
+/**
+ * Key of one import in the query cache.
+ *
+ * @param id - The import.
+ * @returns The key.
+ */
+export const importKey = (id: string) => [...IMPORTS_KEY, "detail", id] as const;
 /** How often a page asks how far a running import is. */
 export const IMPORT_POLL_MS = 3000;
 /** The same after a request that failed, for example while the server restarts. */
@@ -69,7 +76,7 @@ export function useImportBatches(page: number) {
  */
 export function useImportBatch(id: string) {
   const query = useQuery<ImportBatch>({
-    queryKey: [...IMPORTS_KEY, "detail", id],
+    queryKey: importKey(id),
     queryFn: () => api.imports.get(id),
     refetchInterval: ({ state }) =>
       pollInterval(
@@ -159,7 +166,7 @@ export function useImportStep(id: string) {
       step.action === "mapping"
         ? api.imports.setMapping(id, step.mapping)
         : api.imports.act(id, step.action),
-    onSuccess: (batch) => queryClient.setQueryData([...IMPORTS_KEY, "detail", id], batch),
+    onSuccess: (batch) => queryClient.setQueryData(importKey(id), batch),
     // Also after a refusal: a colleague may have gone on with it, and the page then shows that.
     onSettled: () => queryClient.invalidateQueries({ queryKey: IMPORTS_KEY }),
   });

@@ -275,6 +275,71 @@ describe("the steps of an import", () => {
   });
 });
 
+describe("a colleague who was faster", () => {
+  it("says why a step was refused, until the import goes on", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    open({});
+    await user.click(await screen.findByRole("button", { name: "Cancel import" }));
+    batch = { ...batch, status: "applying" };
+    refusal = {
+      status: 400,
+      body: ["This import has already started, so it cannot be cancelled."],
+    };
+    await user.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel import" }),
+    );
+
+    expect(await screen.findByText("Importing")).toBeVisible();
+    expect(await screen.findByText(/^This import has already started/)).toBeVisible();
+
+    batch = { ...batch, status: "applied", applied_at: "2026-10-05T11:00:00Z" };
+    await act(() => vi.advanceTimersByTimeAsync(IMPORT_POLL_MS));
+    expect(await screen.findByText("2 created, 1 error")).toBeVisible();
+    expect(screen.queryByText(/^This import has already started/)).toBeNull();
+  });
+
+  it("says why the columns were refused, also when their form is gone", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    open({ status: "uploaded", validated_at: null, counts: {} });
+    const check = await screen.findByRole("button", { name: "Check the rows" });
+    batch = { ...batch, status: "validating" };
+    refusal = { status: 400, body: ["The columns of this import cannot be changed now."] };
+    await user.click(check);
+
+    expect(await screen.findByText("Checking the rows")).toBeVisible();
+    const reason = "The columns of this import cannot be changed now.";
+    expect(await screen.findByText(reason)).toBeVisible();
+
+    // The check takes a moment, and the numbers after it are not about the columns chosen here.
+    batch = makeBatch();
+    await act(() => vi.advanceTimersByTimeAsync(IMPORT_POLL_MS));
+    expect(await screen.findByRole("heading", { name: "Review the rows" })).toBeVisible();
+    expect(screen.getByText(reason)).toBeVisible();
+  });
+
+  it("says why the form of the columns went away by itself", async () => {
+    open({ status: "uploaded", validated_at: null, counts: {} });
+    expect(await screen.findByLabelText("Club ID")).toBeVisible();
+
+    batch = makeBatch({ status: "applying" });
+    fireEvent.focus(window);
+
+    expect(await screen.findByText("Importing")).toBeVisible();
+    expect(screen.getByText("This import changed in the meantime")).toBeVisible();
+    expect(screen.getByText("The columns you chose here were not saved.")).toBeVisible();
+  });
+
+  it("does not say so after the staff member's own step", async () => {
+    open({ status: "uploaded", validated_at: null, counts: {} });
+    await userEvent.click(await screen.findByRole("button", { name: "Check the rows" }));
+
+    expect(await screen.findByText("Checking the rows")).toBeVisible();
+    expect(screen.queryByText("This import changed in the meantime")).toBeNull();
+  });
+});
+
 describe("a failed import", () => {
   it("reads a file again, and offers only a new upload once the file is gone", async () => {
     open({
