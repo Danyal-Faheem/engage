@@ -248,7 +248,8 @@ def _checked_mapping(batch: ImportBatch, mapping: Mapping[str, str]) -> dict[str
         mapping: Column name to field. An empty field leaves the column out.
 
     Returns:
-        The mapping without the columns that are left out.
+        The field of every column of the file, which is empty for one that is left out. The next
+        file of the source starts with it.
 
     Raises:
         ValidationError: If the mapping cannot be used.
@@ -266,7 +267,7 @@ def _checked_mapping(batch: ImportBatch, mapping: Mapping[str, str]) -> dict[str
     ]
     if missing:
         raise ValidationError({"mapping": f"Choose a column for: {', '.join(missing)}."})
-    return chosen
+    return {header: chosen.get(header, "") for header in batch.headers}
 
 
 @transaction.atomic

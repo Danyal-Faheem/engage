@@ -4515,10 +4515,11 @@ export interface components {
     /**
      * @description An import: its file, where it stands, and how many rows had which result.
      *
-     *     ``mapping`` is a suggestion until staff save it. ``counts`` says what is expected once the rows
-     *     are checked, and what happened once they are applied. ``counts.written`` is how many rows the
-     *     import has created or updated so far, also when it failed or was cancelled after that. Before
-     *     the first check ``counts`` is empty.
+     *     ``mapping`` is a suggestion until staff save it. A column that staff left out has an empty
+     *     field, also in the suggestion for the next file of the same system. ``counts`` says what is
+     *     expected once the rows are checked, and what happened once they are applied.
+     *     ``counts.written`` is how many rows the import has created or updated so far, also when it
+     *     failed or was cancelled after that. Before the first check ``counts`` is empty.
      */
     ImportBatch: {
       /** Format: uuid */

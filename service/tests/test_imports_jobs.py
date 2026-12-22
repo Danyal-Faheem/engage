@@ -135,12 +135,35 @@ def test_a_file_goes_from_upload_to_applied(staff: User) -> None:
 
 def test_the_next_file_of_a_source_starts_with_the_columns_chosen_last_time(staff: User) -> None:
     first = advance(upload(staff))
-    set_mapping(staff, first, {"source_id": "source_id", "about": "name", "name": ""})
+    chosen = {"source_id": "source_id", "about": "name", "name": ""}
+    set_mapping(staff, first, chosen)
     other = advance(upload(staff, source_key="other", source_label="Other"))
     again = advance(upload(staff))
 
-    assert again.mapping == {"source_id": "source_id", "about": "name"}
+    # A column that was left out stays out, although its name is that of a field.
+    assert again.mapping == chosen
     assert other.mapping == {"source_id": "source_id", "name": "name"}
+
+    # A column that is new gets a suggestion. One that the request does not name is left out too.
+    wider = "source_id,name,about,slug\nc-1,Chess,Old,chess\n"
+    more = advance(upload(staff, wider))
+    assert more.mapping == {**chosen, "slug": "slug"}
+    set_mapping(staff, more, {"source_id": "source_id", "about": "name"})
+    assert advance(upload(staff, wider)).mapping == {**chosen, "slug": ""}
+
+
+def test_a_column_that_is_left_out_is_never_stored(staff: User) -> None:
+    """Also not for a row with an error, which keeps what the file says."""
+    batch = advance(upload(staff, "source_id,name,about\nc-1,,Private\nc-2,Go,Private\n"))
+    chosen = {"source_id": "source_id", "name": "name", "about": ""}
+
+    batch = advance(set_mapping(staff, batch, chosen))
+
+    assert batch.mapping == chosen
+    assert [row.values for row in batch.rows.order_by("row_number")] == [
+        {"source_id": "c-1"},
+        {"source_id": "c-2", "name": "Go"},
+    ]
 
 
 def test_changing_the_columns_and_changing_them_back_checks_the_rows_each_time(

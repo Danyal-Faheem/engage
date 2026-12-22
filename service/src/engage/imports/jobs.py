@@ -171,9 +171,9 @@ def _checked_rows(batch: ImportBatch, sheet: Sheet) -> list[ImportRow]:
         One unsaved row for each row of the file.
     """
     columns = {
-        batch.mapping[header]: index
+        field: index
         for index, header in enumerate(sheet.headers)
-        if header in batch.mapping
+        if (field := batch.mapping.get(header))
     }
     cleaner = RowCleaner(batch.kind)
     width = len(sheet.headers)
