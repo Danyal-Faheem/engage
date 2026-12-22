@@ -219,8 +219,27 @@ def _scrub_sentry_mapping(mapping: dict[str, Any]) -> None:
             mapping[key] = _scrub_sentry_value(mapping[key])
 
 
+def _drop_frame_variables(event: dict[str, Any]) -> None:
+    """Remove the local variables of every stack frame in a Sentry event, in place.
+
+    A local can hold a decrypted key or a PIN under any name, so scrubbing by name is not enough.
+    """
+    holders: list[Any] = [event]
+    for section in ("exception", "threads"):
+        interface = event.get(section)
+        if isinstance(interface, dict) and isinstance(interface.get("values"), list):
+            holders.extend(interface["values"])
+    for holder in holders:
+        stacktrace = holder.get("stacktrace") if isinstance(holder, dict) else None
+        frames = stacktrace.get("frames") if isinstance(stacktrace, dict) else None
+        for frame in frames if isinstance(frames, list) else ():
+            if isinstance(frame, dict):
+                frame.pop("vars", None)
+
+
 def _sentry_before_send(event: dict[str, Any], _hint: dict[str, Any]) -> dict[str, Any]:
-    """Strip cookies, auth headers, tokens, PINs, exceptions, and breadcrumbs before Sentry."""
+    """Strip cookies, auth headers, tokens, PINs, local variables, and breadcrumbs before Sentry."""
+    _drop_frame_variables(event)
     req = event.get("request")
     if isinstance(req, dict):
         for section in ("headers", "cookies", "data", "env"):
@@ -284,6 +303,7 @@ def init_sentry(dsn: str | None = None) -> bool:
     sentry_sdk.init(
         dsn=resolved_dsn,
         send_default_pii=False,
+        include_local_variables=False,
         before_send=_sentry_before_send,
     )
     return True

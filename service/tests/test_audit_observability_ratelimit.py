@@ -796,6 +796,7 @@ def test_init_sentry_optional_and_before_send_scrubbing() -> None:
         fake_sdk.init.assert_called_once()
         kwargs = fake_sdk.init.call_args.kwargs
         assert kwargs["send_default_pii"] is False
+        assert kwargs["include_local_variables"] is False
         assert callable(kwargs["before_send"])
 
     scrubbed = _sentry_before_send(
@@ -825,6 +826,24 @@ def test_init_sentry_optional_and_before_send_scrubbing() -> None:
         "my-secret-tok",
     ):
         assert sensitive not in serialized
+
+
+def test_sentry_events_carry_no_local_variables() -> None:
+    """Locals are dropped from every stack trace even if the SDK option stops working."""
+
+    def stacktrace() -> dict[str, object]:
+        return {"frames": [{"function": "sign", "lineno": 7, "vars": {"pem": "PRIVATE KEY"}}]}
+
+    event = {
+        "stacktrace": stacktrace(),
+        "exception": {"values": [{"type": "ValueError", "stacktrace": stacktrace()}, {}]},
+        "threads": {"values": [{"stacktrace": stacktrace()}, {"stacktrace": None}]},
+    }
+    sent = _sentry_before_send(event, {})
+    assert "PRIVATE KEY" not in json.dumps(sent)
+    assert sent["exception"]["values"][0]["stacktrace"]["frames"] == [
+        {"function": "sign", "lineno": 7}
+    ]
 
 
 # ---------------------------------------------------------------------------
