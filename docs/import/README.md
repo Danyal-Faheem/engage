@@ -78,7 +78,7 @@ An officer seat waits for approval by campus staff. Someone who left gets no sea
 | `club_source_id` | Yes | `source_id` of the club. |
 | `title` | Yes | Text. |
 | `starts_at`, `ends_at` | Yes | `2024-09-01 18:00`, or with an offset: `2024-09-01T18:00:00-04:00`. A date without a time is refused. In a workbook, Engage reads a date cell without a time as midnight and adds a remark. |
-| `timezone` | | Such as `America/New_York`. The campus time zone when empty. |
+| `timezone` | | Such as `America/New_York`. The campus time zone when empty, also when the event was imported with another one before. |
 | `location`, `description` | | Text. |
 | `category` | | `workshop`, `social`, `speaker`, `competition` or `meeting` |
 
@@ -134,6 +134,7 @@ Correct the rows with an error in your file and upload it again. The rows that w
 
 ## Import a file again
 
+- **After you correct the campus time zone** (`ENGAGE_TIME_ZONE`), import the file of events again. The events move, and so do the check-ins that had no time in the file. A check-in with a time keeps it.
 - **Clubs and events** change only where the file has a new value and nobody edited the field in Engage since the last import. A club or event that was deleted in Engage does not come back.
 - **People:** a later file never changes a person's name or sign-in ID. A person whose sign-in ID changed is an error.
 - **Memberships and attendance** are only ever added. An existing membership stays as it is, whatever its state.

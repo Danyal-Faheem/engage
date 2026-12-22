@@ -1134,6 +1134,21 @@ def join_registrations(user: User, joined: User, shared: Sequence[Event]) -> Non
     Registration.objects.filter(user=joined).update(user=user)
 
 
+def _move_assumed_check_ins(event: Event, old_start: datetime) -> None:
+    """Move the check-ins of an imported event that were put at its start, when the start moves.
+
+    An import uses the start when the file does not say when a person arrived.
+
+    Args:
+        event: The locked event, with its new times saved.
+        old_start: When the event started before.
+    """
+    if event.source == RecordSource.IMPORTED and event.starts_at != old_start:
+        Attendance.objects.filter(
+            registration__event=event, source=RecordSource.IMPORTED, checked_in_at=old_start
+        ).update(checked_in_at=event.starts_at, updated_at=timezone.now())
+
+
 @transaction.atomic
 def import_past_event(
     actor: User, organization: Organization, event: Event | None, fields: Mapping[str, Any]
@@ -1170,12 +1185,15 @@ def import_past_event(
     else:
         locked = Event.objects.select_for_update().get(pk=event.pk)
         locked.calendar_sequence += 1
+    old_start = locked.starts_at
     for field, value in fields.items():
         setattr(locked, field, value)
     locked.full_clean()
     if locked.ends_at > timezone.now():
         raise ValidationError({"ends_at": UPCOMING_EVENT_REFUSAL})
     locked.save()
+    if event is not None:
+        _move_assumed_check_ins(locked, old_start)
     return locked
 
 
@@ -1382,6 +1400,7 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
     if locked.starts_at != old_schedule["starts_at"]:
         # A reminder sent for the old time must not stop the one for the new time.
         ReminderDispatch.objects.filter(registration__event=locked).delete()
+        _move_assumed_check_ins(locked, old_schedule["starts_at"])
     if locked.status == Event.Status.PUBLISHED:
         # A larger capacity, or a waitlist turned on, can open seats. Promotion is a no-op when no
         # seat is free, so a capacity decrease never moves anyone off the waitlist.

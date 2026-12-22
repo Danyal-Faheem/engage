@@ -19,7 +19,13 @@ from engage.accounts.models import User
 from engage.accounts.privacy import erase_user
 from engage.audit.models import AuditEvent
 from engage.events.models import Attendance, Event, RecordSource, Registration
-from engage.events.services import create_event, import_attendance, publish_event, void_attendance
+from engage.events.services import (
+    create_event,
+    import_attendance,
+    publish_event,
+    update_event,
+    void_attendance,
+)
 from engage.identity.models import LoginProvider, ProviderAccount
 from engage.imports import people
 from engage.imports.jobs import run_apply
@@ -498,6 +504,56 @@ def test_a_date_cell_without_a_time_is_read_as_midnight_and_staff_are_told(
     assert set(Attendance.objects.values_list("checked_in_at", flat=True)) == {midnight}
     # Nothing is written the second time, so there is nothing to look at.
     assert outcome(check_file(staff, "attendance", content.getvalue())) == ("unchanged", [])
+
+
+def test_a_corrected_campus_time_zone_corrects_events_and_assumed_check_ins(
+    staff: User, campus: Organization, settings: Any
+) -> None:
+    party = {**EVENT, "source_id": "e-2", "timezone": ""}
+    came = {**CAME, "event_source_id": "e-2"}
+    settings.TIME_ZONE = "UTC"
+    run(staff, "events", party)
+    run(
+        staff,
+        "attendance",
+        came,
+        {**came, "person_source_id": "p-2", "checked_in_at": "2024-04-01T18:05Z"},
+    )
+    void_attendance(staff, Attendance.objects.get(registration__user=person()))
+    settings.TIME_ZONE = "America/New_York"
+
+    assert outcome(run(staff, "events", party)) == ("update", [])
+
+    event = Event.objects.get(timezone="America/New_York", registrations__user=person())
+    assert event.starts_at == datetime(2024, 4, 1, 22, tzinfo=UTC)
+    # The file did not say when Sara came, so she came at the start. Tom's time is from the file.
+    times = Attendance.objects.values_list("registration__user", "checked_in_at")
+    assert dict(times) == {
+        person().pk: event.starts_at,
+        person("sub-2").pk: datetime(2024, 4, 1, 18, 5, tzinfo=UTC),
+    }
+    assert outcome(run(staff, "events", party)) == ("unchanged", [])
+
+
+def test_assumed_check_ins_follow_an_event_that_an_officer_moves(
+    staff: User, campus: Organization
+) -> None:
+    run(
+        staff,
+        "attendance",
+        CAME,
+        {**CAME, "person_source_id": "p-2", "checked_in_at": "2024-04-01 18:20"},
+    )
+    event = Event.objects.get()
+    earlier = event.starts_at - timedelta(days=1)
+
+    update_event(staff, event, starts_at=earlier)
+
+    times = Attendance.objects.values_list("registration__user", "checked_in_at")
+    assert dict(times) == {
+        person().pk: earlier,
+        person("sub-2").pk: datetime(2024, 4, 1, 22, 20, tzinfo=UTC),
+    }
 
 
 def test_one_refused_row_does_not_stop_the_others_of_its_event(
