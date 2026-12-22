@@ -21,6 +21,7 @@ from engage.accounts.privacy import erase_user
 from engage.audit.models import AuditEvent
 from engage.events.models import Attendance, Event, RecordSource, Registration
 from engage.events.services import (
+    check_in_registration,
     create_event,
     import_attendance,
     publish_event,
@@ -595,25 +596,34 @@ def test_a_corrected_campus_time_zone_corrects_events_and_assumed_check_ins(
     assert outcome(run(staff, "events", party)) == ("unchanged", [])
 
 
-def test_assumed_check_ins_follow_an_event_that_an_officer_moves(
+def test_only_assumed_check_ins_follow_an_event_that_an_officer_moves(
     staff: User, campus: Organization
 ) -> None:
+    """A time from the file stays, also when it is exactly the start."""
+    ada = {"source_id": "p-3", "subject": "sub-3", "display_name": "Ada"}
+    run(staff, "people", ada, login_provider=LoginProvider.objects.get())
     run(
         staff,
         "attendance",
         CAME,
-        {**CAME, "person_source_id": "p-2", "checked_in_at": "2024-04-01 18:20"},
+        {**CAME, "person_source_id": "p-2", "checked_in_at": "2024-04-01 18:00"},
+        {**CAME, "person_source_id": "p-3"},
     )
     event = Event.objects.get()
-    earlier = event.starts_at - timedelta(days=1)
+    start, earlier = event.starts_at, event.starts_at - timedelta(days=1)
+    # Staff give the same time in Engage, so it is not assumed any more.
+    registration = Registration.objects.get(user=person("sub-3"))
+    check_in_registration(staff, registration, checked_in_at=start)
+
+    def times() -> list[datetime | None]:
+        """Return when Sara, Tom and Ada came."""
+        came = dict(Attendance.objects.values_list("registration__user", "checked_in_at"))
+        return [came[person(subject).pk] for subject in ("sub-1", "sub-2", "sub-3")]
 
     update_event(staff, event, starts_at=earlier)
-
-    times = Attendance.objects.values_list("registration__user", "checked_in_at")
-    assert dict(times) == {
-        person().pk: earlier,
-        person("sub-2").pk: datetime(2024, 4, 1, 22, 20, tzinfo=UTC),
-    }
+    assert times() == [earlier, start, start]
+    update_event(staff, event, starts_at=start)
+    assert times() == [start, start, start]
 
 
 def test_one_refused_row_does_not_stop_the_others_of_its_event(
