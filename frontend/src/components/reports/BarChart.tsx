@@ -42,7 +42,7 @@ export const BarChart: React.FC<BarChartProps> = ({ label, bars, emptyText }) =>
   const height = Math.max(bars.length, 1) * ROW;
 
   return (
-    <figure className="m-0">
+    <figure>
       <svg
         viewBox={`0 0 ${WIDTH} ${height}`}
         role="img"

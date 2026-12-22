@@ -35,7 +35,7 @@ export const ReportRangePresets: React.FC<ReportRangePresetsProps> = ({
   onChange,
   thisTermAvailable,
 }) => (
-  <fieldset className="m-0 flex min-w-0 flex-wrap gap-2 border-0 p-0">
+  <fieldset className="flex min-w-0 flex-wrap gap-2 border-0 p-0">
     <legend className="sr-only">Date range</legend>
     {PRESETS.map((preset) => {
       const unavailable = preset.value === "this_term" && !thisTermAvailable;
