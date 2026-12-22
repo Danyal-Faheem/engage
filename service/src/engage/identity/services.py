@@ -26,6 +26,7 @@ from engage.identity.adapters.base import Profile
 from engage.identity.models import LoginProvider, ProviderAccount
 from engage.imports.erased import ErasedPersonError, kept_out, lti_key, provider_key
 from engage.lti.models import (
+    NAMELESS_LEARNER,
     AgsScoreJob,
     LaunchGrant,
     LTIIdentity,
@@ -547,7 +548,8 @@ def complete_first_launch(pending: PendingLaunch) -> None:
         registration=pending.registration, subject=pending.subject
     ).first()
     if identity is not None:
-        _complete_first_sign_in(identity, name=pending.display_name, email=None)
+        name = "" if pending.display_name == NAMELESS_LEARNER else pending.display_name
+        _complete_first_sign_in(identity, name=name, email=None)
 
 
 def resolve_lti_only_user(pending: PendingLaunch) -> User:

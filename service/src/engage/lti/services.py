@@ -40,6 +40,7 @@ from engage.identity.models import LoginProvider
 from engage.imports.models import ImportBatch, ImportedPerson
 
 from .models import (
+    NAMELESS_LEARNER,
     DeepLinkSession,
     LaunchGrant,
     LTIDeployment,
@@ -1565,7 +1566,7 @@ def validate_launch_claims(
         given = _optional_string(claims.get("given_name"), max_length=255)
         family = _optional_string(claims.get("family_name"), max_length=255)
         name = " ".join(part for part in (given, family) if part)
-    display_name = _optional_string(name, max_length=255) or "LTI user"
+    display_name = _optional_string(name, max_length=255) or NAMELESS_LEARNER
     subject = _required_string(claims, "sub", max_length=512)
     email = _optional_string(claims.get("email"), max_length=254) or None
     nrps_memberships_url, nrps_versions = (

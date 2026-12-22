@@ -28,7 +28,13 @@ from engage.identity.services import (
     resolve_lti_only_user,
     resolve_provider_user,
 )
-from engage.lti.models import LTIDeployment, LTIIdentity, LTIRegistration, PendingLaunch
+from engage.lti.models import (
+    NAMELESS_LEARNER,
+    LTIDeployment,
+    LTIIdentity,
+    LTIRegistration,
+    PendingLaunch,
+)
 from engage.lti.services import _digest, create_framed_deep_link_session
 
 SUBJECT = "student-1"
@@ -220,6 +226,18 @@ def test_first_launch_completes_the_imported_account(
     assert launch.is_consumed
     assert AuditEvent.objects.filter(action="identity.claimed").count() == 1
     assert User.objects.count() == 1
+
+
+def test_a_first_launch_without_a_name_keeps_the_name_from_the_file(
+    registration: LTIRegistration, client: Client
+) -> None:
+    imported = _imported(registration=registration)
+    _launch_row, path = _launch(registration, display_name=NAMELESS_LEARNER)
+
+    assert client.get(path).status_code == 302
+
+    imported.refresh_from_db()
+    assert (imported.display_name, imported.unclaimed_since) == ("KHAN S", None)
 
 
 def test_a_launch_that_fails_its_checks_completes_nothing(
