@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Mapping, Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from typing import Any
 
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -26,6 +26,7 @@ from .models import ImportKind
 
 # Some systems write year 1 for "no date".
 _EARLIEST_DAY = date(1900, 1, 1)
+_MIDNIGHT = "Engage reads this as midnight. If the time is missing, add it to the file."
 _CELL_ERROR = "This cell shows a spreadsheet error. Correct it and upload the file again."
 
 
@@ -103,6 +104,9 @@ class DateCell(serializers.Field[date, Any, str, Any]):
 class MomentCell(serializers.Field[datetime, Any, str, Any]):
     """A date and time: a date cell, or text such as 2024-09-01 18:00.
 
+    Text that gives only a day is refused. A date cell without a time cannot be told from one at
+    midnight, so ``RowCleaner.remarks`` points it out.
+
     The result has no zone unless the text gives an offset. The row's own time zone is applied
     later, because it is in another column.
     """
@@ -118,7 +122,9 @@ class MomentCell(serializers.Field[datetime, Any, str, Any]):
             parsed: datetime | None = data
         else:
             try:
-                parsed = parse_datetime(data) if isinstance(data, str) else None
+                # A day alone would parse as midnight.
+                is_moment = isinstance(data, str) and parse_date(data) is None
+                parsed = parse_datetime(data) if is_moment else None
             except ValueError:
                 parsed = None
         if parsed is None:
@@ -349,3 +355,20 @@ class RowCleaner:
         except serializers.ValidationError as exc:
             return raw, errors_from(exc)
         return {field: stored_value(value) for field, value in cleaned.items()}, []
+
+    def remarks(self, cells: Mapping[str, Any]) -> list[dict[str, str]]:
+        """Return what staff should look at in a row although it has no error.
+
+        Args:
+            cells: The mapped cells, by field.
+
+        Returns:
+            One entry for each date cell at midnight in a column that needs a time.
+        """
+        return [
+            error(field, "midnight", _MIDNIGHT)
+            for field, cell in cells.items()
+            if isinstance(cell, datetime)
+            and cell.time() == time.min
+            and isinstance(self._serializer.fields[field], MomentCell)
+        ]

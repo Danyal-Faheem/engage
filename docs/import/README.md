@@ -77,7 +77,7 @@ An officer seat waits for approval by campus staff. Someone who left gets no sea
 | `source_id` | Yes | The event's ID in the other system. |
 | `club_source_id` | Yes | `source_id` of the club. |
 | `title` | Yes | Text. |
-| `starts_at`, `ends_at` | Yes | `2024-09-01 18:00`, or with an offset: `2024-09-01T18:00:00-04:00` |
+| `starts_at`, `ends_at` | Yes | `2024-09-01 18:00`, or with an offset: `2024-09-01T18:00:00-04:00`. A date without a time is refused. In a workbook, Engage reads a date cell without a time as midnight and adds a remark. |
 | `timezone` | | Such as `America/New_York`. The campus time zone when empty. |
 | `location`, `description` | | Text. |
 | `category` | | `workshop`, `social`, `speaker`, `competition` or `meeting` |
@@ -90,7 +90,7 @@ The event must have ended. Create events that are still to come in Engage, so th
 | --- | --- | --- |
 | `event_source_id` | Yes | `source_id` of the event. |
 | `person_source_id` | Yes | `source_id` of the person. |
-| `checked_in_at` | | When the person arrived, in the event's time zone unless it has an offset. Engage adds a remark when it is more than a day before or after the event. |
+| `checked_in_at` | | When the person arrived, written like the times of an event and in its time zone unless it has an offset. The start of the event when empty. Engage adds a remark when it is more than a day before or after the event. |
 
 One row is one person who was there. Leave out people who signed up and did not come.
 

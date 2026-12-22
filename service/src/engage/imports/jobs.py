@@ -173,14 +173,14 @@ def _checked_rows(batch: ImportBatch, sheet: Sheet) -> list[ImportRow]:
     cleaner = RowCleaner(batch.kind)
     width = len(sheet.headers)
     rows: list[ImportRow] = []
+    remarks: dict[int, list[dict[str, str]]] = {}
     seen: dict[tuple[str, str], int] = {}
     for number, cells in sheet.rows:
-        values, errors = cleaner.clean(
-            {
-                field: cells[index] if index < len(cells) else None
-                for field, index in columns.items()
-            }
-        )
+        named = {
+            field: cells[index] if index < len(cells) else None for field, index in columns.items()
+        }
+        values, errors = cleaner.clean(named)
+        remarks[number] = cleaner.remarks(named)
         # In a CSV this means a comma without quotation marks, so the values are in the wrong
         # columns. In a workbook it is only a note beside the table.
         if batch.file_format == ImportBatch.FileFormat.CSV and any(cells[width:]):
@@ -220,6 +220,8 @@ def _checked_rows(batch: ImportBatch, sheet: Sheet) -> list[ImportRow]:
     check = KINDS[batch.kind].check(batch, [row.values for row in valid])
     for row in valid:
         _store_outcome(row, _check_outcome(check, row))
+        if row.action in (ImportRow.Action.CREATE, ImportRow.Action.UPDATE):
+            row.errors = [*remarks[row.row_number], *row.errors]
     return rows
 
 

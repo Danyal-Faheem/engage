@@ -547,6 +547,9 @@ def test_event_times_use_the_zone_of_the_row_and_then_the_campus(
         ({"starts_at": "0001-01-01 00:00", "timezone": "Asia/Tokyo"}, "starts_at"),
         ({"starts_at": "0001-01-01T00:00:00Z"}, "starts_at"),
         ({"starts_at": "0202-09-01 18:00"}, "starts_at"),
+        ({"starts_at": "2024-09-01"}, "starts_at"),
+        ({"starts_at": "20240901"}, "starts_at"),
+        ({"starts_at": "2024-W35-7"}, "starts_at"),
         ({"starts_at": datetime(1899, 12, 31, 23, 59)}, "starts_at"),
     ],
 )

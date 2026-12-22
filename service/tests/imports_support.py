@@ -29,10 +29,17 @@ def check(
     writer = csv.DictWriter(text, names)
     writer.writeheader()
     writer.writerows(rows)
+    return check_file(staff, kind, text.getvalue().encode(), source=source, **binding)
+
+
+def check_file(
+    staff: User, kind: str, content: bytes, *, source: str = "old", **binding: Any
+) -> ImportBatch:
+    """Upload a file and take it as far as staff can review it."""
     batch = create_batch(
         staff,
         kind=kind,
-        upload=SimpleUploadedFile("file.csv", text.getvalue().encode()),
+        upload=SimpleUploadedFile("file", content),
         source_key=source,
         source_label=source.title(),
         **binding,

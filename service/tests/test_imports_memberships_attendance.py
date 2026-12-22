@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import time
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
@@ -12,6 +13,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import connection
 from django.test import Client
 from django.utils import timezone
+from openpyxl import Workbook
 
 from engage.accounts.models import User
 from engage.accounts.privacy import erase_user
@@ -40,7 +42,7 @@ from engage.organizations.services import (
     remove_member,
 )
 from engage.reports.services import _campus_day_counts
-from imports_support import NOTHING, apply, check, outcome, run, sent
+from imports_support import NOTHING, apply, check, check_file, outcome, run, sent
 
 SARA = {"source_id": "p-1", "subject": "sub-1", "display_name": "KHAN S"}
 TOM = {"source_id": "p-2", "subject": "sub-2", "display_name": "Tom Lee"}
@@ -396,6 +398,7 @@ def test_attendance_that_was_voided_or_cancelled_in_engage_stays_so(
         ({"checked_in_at": "2999-01-01 10:00"}, "checked_in_at", "upcoming"),
         ({"checked_in_at": "0001-01-01T00:00:00+05:00"}, "checked_in_at", "too_early"),
         ({"checked_in_at": "0001-01-01T00:00:00Z"}, "checked_in_at", "too_early"),
+        ({"checked_in_at": "2024-04-01"}, "checked_in_at", "invalid"),
     ],
 )
 def test_attendance_that_cannot_be_right_is_an_error(
@@ -424,6 +427,32 @@ def test_attendance_far_from_its_event_is_recorded_with_a_remark(
     assert outcome(apply(staff, batch)) == ("create", remarks)
 
     assert Attendance.objects.count() == 1
+
+
+def test_a_date_cell_without_a_time_is_read_as_midnight_and_staff_are_told(
+    staff: User, campus: Organization
+) -> None:
+    """A workbook stores a date and midnight on that date in the same way."""
+    book = Workbook()
+    for row in (
+        list(CAME) + ["checked_in_at"],
+        ["e-1", "p-1", date(2024, 4, 1)],
+        ["e-1", "p-2", "2024-04-01 00:00"],
+    ):
+        book.active.append(row)
+    content = io.BytesIO()
+    book.save(content)
+    batch = check_file(staff, "attendance", content.getvalue())
+    assert outcome(batch, 2) == ("create", [("checked_in_at", "midnight")])
+    assert outcome(batch, 3) == ("create", [])
+
+    apply(staff, batch)
+
+    assert outcome(batch, 2) == ("create", [("checked_in_at", "midnight")])
+    midnight = datetime(2024, 4, 1, 4, tzinfo=UTC)
+    assert set(Attendance.objects.values_list("checked_in_at", flat=True)) == {midnight}
+    # Nothing is written the second time, so there is nothing to look at.
+    assert outcome(check_file(staff, "attendance", content.getvalue())) == ("unchanged", [])
 
 
 def test_one_refused_row_does_not_stop_the_others_of_its_event(
