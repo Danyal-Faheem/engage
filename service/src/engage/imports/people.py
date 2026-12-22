@@ -47,6 +47,8 @@ _SEAT = (
     "This person has another officer title or term in Engage, and the file does not change it. "
     "Change it in Engage if the file is right."
 )
+# The code of the remark about every new officer. It is never beside another one.
+SEAT_WAITS = "seat_waits"
 # A check-in further from its event than this is probably a wrong date.
 _CLOSE_TO_EVENT = timedelta(days=1)
 
@@ -456,7 +458,7 @@ def _new_member_outcome(values: Mapping[str, Any]) -> Outcome:
             if "left_on" in values
             else error(
                 "role",
-                "seat_waits",
+                SEAT_WAITS,
                 "This person joins as a member. The officer role waits for staff to approve it.",
             )
         )
@@ -589,7 +591,11 @@ def apply_membership(actor: User, batch: ImportBatch, values: Mapping[str, Any])
     if _is_officer_row(values) and not has_left:
         title, position, term = _Seats.read([club]).seat(club, values)
         ImportedSeat.objects.create(
-            membership=membership, officer_title=title, position=position, term=term
+            membership=membership,
+            source_label=batch.source_label,
+            officer_title=title,
+            position=position,
+            term=term,
         )
     outcome = _new_member_outcome(values)
     return Outcome(outcome.action, membership, outcome.notes)

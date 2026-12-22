@@ -31,7 +31,7 @@ from engage.identity.models import LoginProvider, ProviderAccount
 from engage.imports import people
 from engage.imports.jobs import run_apply
 from engage.imports.models import ImportBatch, ImportedPerson, ImportedSeat
-from engage.imports.services import apply_batch, decide_seats
+from engage.imports.services import decide_seats
 from engage.integrations.models import WebhookEndpoint, WebhookEventType
 from engage.integrations.services import WEBHOOK_DELIVER_JOB
 from engage.jobs.models import Job
@@ -50,7 +50,7 @@ from engage.organizations.services import (
     request_membership,
 )
 from engage.reports.services import _campus_day_counts
-from imports_support import NOTHING, apply, check, check_file, outcome, run, sent
+from imports_support import NOTHING, apply, check, check_file, outcome, run, sent, start_apply
 
 SARA = {"source_id": "p-1", "subject": "sub-1", "display_name": "KHAN S"}
 TOM = {"source_id": "p-2", "subject": "sub-2", "display_name": "Tom Lee"}
@@ -139,6 +139,21 @@ def test_a_member_sees_when_they_joined_and_not_when_the_file_came(
     (membership,) = client.get("/api/v1/me/involvement/").json()["memberships"]
 
     assert membership["joined_on"] == "2023-09-01"
+
+
+def test_a_request_that_waits_has_no_join_date(
+    staff: User, campus: Organization, client: Client
+) -> None:
+    """The row can be older than the request, for example when an import made it."""
+    run(staff, "memberships", {**MEMBER, "joined_on": "2023-09-01", "left_on": "2024-05-01"})
+    Organization.objects.update(membership_policy=Organization.MembershipPolicy.APPROVAL)
+    Membership.objects.update(created_at=timezone.now() - timedelta(days=60))
+    request_membership(campus, person())
+    client.force_login(person())
+
+    (membership,) = client.get("/api/v1/me/involvement/").json()["memberships"]
+
+    assert (membership["state"], membership["joined_on"]) == ("pending", None)
 
 
 def test_a_member_without_a_date_joined_today_and_one_with_an_end_has_left(
@@ -281,6 +296,19 @@ def test_only_staff_import_and_only_into_clubs(staff: User, campus: Organization
         import_attendance(person(), Event.objects.get(), {person().pk: None})
 
 
+def test_a_row_about_the_same_two_things_again_is_an_error_of_the_whole_row(
+    staff: User, campus: Organization
+) -> None:
+    """Neither ID is wrong by itself, and there is no column with an ID of the row."""
+    members = check(staff, "memberships", MEMBER, OFFICER, {**MEMBER, "person_source_id": "p-2"})
+    came = check(staff, "attendance", CAME, {**CAME, "person_source_id": "p-2"}, CAME)
+
+    assert [outcome(members, number)[0] for number in (2, 3, 4)] == ["create", "error", "create"]
+    assert outcome(members, 3) == ("error", [("", "repeated")])
+    assert outcome(came, 4) == ("error", [("", "repeated")])
+    assert came.rows.get(row_number=4).errors[0]["message"] == "Row 2 has the same IDs."
+
+
 # Officers
 
 
@@ -365,7 +393,7 @@ def test_an_officer_who_left_gets_no_seat(staff: User, campus: Organization) -> 
     )
 
     assert outcome(batch) == ("create", [("role", "no_seat")])
-    assert seen(batch) == {"create": 1}
+    assert seen(batch) == {"create": 1, "remarks": 1}
     assert Membership.objects.get().state == "left"
     assert not ImportedSeat.objects.exists()
 
@@ -515,7 +543,7 @@ def test_attendance_far_from_its_event_is_recorded_with_a_remark(
 def test_a_date_cell_without_a_time_is_read_as_midnight_and_staff_are_told(
     staff: User, campus: Organization
 ) -> None:
-    """A workbook stores a date and midnight on that date in the same way."""
+    """A workbook stores a date and midnight on that date in the same way, and so do databases."""
     book = Workbook()
     for row in (
         list(CAME) + ["checked_in_at"],
@@ -526,12 +554,12 @@ def test_a_date_cell_without_a_time_is_read_as_midnight_and_staff_are_told(
     content = io.BytesIO()
     book.save(content)
     batch = check_file(staff, "attendance", content.getvalue())
-    assert outcome(batch, 2) == ("create", [("checked_in_at", "midnight")])
-    assert outcome(batch, 3) == ("create", [])
+    midnight_remark = ("create", [("checked_in_at", "midnight")])
+    assert outcome(batch, 2) == outcome(batch, 3) == midnight_remark
 
     apply(staff, batch)
 
-    assert outcome(batch, 2) == ("create", [("checked_in_at", "midnight")])
+    assert outcome(batch, 2) == outcome(batch, 3) == midnight_remark
     midnight = datetime(2024, 4, 1, 4, tzinfo=UTC)
     assert set(Attendance.objects.values_list("checked_in_at", flat=True)) == {midnight}
     # Nothing is written the second time, so there is nothing to look at.
@@ -752,7 +780,7 @@ _race_guarantee = pytest.mark.skipif(
 
 def _applying(staff: User, batch: ImportBatch) -> dict[str, Any]:
     """Press "Apply" and return what the job is given."""
-    apply_batch(staff, batch)
+    start_apply(staff, batch)
     batch.refresh_from_db()
     return {"batch_id": str(batch.pk), "attempt": batch.attempt}
 

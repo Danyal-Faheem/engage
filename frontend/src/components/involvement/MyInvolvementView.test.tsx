@@ -49,6 +49,14 @@ describe("MyInvolvementView imported history", () => {
           joined_on: "2023-09-01",
           created_at: "2026-12-22T10:00:00Z",
         } as Membership,
+        {
+          id: "membership-2",
+          role: "member",
+          state: "pending",
+          organization: { name: "Film Society", slug: "film-society" },
+          joined_on: null,
+          created_at: "2026-12-22T10:00:00Z",
+        } as Membership,
       ],
       registrations: [],
       attendances: [],
@@ -57,6 +65,8 @@ describe("MyInvolvementView imported history", () => {
 
     const row = (await screen.findByRole("link", { name: "Chess Circle" })).closest("li");
     expect(row).toHaveTextContent(/Since .*2023/);
+    const request = screen.getByRole("link", { name: "Film Society" }).closest("li");
+    expect(request).not.toHaveTextContent(/Since|·/);
   });
 
   it("does not call imported attendance a check-in", async () => {

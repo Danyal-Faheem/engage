@@ -931,10 +931,21 @@ export const api = {
     },
 
     /**
-     * Starts the next step. `apply` imports the checked rows, `reread` tries to read a file again,
-     * and `cancel` ends an import that is not being applied and deletes its file.
+     * Imports the checked rows. `validatedAt` is the value of the import that staff reviewed, and
+     * the server refuses when the rows were checked again since.
      */
-    act: async (id: string, action: "apply" | "reread" | "cancel"): Promise<ImportBatch> => {
+    apply: async (id: string, validatedAt: string | null): Promise<ImportBatch> => {
+      return request<ImportBatch>(`/api/v1/imports/${id}/apply/`, {
+        method: "POST",
+        body: JSON.stringify({ validated_at: validatedAt }),
+      });
+    },
+
+    /**
+     * Starts another step. `reread` tries to read a file again, and `cancel` ends an import that is
+     * not being applied and deletes its file.
+     */
+    act: async (id: string, action: "reread" | "cancel"): Promise<ImportBatch> => {
       return request<ImportBatch>(`/api/v1/imports/${id}/${action}/`, { method: "POST" });
     },
 

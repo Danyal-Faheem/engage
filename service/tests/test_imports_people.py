@@ -26,11 +26,10 @@ from engage.identity.models import (
 )
 from engage.identity.services import create_imported_account, resolve_provider_user
 from engage.imports.models import ImportBatch, ImportedPerson, ImportRow
-from engage.imports.services import apply_batch
 from engage.integrations.models import WebhookEndpoint, WebhookEventType
 from engage.jobs.services import run_pending_jobs
 from engage.lti.models import LTIIdentity, LTIRegistration
-from imports_support import NOTHING, apply, check, outcome, run, sent
+from imports_support import NOTHING, apply, check, outcome, run, sent, start_apply
 
 ISSUER = "https://moodle.example.edu"
 SARA = {"source_id": "p-1", "subject": "sub-1", "display_name": "KHAN S"}
@@ -290,10 +289,10 @@ def test_a_sign_in_that_is_turned_off_stops_a_people_file_at_every_step(
     batch = check(staff, "people", SARA, **{sign_in: source})
     turn(False)
     with pytest.raises(ValidationError, match="turned off"):
-        apply_batch(staff, batch)
+        start_apply(staff, batch)
 
     turn(True)
-    apply_batch(staff, batch)
+    start_apply(staff, batch)
     turn(False)
     run_pending_jobs()
     batch.refresh_from_db()

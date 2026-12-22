@@ -16,6 +16,7 @@ from uuid import UUID
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
+from django.db.models import QuerySet
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -28,8 +29,8 @@ from engage.organizations.services import appoint_officer
 
 from .files import MAX_UPLOAD_BYTES, ImportFileError, sniff_format
 from .kinds import KINDS
-from .models import ImportBatch, ImportedSeat, ImportUpload
-from .people import closed_sign_in, identifies_by_address
+from .models import ImportBatch, ImportedSeat, ImportRow, ImportUpload
+from .people import SEAT_WAITS, closed_sign_in, identifies_by_address
 from .rows import import_fields
 
 IMPORT_PARSE_JOB = "imports.parse"
@@ -38,6 +39,8 @@ IMPORT_APPLY_JOB = "imports.apply"
 
 _Status = ImportBatch.Status
 _Outcome = ImportedSeat.Outcome
+# The results of a row that writes something.
+WRITES = (ImportRow.Action.CREATE, ImportRow.Action.UPDATE)
 # The job that moves a batch on from each working status.
 _JOBS: dict[str, str] = {
     _Status.READING: IMPORT_PARSE_JOB,
@@ -45,6 +48,11 @@ _JOBS: dict[str, str] = {
     _Status.APPLYING: IMPORT_APPLY_JOB,
 }
 _DATA_GONE = "The data of this import was deleted. Upload the file again."
+_PARTLY_IMPORTED = (
+    "Some rows are imported already, so the columns cannot change. Import the rest, or upload the "
+    "file again."
+)
+_CHECKED_AGAIN = "This import was checked again. Review it first."
 _TIMED_OUT = "Nobody finished this import in time, so Engage cancelled it."
 
 
@@ -243,7 +251,8 @@ def _checked_mapping(batch: ImportBatch, mapping: Mapping[str, str]) -> dict[str
         mapping: Column name to field. An empty field leaves the column out.
 
     Returns:
-        The mapping without the columns that are left out.
+        The field of every column of the file, which is empty for one that is left out. The next
+        file of the source starts with it.
 
     Raises:
         ValidationError: If the mapping cannot be used.
@@ -261,7 +270,7 @@ def _checked_mapping(batch: ImportBatch, mapping: Mapping[str, str]) -> dict[str
     ]
     if missing:
         raise ValidationError({"mapping": f"Choose a column for: {', '.join(missing)}."})
-    return chosen
+    return {header: chosen.get(header, "") for header in batch.headers}
 
 
 @transaction.atomic
@@ -278,12 +287,15 @@ def set_mapping(actor: User, batch: ImportBatch, mapping: Mapping[str, str]) -> 
 
     Raises:
         PermissionDenied: If the actor is not campus staff.
-        ValidationError: If the batch is not waiting for this, or the mapping cannot be used.
+        ValidationError: If the batch is not waiting for this, has rows that are imported already,
+            or the mapping cannot be used.
     """
     _require_staff(actor)
     locked = locked_batch(batch.pk)
     if locked.status not in (_Status.UPLOADED, _Status.VALIDATED, _Status.FAILED):
         raise ValidationError("The columns of this import cannot be changed now.")
+    if locked.counts.get("written", 0):
+        raise ValidationError(_PARTLY_IMPORTED)
     _require_upload(locked)
     if not locked.headers:
         raise ValidationError("This file has not been read yet.")
@@ -293,31 +305,63 @@ def set_mapping(actor: User, batch: ImportBatch, mapping: Mapping[str, str]) -> 
 
 
 @transaction.atomic
-def apply_batch(actor: User, batch: ImportBatch) -> ImportBatch:
+def apply_batch(actor: User, batch: ImportBatch, *, validated_at: datetime | None) -> ImportBatch:
     """Queue the import of the checked rows, or of the rest after a failed import.
 
     Args:
         actor: Campus staff member. The records are created in their name.
         batch: A validated batch, or one that failed while it was applied.
+        validated_at: When the check ended that the actor reviewed. A colleague can have chosen
+            other columns since, and nobody has looked at those rows.
 
     Returns:
         The batch, now ``applying``.
 
     Raises:
         PermissionDenied: If the actor is not campus staff.
-        ValidationError: If the rows were not checked or were deleted, or the sign-in of a file of
-            people is turned off.
+        ValidationError: If the actor reviewed another check, the rows were not checked or were
+            deleted, or the sign-in of a file of people is turned off.
     """
     _require_staff(actor)
     locked = locked_batch(batch.pk)
-    if locked.status not in (_Status.VALIDATED, _Status.FAILED) or locked.validated_at is None:
-        raise ValidationError("Check the rows of this import before you apply it.")
+    if (
+        locked.status not in (_Status.VALIDATED, _Status.FAILED)
+        or locked.validated_at is None
+        or locked.validated_at != validated_at
+    ):
+        raise ValidationError({"validated_at": _CHECKED_AGAIN})
     if not locked.headers:
         raise ValidationError(_DATA_GONE)
     if problem := closed_sign_in(locked.login_provider or locked.lti_registration):
         raise ValidationError(problem)
     locked.applied_by = actor
     return queue_step(locked, _Status.APPLYING)
+
+
+def rows_with_remarks(rows: QuerySet[ImportRow]) -> QuerySet[ImportRow]:
+    """Return the rows that create or update something and have a remark that staff should read.
+
+    Every new officer has the remark that the seat waits, so that one alone does not count.
+
+    Args:
+        rows: The rows to choose from.
+
+    Returns:
+        The rows that ``counts.remarks`` of their batch counts.
+    """
+    return rows.filter(action__in=WRITES).exclude(errors=[]).exclude(errors__0__code=SEAT_WAITS)
+
+
+def waiting_rows(rows: QuerySet[ImportRow]) -> QuerySet[ImportRow]:
+    """Return the rows that an import has still to do.
+
+    Args:
+        rows: The rows to choose from.
+
+    Returns:
+        The rows that are not errors and not applied yet.
+    """
+    return rows.filter(applied_at__isnull=True).exclude(action=ImportRow.Action.ERROR)
 
 
 def import_sources() -> list[dict[str, str]]:
@@ -451,8 +495,7 @@ def cancel_locked(batch: ImportBatch, *, actor: User | None) -> None:
         actor: Who cancelled it, or None for the system.
     """
     batch.status = _Status.CANCELLED
-    if actor is None:
-        batch.error_message = _TIMED_OUT
+    batch.error_message = _TIMED_OUT if actor is None else ""
     batch.finished_at = timezone.now()
     batch.save(update_fields=["status", "error_message", "finished_at"])
     ImportUpload.objects.filter(pk=batch.pk).delete()

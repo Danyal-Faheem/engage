@@ -12,7 +12,6 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, TypeVar
 
-from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db.models import Model
 from django.utils import timezone
@@ -42,12 +41,14 @@ class Outcome:
         action: The action to store on the row.
         target: The record the row created or matched.
         notes: Entries for ``ImportRow.errors`` that do not stop the row.
+        changed: The names of the fields that an update writes.
         forget: Whether to empty the row, because Engage must not keep what the file says.
     """
 
     action: ImportRow.Action
     target: Model | None = None
     notes: list[dict[str, str]] = field(default_factory=list)
+    changed: list[str] = field(default_factory=list)
     forget: bool = False
 
     @property
@@ -141,7 +142,7 @@ def _compare(
             was_imported = name in record.imported_values
             kept.append(error(name, "kept", _KEPT if was_imported else _NOT_FROM_A_FILE))
     action = ImportRow.Action.UPDATE if changes else ImportRow.Action.UNCHANGED
-    return changes, Outcome(action, target, kept)
+    return changes, Outcome(action, target, kept, changed=list(changes))
 
 
 def _remember(
@@ -303,17 +304,12 @@ def check_events(batch: ImportBatch, rows: Iterable[Mapping[str, Any]]) -> RowCh
 
 
 def _event_fields(values: Mapping[str, Any], imported: Mapping[str, Any]) -> dict[str, Any]:
-    """Return the event fields of a row, or refuse a row that moves an event to another club.
-
-    A row without a time zone has that of the campus, because its times were read in it. So a file
-    that is imported again after the campus zone was corrected corrects its events too.
-    """
+    """Return the event fields of a row, or refuse a row that moves an event to another club."""
     if imported and imported["club_source_id"] != values["club_source_id"]:
         raise refusal(
             "club_source_id", "changed", "This event was imported for another club before."
         )
-    fields = {k: v for k, v in values.items() if k not in {"source_id", "club_source_id"}}
-    return {"timezone": settings.TIME_ZONE, **fields}
+    return {k: v for k, v in values.items() if k not in {"source_id", "club_source_id"}}
 
 
 def apply_event(actor: User, batch: ImportBatch, values: Mapping[str, Any]) -> Outcome:

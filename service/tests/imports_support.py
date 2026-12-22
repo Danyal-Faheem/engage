@@ -53,9 +53,14 @@ def check_file(
     return batch
 
 
+def start_apply(staff: User, batch: ImportBatch) -> ImportBatch:
+    """Start an import as it stands in this copy, without running its job."""
+    return apply_batch(staff, batch, validated_at=batch.validated_at)
+
+
 def apply(staff: User, batch: ImportBatch) -> ImportBatch:
     """Apply a checked import and return it finished."""
-    apply_batch(staff, batch)
+    start_apply(staff, batch)
     run_pending_jobs()
     batch.refresh_from_db()
     assert batch.status == "applied", batch.error_message

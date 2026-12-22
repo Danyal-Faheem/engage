@@ -70,9 +70,11 @@ class ImportBatch(models.Model):
     file_format = models.CharField(max_length=8, choices=FileFormat.choices)
     file_sha256 = models.CharField(max_length=64)
     headers = models.JSONField(default=list, blank=True)
+    # Column name to field. The field is empty for a column that staff left out.
     mapping = models.JSONField(default=dict, blank=True)
-    # Rows by action, the officer seats among them, and ``written``: how many rows the import has
-    # created or updated so far. That stays when it fails, is cancelled or is checked again.
+    # Rows by action, and among them the officer seats and the rows with a remark. ``written`` is
+    # how many rows the import has created or updated so far. That stays when it fails or is
+    # cancelled.
     counts = models.JSONField(default=dict, blank=True)
     # Written for staff. It never repeats a value from the file.
     error_message = models.CharField(max_length=500, blank=True)
@@ -155,11 +157,13 @@ class ImportRow(models.Model):
     source_id = models.CharField(max_length=255, blank=True)
     # The person a row is about, for the kinds that name one. Erasure finds rows by it.
     person_source_id = models.CharField(max_length=255, blank=True, db_index=True)
-    # The mapped columns only.
+    # The mapped columns only. An event also has the time zone that its times were read in.
     values = models.JSONField(default=dict)
     action = models.CharField(max_length=16, choices=Action.choices)
     # A list of {"field", "code", "message"}.
     errors = models.JSONField(default=list, blank=True)
+    # The fields that an update changes, by name.
+    changed = models.JSONField(default=list, blank=True)
     # "app.Model:<pk>" of the record the row created or matched.
     target_ref = models.CharField(max_length=80, blank=True)
     # Set once the row is finished, whatever its action. A resumed job takes the rows without it.
@@ -293,6 +297,8 @@ class ImportedSeat(models.Model):
     membership = models.OneToOneField(
         "organizations.Membership", on_delete=models.CASCADE, related_name="imported_seat"
     )
+    # What staff called the other system in this import.
+    source_label = models.CharField(max_length=200)
     officer_title = models.CharField(max_length=120)
     position = models.ForeignKey(
         "organizations.OfficerPosition",

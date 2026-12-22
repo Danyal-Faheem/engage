@@ -1481,7 +1481,7 @@ export interface paths {
      * @description Import the checked rows, or the rest of them after a failure, in a background job.
      *
      *     Args:
-     *         request: The incoming HTTP request.
+     *         request: The incoming HTTP request; the body carries ``validated_at``.
      *         pk: The import.
      *
      *     Returns:
@@ -4504,13 +4504,23 @@ export interface components {
      * @enum {string}
      */
     GranularityEnum: "day" | "week";
+    /** @description Which check of the rows is applied. */
+    ImportApply: {
+      /**
+       * Format: date-time
+       * @description The value of the import that was reviewed. A later check is refused.
+       */
+      validated_at: string;
+    };
     /**
      * @description An import: its file, where it stands, and how many rows had which result.
      *
-     *     ``mapping`` is a suggestion until staff save it. ``counts`` says what is expected once the rows
-     *     are checked, and what happened once they are applied. ``counts.written`` is how many rows the
-     *     import has created or updated so far, also when it failed or was cancelled after that. Before
-     *     the first check ``counts`` is empty.
+     *     ``mapping`` is a suggestion until staff save it. A column that staff left out has an empty
+     *     field, also in the suggestion for the next file of the same system. ``counts`` says what is
+     *     expected once the rows are checked, and what happened once they are applied.
+     *     ``counts.written`` is how many rows the import has created or updated so far, also when it
+     *     failed or was cancelled after that. ``counts.remarks`` is how many rows that create or update
+     *     something have a remark that staff should read. Before the first check ``counts`` is empty.
      */
     ImportBatch: {
       /** Format: uuid */
@@ -4581,6 +4591,8 @@ export interface components {
       readonly sources: components["schemas"]["ImportSource"][];
       readonly login_providers: components["schemas"]["ImportSignIn"][];
       readonly lti_registrations: components["schemas"]["ImportSignIn"][];
+      /** @description The zone of a time that has neither an offset nor a zone. */
+      readonly campus_time_zone: string;
     };
     /** @description A field that a column can be set to. */
     ImportColumn: {
@@ -4616,6 +4628,12 @@ export interface components {
         [key: string]: unknown;
       };
       readonly errors: components["schemas"]["ImportRowNote"][];
+      /** @description The fields that an update changes. Empty for other rows. */
+      readonly changed: string[];
+      /** @description Names of what Engage has now for the IDs in the row, as ``club``, ``person`` and ``event``. One that was not found is left out. */
+      readonly matches: {
+        [key: string]: string;
+      };
       /** Format: date-time */
       readonly applied_at: string | null;
     };
@@ -4662,6 +4680,7 @@ export interface components {
       readonly member_name: string;
       /** @description Return whether anyone has used the member's account. */
       readonly has_signed_in: boolean;
+      readonly source_label: string;
       readonly officer_title: string;
       /** @default  */
       readonly term_name: string;
@@ -4832,9 +4851,9 @@ export interface components {
       readonly term_ends_on: string | null;
       /**
        * Format: date
-       * @description The day the person joined. For a pending request, the day they asked.
+       * @description The day the person joined. Null for a request that waits.
        */
-      readonly joined_on: string;
+      readonly joined_on: string | null;
       /** @description False for a member whose account came from an import and is not used yet. */
       readonly has_signed_in: boolean;
       /** Format: date-time */
@@ -7634,7 +7653,13 @@ export interface operations {
       };
       cookie?: never;
     };
-    requestBody?: never;
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ImportApply"];
+        "application/x-www-form-urlencoded": components["schemas"]["ImportApply"];
+        "multipart/form-data": components["schemas"]["ImportApply"];
+      };
+    };
     responses: {
       202: {
         headers: {
@@ -7722,6 +7747,10 @@ export interface operations {
         action?: "create" | "error" | "skip" | "unchanged" | "update";
         /** @description A page number within the paginated result set. */
         page?: number;
+        /** @description Only the rows that ``counts.remarks`` counts. */
+        remarks?: boolean;
+        /** @description Only rows that are not errors and not applied yet. */
+        waiting?: boolean;
       };
       header?: never;
       path: {

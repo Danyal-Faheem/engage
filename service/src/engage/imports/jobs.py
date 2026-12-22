@@ -31,8 +31,15 @@ from .kinds import KINDS
 from .models import ImportBatch, ImportKind, ImportRow, ImportUpload
 from .people import closed_sign_in, erased_outcome, rows_of_erased_people
 from .records import Outcome, RowCheck
-from .rows import RowCleaner, error, errors_from, suggest_mapping
-from .services import is_import_staff, locked_batch, queue_step
+from .rows import MIDNIGHT, RowCleaner, error, errors_from, suggest_mapping
+from .services import (
+    WRITES,
+    is_import_staff,
+    locked_batch,
+    queue_step,
+    rows_with_remarks,
+    waiting_rows,
+)
 
 logger = logging.getLogger("engage.imports")
 
@@ -46,7 +53,6 @@ _ROWS_PER_INSERT = 1000
 # Their accounts stay locked until the group is done, so it must be short.
 _ROWS_PER_GROUP = 200
 
-_WRITES = (ImportRow.Action.CREATE, ImportRow.Action.UPDATE)
 _NOT_STAFF = "The person who started this is no longer campus staff. Ask a colleague to start it."
 _FAILURES: dict[str, str] = {
     _Status.READING: "The file could not be read because of a technical problem. Try again.",
@@ -171,9 +177,9 @@ def _checked_rows(batch: ImportBatch, sheet: Sheet) -> list[ImportRow]:
         One unsaved row for each row of the file.
     """
     columns = {
-        batch.mapping[header]: index
+        field: index
         for index, header in enumerate(sheet.headers)
-        if header in batch.mapping
+        if (field := batch.mapping.get(header))
     }
     cleaner = RowCleaner(batch.kind)
     width = len(sheet.headers)
@@ -206,7 +212,12 @@ def _checked_rows(batch: ImportBatch, sheet: Sheet) -> list[ImportRow]:
         if not errors:
             first = seen.setdefault((source_id, person), number)
             if first != number:
-                errors.append(error("source_id", "repeated", f"Row {first} has the same ID."))
+                # A membership or an attendance is known by two IDs, so the whole row is repeated.
+                errors.append(
+                    error("", "repeated", f"Row {first} has the same IDs.")
+                    if batch.kind in (ImportKind.MEMBERSHIPS, ImportKind.ATTENDANCE)
+                    else error("source_id", "repeated", f"Row {first} has the same ID.")
+                )
         rows.append(
             ImportRow(
                 batch=batch,
@@ -222,7 +233,7 @@ def _checked_rows(batch: ImportBatch, sheet: Sheet) -> list[ImportRow]:
     check = KINDS[batch.kind].check(batch, [row.values for row in valid])
     for row in valid:
         _store_outcome(row, _check_outcome(check, row))
-        if row.action in _WRITES:
+        if row.action in WRITES:
             row.errors = [*remarks[row.row_number], *row.errors]
     return rows
 
@@ -239,6 +250,7 @@ def _store_outcome(row: ImportRow, outcome: Outcome) -> None:
     """Copy an outcome to the row, without saving it."""
     row.action = outcome.action
     row.errors = outcome.notes
+    row.changed = outcome.changed
     row.target_ref = outcome.target_ref
     if outcome.forget:
         row.values = {}
@@ -246,9 +258,9 @@ def _store_outcome(row: ImportRow, outcome: Outcome) -> None:
 
 
 def _counts(batch: ImportBatch) -> dict[str, int]:
-    """Count the stored rows of a batch by action, and the officer seats that wait for staff.
+    """Count the stored rows of a batch: by action, with a remark, and with an officer seat.
 
-    What was written so far is carried over, because a new check replaces the rows that say it.
+    What was written so far is carried over.
     """
     rows = ImportRow.objects.filter(batch=batch)
     found = Counter(rows.order_by().values_list("action", flat=True))
@@ -258,6 +270,7 @@ def _counts(batch: ImportBatch) -> dict[str, int]:
         values__role=Membership.Role.OFFICER,
         values__left_on__isnull=True,
     ).count()
+    counts["remarks"] = rows_with_remarks(rows).count()
     counts["written"] = batch.counts.get("written", 0)
     return counts
 
@@ -396,13 +409,16 @@ def _apply_rows(batch_id: UUID, attempt: int, row_ids: Sequence[int]) -> bool:
             if row.action == outcome.action == ImportRow.Action.CREATE:
                 # What the check told staff about this new record is still true.
                 outcome = replace(outcome, notes=row.errors)
+            elif outcome.action in WRITES:
+                about_cells = [note for note in row.errors if note["code"] == MIDNIGHT]
+                outcome = replace(outcome, notes=[*about_cells, *outcome.notes])
             _store_outcome(row, outcome)
             row.applied_at = timezone.now()
-        changed = ["action", "errors", "target_ref", "applied_at"]
+        written_fields = ["action", "errors", "changed", "target_ref", "applied_at"]
         if any(outcome.forget for outcome in outcomes):
-            changed += ["values", "source_id", "person_source_id"]
-        ImportRow.objects.bulk_update(rows, changed)
-        written = sum(row.action in _WRITES for row in rows)
+            written_fields += ["values", "source_id", "person_source_id"]
+        ImportRow.objects.bulk_update(rows, written_fields)
+        written = sum(row.action in WRITES for row in rows)
         if written:
             batch.counts["written"] = batch.counts.get("written", 0) + written
             batch.save(update_fields=["counts"])
@@ -415,9 +431,7 @@ def _rows_to_apply(batch: ImportBatch) -> Iterator[list[int]]:
     Each row is on its own, in the order of the file, unless the kind can apply several. Then the
     rows with the same source id, such as the people at one event, go together.
     """
-    waiting = ImportRow.objects.filter(batch=batch, applied_at__isnull=True).exclude(
-        action=ImportRow.Action.ERROR
-    )
+    waiting = waiting_rows(ImportRow.objects.filter(batch=batch))
     if KINDS[batch.kind].apply_group is None:
         for pk in list(waiting.order_by("row_number").values_list("pk", flat=True)):
             yield [pk]

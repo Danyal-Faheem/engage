@@ -23,6 +23,7 @@ export const IMPORT_CHOICES: ImportChoices = {
   sources: [{ source_key: "campusgroups", source_label: "CampusGroups" }],
   login_providers: [{ id: "provider-1", name: "Campus login" }],
   lti_registrations: [{ id: "platform-1", name: "Campus LMS" }],
+  campus_time_zone: "America/New_York",
 };
 
 /**
@@ -74,6 +75,7 @@ export function makeSeat(id: number, extra: Partial<ImportedSeat> = {}): Importe
     organization: { id: "club-1", name: "Chess Circle", slug: "chess-circle" } as never,
     member_name: `Person ${id}`,
     has_signed_in: true,
+    source_label: "CampusGroups",
     officer_title: "President",
     term_name: "Spring 2027",
     ends_on: "2027-05-31",

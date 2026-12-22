@@ -188,7 +188,9 @@ export const MyInvolvementView: React.FC = () => {
                 to={`${base}/clubs/${membership.organization.slug}`}
                 meta={[
                   membership.role === "officer" ? membership.officer_title || "Officer" : "Member",
-                  `Since ${formatRecordDay(membership.joined_on)}`,
+                  ...(membership.joined_on
+                    ? [`Since ${formatRecordDay(membership.joined_on)}`]
+                    : []),
                 ]}
                 status={
                   membership.state === "pending" ? <StatusBadge status="request_pending" /> : null
