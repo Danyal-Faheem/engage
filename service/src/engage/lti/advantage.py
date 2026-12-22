@@ -36,7 +36,12 @@ from engage.identity.models import LoginProvider
 
 from .models import LTIRegistration, ToolKey
 from .services import _matches_issuer_site, _parse_url_origin
-from .tool_keys import MissingToolKeyError, get_active_tool_key
+from .tool_keys import (
+    MissingToolKeyError,
+    UnreadableToolKeyError,
+    get_active_tool_key,
+    signing_key,
+)
 
 ASSERTION_TTL_SECONDS = 300
 TOKEN_RESPONSE_MAX_BYTES = 64 * 1024
@@ -142,8 +147,8 @@ def build_client_assertion(
         Signed compact RS256 JWT assertion string.
 
     Raises:
-        LTIAdvantageTokenError: If ``auth_token_url`` or ``client_id`` is blank, or no active
-            ``ToolKey`` is configured.
+        LTIAdvantageTokenError: If ``auth_token_url`` or ``client_id`` is blank, no active
+            ``ToolKey`` is configured, or the key cannot be decrypted.
     """
     token_url = registration.auth_token_url
     if not isinstance(token_url, str) or not token_url.strip():
@@ -153,14 +158,19 @@ def build_client_assertion(
     if not registration.client_id:
         raise LTIAdvantageTokenError("missing_client_id", detail="Registration has no client_id.")
 
-    key = tool_key
-    if key is None:
-        try:
-            key = get_active_tool_key()
-        except MissingToolKeyError:
-            raise LTIAdvantageTokenError(
-                "no_active_tool_key", detail="No active LTI tool signing key is configured."
-            ) from None
+    try:
+        key = tool_key or get_active_tool_key()
+        private_key = signing_key(key)
+    except UnreadableToolKeyError:
+        # Not no_active_tool_key, which fails a grade job at once. A wrong ENGAGE_SECRETS_KEY is
+        # fixed on the server, so grade jobs get their usual retries.
+        raise LTIAdvantageTokenError(
+            "tool_key_unreadable", detail="The LTI tool signing key cannot be decrypted."
+        ) from None
+    except MissingToolKeyError:
+        raise LTIAdvantageTokenError(
+            "no_active_tool_key", detail="No active LTI tool signing key is configured."
+        ) from None
 
     iat = int(timezone.now().timestamp())
     payload: dict[str, Any] = {
@@ -173,7 +183,7 @@ def build_client_assertion(
     }
     assertion = jwt.encode(
         payload,
-        key.private_key_pem,
+        private_key,
         algorithm="RS256",
         headers={"kid": key.kid, "alg": "RS256", "typ": "JWT"},
     )

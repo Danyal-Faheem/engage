@@ -2,24 +2,39 @@
 
 from __future__ import annotations
 
+import traceback
+from collections.abc import Callable, Iterator
 from datetime import timedelta
+from typing import Any
 
 import jwt
 import pytest
 from django.contrib.admin.sites import AdminSite
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
+from django.db.migrations.recorder import MigrationRecorder
 from django.test import Client, RequestFactory
 from django.utils import timezone
+from jwt.algorithms import RSAAlgorithm
 
+from engage import secret_store
 from engage.lti.admin import ToolKeyAdmin
-from engage.lti.models import ToolKey
+from engage.lti.advantage import build_client_assertion
+from engage.lti.deep_linking import sign_deep_linking_response
+from engage.lti.models import DeepLinkSession, LTIDeployment, LTIRegistration, ToolKey
 from engage.lti.tool_keys import (
     MissingToolKeyError,
+    UnreadableToolKeyError,
     active_and_recent_public_jwks,
     generate_tool_key_pair,
     get_active_tool_key,
     rotate_tool_key,
+    signing_key,
 )
+
+BEFORE_ENCRYPTION = [("lti", "0017_eventlineitem_resource_link_uniqueness")]
+ENCRYPTED = [("lti", "0018_encrypt_tool_keys")]
 
 
 @pytest.mark.django_db
@@ -94,16 +109,16 @@ def test_private_key_not_exposed_in_str_repr_or_admin() -> None:
     repr_str = repr(key)
 
     assert "PRIVATE KEY" not in str_repr
-    assert key.private_key_pem not in str_repr
+    assert key.private_key_encrypted not in str_repr
     assert "PRIVATE KEY" not in repr_str
-    assert key.private_key_pem not in repr_str
+    assert key.private_key_encrypted not in repr_str
 
     admin = ToolKeyAdmin(ToolKey, AdminSite())
-    assert "private_key_pem" in (admin.exclude or ())
+    assert "private_key_encrypted" in (admin.exclude or ())
     request = RequestFactory().get("/admin/lti/toolkey/add/")
     form_cls = admin.get_form(request)
     form = form_cls()
-    assert "private_key_pem" not in form.fields
+    assert "private_key_encrypted" not in form.fields
 
 
 @pytest.mark.django_db
@@ -131,7 +146,7 @@ def test_jwks_retention_window_seven_days() -> None:
     pem1, jwk1 = generate_tool_key_pair(kid="kid-6days")
     ToolKey.objects.create(
         kid="kid-6days",
-        private_key_pem=pem1,
+        private_key_encrypted=secret_store.encrypt(pem1),
         public_jwk=jwk1,
         is_active=False,
         activated_at=now - timedelta(days=10),
@@ -142,7 +157,7 @@ def test_jwks_retention_window_seven_days() -> None:
     pem2, jwk2 = generate_tool_key_pair(kid="kid-8days")
     ToolKey.objects.create(
         kid="kid-8days",
-        private_key_pem=pem2,
+        private_key_encrypted=secret_store.encrypt(pem2),
         public_jwk=jwk2,
         is_active=False,
         activated_at=now - timedelta(days=20),
@@ -153,7 +168,7 @@ def test_jwks_retention_window_seven_days() -> None:
     pem3, jwk3 = generate_tool_key_pair(kid="kid-active")
     ToolKey.objects.create(
         kid="kid-active",
-        private_key_pem=pem3,
+        private_key_encrypted=secret_store.encrypt(pem3),
         public_jwk=jwk3,
         is_active=True,
         activated_at=now - timedelta(days=6),
@@ -180,7 +195,7 @@ def test_jwt_signed_with_active_key_verifies_against_jwks(client: Client) -> Non
     }
     token = jwt.encode(
         payload,
-        key.private_key_pem,
+        signing_key(key),
         algorithm="RS256",
         headers={"kid": key.kid, "alg": "RS256", "typ": "JWT"},
     )
@@ -190,8 +205,6 @@ def test_jwt_signed_with_active_key_verifies_against_jwks(client: Client) -> Non
     jwks = res.json()["keys"]
     matched_jwk = next((j for j in jwks if j["kid"] == key.kid), None)
     assert matched_jwk is not None
-
-    from jwt.algorithms import RSAAlgorithm
 
     public_key = RSAAlgorithm.from_jwk(matched_jwk)
     decoded = jwt.decode(token, public_key, algorithms=["RS256"], audience="test-aud")
@@ -205,7 +218,7 @@ def test_tool_key_single_active_constraint_enforced() -> None:
     pem1, jwk1 = generate_tool_key_pair(kid="kid-1")
     ToolKey.objects.create(
         kid="kid-1",
-        private_key_pem=pem1,
+        private_key_encrypted=secret_store.encrypt(pem1),
         public_jwk=jwk1,
         is_active=True,
     )
@@ -214,7 +227,7 @@ def test_tool_key_single_active_constraint_enforced() -> None:
     with pytest.raises(IntegrityError):
         ToolKey.objects.create(
             kid="kid-2",
-            private_key_pem=pem2,
+            private_key_encrypted=secret_store.encrypt(pem2),
             public_jwk=jwk2,
             is_active=True,
         )
@@ -236,9 +249,6 @@ def test_tool_key_admin_cannot_add_change_or_delete_keys() -> None:
 @pytest.mark.django_db(transaction=True)
 def test_migration_0005_keeps_retired_keys_inactive() -> None:
     """Upgrading a database with a retired key keeps it inactive and the constraint holds."""
-    from django.db import connection
-    from django.db.migrations.executor import MigrationExecutor
-
     before = [("lti", "0004_pendinglaunch_deep_linking_and_more")]
     executor = MigrationExecutor(connection)
     executor.migrate(before)
@@ -266,3 +276,215 @@ def test_migration_0005_keeps_retired_keys_inactive() -> None:
     assert ToolKey.objects.get(kid="retired-kid").is_active is False
     assert ToolKey.objects.filter(is_active=True).count() == 1
     ToolKey.objects.all().delete()
+
+
+@pytest.mark.django_db
+def test_private_key_is_stored_encrypted_and_blanked_when_retired() -> None:
+    """The active key is ciphertext that still signs; retiring it keeps only its public half."""
+    first = rotate_tool_key()
+    assert first is not None
+    first.refresh_from_db()
+    assert "PRIVATE KEY" not in first.private_key_encrypted
+    assert "PRIVATE KEY" in secret_store.decrypt(first.private_key_encrypted)
+
+    second = rotate_tool_key()
+    assert second is not None
+    first.refresh_from_db()
+    assert first.private_key_encrypted == ""
+    with pytest.raises(UnreadableToolKeyError):
+        signing_key(first)
+    assert {jwk["kid"] for jwk in active_and_recent_public_jwks()} == {first.kid, second.kid}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("keys", [(), ("not-a-fernet-key",)], ids=["missing", "invalid"])
+def test_rotation_without_a_usable_secrets_key_keeps_the_current_key(
+    settings: Any, keys: tuple[str, ...]
+) -> None:
+    """Rotation refuses rather than store a plain key, and the active key is left as it was."""
+    current = rotate_tool_key()
+    assert current is not None
+    stored = current.private_key_encrypted
+    settings.ENGAGE_SECRETS_KEYS = keys
+
+    call_command("engage_rotate_tool_key", "--if-missing")
+    with pytest.raises(CommandError, match="ENGAGE_SECRETS_KEY") as error:
+        call_command("engage_rotate_tool_key")
+
+    assert "PRIVATE KEY" not in str(error.value)
+    current.refresh_from_db()
+    assert current.is_active
+    assert current.private_key_encrypted == stored
+    assert ToolKey.objects.count() == 1
+
+
+@pytest.mark.django_db
+def test_rotation_replaces_a_key_that_cannot_be_decrypted(settings: Any, client: Client) -> None:
+    """After ENGAGE_SECRETS_KEY is lost, JWKS still answers and rotation restores signing."""
+    lost = rotate_tool_key()
+    assert lost is not None
+    settings.ENGAGE_SECRETS_KEYS = (secret_store.generate_key(),)
+
+    with pytest.raises(UnreadableToolKeyError, match="engage_rotate_tool_key") as error:
+        signing_key(get_active_tool_key())
+    assert lost.private_key_encrypted not in str(error.value)
+    assert [jwk["kid"] for jwk in client.get("/lti/jwks/").json()["keys"]] == [lost.kid]
+
+    replacement = rotate_tool_key()
+    assert replacement is not None
+    assert signing_key(get_active_tool_key()).key_size == 2048
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("signer", ["client_assertion", "deep_linking"])
+def test_a_failed_signature_leaves_no_private_key_text_in_the_traceback(
+    settings: Any, monkeypatch: pytest.MonkeyPatch, signer: str
+) -> None:
+    """Error reports show the local variables of each frame, so none may hold the PEM text."""
+    key = rotate_tool_key()
+    assert key is not None
+    pem_line = secret_store.decrypt(key.private_key_encrypted).splitlines()[1]
+    settings.ENGAGE_PUBLIC_BASE_URL = "https://engage.example.edu"
+
+    def fail(payload: dict[str, Any], signing_material: object, **options: object) -> str:
+        raise RuntimeError("signing failed")
+
+    monkeypatch.setattr(jwt, "encode", fail)
+    registration = LTIRegistration(
+        client_id="c", issuer="https://lms.example.edu", auth_token_url="https://lms.example.edu/t"
+    )
+    with pytest.raises(RuntimeError, match="signing failed") as error:
+        if signer == "client_assertion":
+            build_client_assertion(registration)
+        else:
+            deployment = LTIDeployment(registration=registration, deployment_id="1")
+            session = DeepLinkSession(registration=registration, deployment=deployment)
+            sign_deep_linking_response(session, [])
+
+    # The first frame is this test, which holds the PEM text itself.
+    frames = [frame for frame, _line in traceback.walk_tb(error.tb)][1:]
+    assert len(frames) >= 2
+    assert not [frame for frame in frames if pem_line in repr(frame.f_locals)]
+
+
+@pytest.fixture
+def migrate_lti(transactional_db: None) -> Iterator[Callable[[list[tuple[str, str]]], Any]]:
+    """Move the lti app between migrations, and return to the latest one after the test.
+
+    Returns:
+        A function that migrates to the given state and returns its historical ToolKey model.
+    """
+
+    def migrate(targets: list[tuple[str, str]]) -> Any:
+        executor = MigrationExecutor(connection)
+        executor.migrate(targets)
+        state = MigrationExecutor(connection).loader.project_state(targets)
+        return state.apps.get_model("lti", "ToolKey")
+
+    yield migrate
+    # Emptied first, so the way forward needs no secrets key whatever the test left behind.
+    with connection.cursor() as cursor:
+        cursor.execute("DELETE FROM lti_toolkey")
+    latest = MigrationExecutor(connection)
+    latest.migrate(latest.loader.graph.leaf_nodes())
+
+
+def _add_plain_keys(model: Any) -> tuple[str, dict[str, str]]:
+    """Store what the previous release holds: one active and two retired keys, all plain PEM.
+
+    Args:
+        model: Historical ToolKey model from before the encryption migration.
+
+    Returns:
+        The PEM and public JWK of the active key.
+    """
+    now = timezone.now()
+    for kid, age in (("retired-new", 2), ("retired-old", 40)):
+        pem, jwk = generate_tool_key_pair(kid=kid)
+        model.objects.create(
+            kid=kid,
+            private_key_pem=pem,
+            public_jwk=jwk,
+            is_active=False,
+            activated_at=now - timedelta(days=age + 1),
+            retired_at=now - timedelta(days=age),
+        )
+    pem, jwk = generate_tool_key_pair(kid="live")
+    model.objects.create(
+        kid="live", private_key_pem=pem, public_jwk=jwk, is_active=True, activated_at=now
+    )
+    return pem, jwk
+
+
+def test_migration_encrypts_the_active_key_and_goes_back_and_forward(
+    migrate_lti: Callable[[list[tuple[str, str]]], Any],
+) -> None:
+    """The active key survives a round trip, retired private halves do not, and it still signs."""
+    old_model = migrate_lti(BEFORE_ENCRYPTION)
+    pem, jwk = _add_plain_keys(old_model)
+
+    def assert_encrypted() -> None:
+        stored = dict(ToolKey.objects.values_list("kid", "private_key_encrypted"))
+        assert stored["retired-new"] == stored["retired-old"] == ""
+        assert "PRIVATE KEY" not in stored["live"]
+        assert secret_store.decrypt(stored["live"]) == pem
+        token = jwt.encode({"sub": "s"}, signing_key(get_active_tool_key()), algorithm="RS256")
+        assert jwt.decode(token, RSAAlgorithm.from_jwk(jwk), algorithms=["RS256"]) == {"sub": "s"}
+        assert {k["kid"] for k in active_and_recent_public_jwks()} == {"live", "retired-new"}
+
+    migrate_lti(ENCRYPTED)
+    assert_encrypted()
+
+    old_model = migrate_lti(BEFORE_ENCRYPTION)
+    assert dict(old_model.objects.values_list("kid", "private_key_pem")) == {
+        "live": pem,
+        "retired-new": "",
+        "retired-old": "",
+    }
+
+    migrate_lti(ENCRYPTED)
+    assert_encrypted()
+
+
+@pytest.mark.parametrize("keys", [(), ("not-a-fernet-key",)], ids=["missing", "invalid"])
+def test_migration_changes_nothing_without_a_usable_secrets_key(
+    settings: Any, migrate_lti: Callable[[list[tuple[str, str]]], Any], keys: tuple[str, ...]
+) -> None:
+    """With a key to encrypt and no way to do it, the previous release's table stays intact."""
+    old_model = migrate_lti(BEFORE_ENCRYPTION)
+    _add_plain_keys(old_model)
+    before = list(old_model.objects.order_by("kid").values())
+    settings.ENGAGE_SECRETS_KEYS = keys
+
+    with pytest.raises(RuntimeError, match="Upgrade stopped.*ENGAGE_SECRETS_KEY") as error:
+        migrate_lti(ENCRYPTED)
+
+    assert "BEGIN" not in str(error.value)
+    assert list(old_model.objects.order_by("kid").values()) == before
+    assert ENCRYPTED[0] not in MigrationRecorder(connection).applied_migrations()
+
+
+def test_migration_back_changes_nothing_with_the_wrong_secrets_key(
+    settings: Any, migrate_lti: Callable[[list[tuple[str, str]]], Any]
+) -> None:
+    """Going back needs the key that encrypted the row, and says so before changing the table."""
+    _add_plain_keys(migrate_lti(BEFORE_ENCRYPTION))
+    migrate_lti(ENCRYPTED)
+    before = list(ToolKey.objects.order_by("kid").values())
+    settings.ENGAGE_SECRETS_KEYS = (secret_store.generate_key(),)
+
+    with pytest.raises(RuntimeError, match="Rollback stopped"):
+        migrate_lti(BEFORE_ENCRYPTION)
+
+    assert list(ToolKey.objects.order_by("kid").values()) == before
+    assert ENCRYPTED[0] in MigrationRecorder(connection).applied_migrations()
+
+
+def test_migration_of_an_empty_table_needs_no_secrets_key(
+    settings: Any, migrate_lti: Callable[[list[tuple[str, str]]], Any]
+) -> None:
+    """A fresh install migrates both ways before ENGAGE_SECRETS_KEY is set."""
+    settings.ENGAGE_SECRETS_KEYS = ()
+    migrate_lti(BEFORE_ENCRYPTION)
+    migrate_lti(ENCRYPTED)
+    assert not ToolKey.objects.exists()

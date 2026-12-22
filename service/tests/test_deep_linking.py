@@ -47,6 +47,7 @@ from engage.lti.services import (
 from engage.lti.tool_keys import rotate_tool_key
 from engage.organizations.models import ContextOrganization, Membership, Organization
 from engage.organizations.services import associate_organization
+from engage.secret_store import generate_key
 
 
 @pytest.fixture
@@ -1306,7 +1307,10 @@ def test_deep_link_return_view_never_forwards_a_client_jwt(
 
 
 @pytest.mark.django_db
-def test_deep_link_respond_without_tool_key_is_503_and_rolls_back(
+@pytest.mark.parametrize("state", ["missing", "unreadable"])
+def test_deep_link_respond_without_a_usable_tool_key_is_503_and_rolls_back(
+    settings: Any,
+    state: str,
     client: Client,
     instructor: User,
     registration: LTIRegistration,
@@ -1314,11 +1318,14 @@ def test_deep_link_respond_without_tool_key_is_503_and_rolls_back(
     context: LTIContext,
     club: Organization,
 ) -> None:
-    """With no active tool key, respond is a clean 503 that changes nothing.
+    """With no active tool key, or one that cannot be decrypted, respond is a clean 503.
 
     The association is written before signing, so the failed signing must roll it back and
     leave the session open for a retry once the key exists.
     """
+    if state == "unreadable":
+        rotate_tool_key()
+        settings.ENGAGE_SECRETS_KEYS = (generate_key(),)
     session = DeepLinkSession.objects.create(
         user=instructor,
         registration=registration,

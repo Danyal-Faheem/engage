@@ -10,7 +10,7 @@ from django.conf import settings
 from django.utils import timezone
 
 from .models import DeepLinkSession, ToolKey
-from .tool_keys import get_active_tool_key
+from .tool_keys import get_active_tool_key, signing_key
 
 
 class DeepLinkNotConfiguredError(RuntimeError):
@@ -43,7 +43,8 @@ def sign_deep_linking_response(
     Raises:
         DeepLinkNotConfiguredError: If ENGAGE_PUBLIC_BASE_URL is not set, so the launch URL
             would be relative and the LMS could not open it.
-        MissingToolKeyError: If no tool key is active and none is passed in.
+        MissingToolKeyError: If no tool key is active and none is passed in, or if the key cannot
+            be decrypted.
     """
     key = tool_key or get_active_tool_key()
     base_url = settings.ENGAGE_PUBLIC_BASE_URL.rstrip("/")
@@ -83,7 +84,7 @@ def sign_deep_linking_response(
 
     return jwt.encode(
         payload,
-        key.private_key_pem,
+        signing_key(key),
         algorithm="RS256",
         headers={"kid": key.kid, "alg": "RS256", "typ": "JWT"},
     )

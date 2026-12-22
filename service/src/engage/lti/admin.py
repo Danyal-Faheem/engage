@@ -689,7 +689,7 @@ class ToolKeyAdmin(admin.ModelAdmin):
     list_display = ("kid", "is_active", "created_at", "activated_at", "retired_at")
     list_filter = ("is_active",)
     readonly_fields = ("kid", "is_active", "public_jwk", "created_at", "activated_at", "retired_at")
-    exclude = ("private_key_pem",)
+    exclude = ("private_key_encrypted",)
     search_fields = ("kid",)
 
     def has_add_permission(self, request: HttpRequest) -> bool:

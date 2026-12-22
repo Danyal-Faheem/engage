@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import pytest
 from django.contrib import admin
+from django.test import override_settings
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -60,6 +61,7 @@ from engage.lti.services import (
 from engage.lti.tool_keys import rotate_tool_key
 from engage.organizations.models import Membership
 from engage.organizations.services import ensure_space
+from engage.secret_store import generate_key
 
 ISSUER = "https://lms.example.edu"
 
@@ -317,12 +319,15 @@ def test_nrps_adapter_capabilities_and_registry(nrps_connector: Connector) -> No
 def test_nrps_adapter_check_verifies_registration_and_tool_key(
     nrps_connector: Connector, registration: LTIRegistration
 ) -> None:
-    """check() returns [] when healthy and reports missing ToolKey, token URL, or disabled reg."""
+    """check() returns [] when healthy and reports a bad ToolKey, token URL, or disabled reg."""
     adapter = NrpsConnectorAdapter(nrps_connector)
     assert any("signing key" in f for f in adapter.check())
 
     rotate_tool_key()
     assert adapter.check() == []
+
+    with override_settings(ENGAGE_SECRETS_KEYS=(generate_key(),)):
+        assert adapter.check() == ["The LTI tool signing key cannot be decrypted."]
 
     registration.auth_token_url = ""
     registration.save(update_fields=["auth_token_url"])

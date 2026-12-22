@@ -22,7 +22,12 @@ from engage.lti.advantage import (
     advantage_request,
     is_allowed_service_url,
 )
-from engage.lti.tool_keys import MissingToolKeyError, get_active_tool_key
+from engage.lti.tool_keys import (
+    MissingToolKeyError,
+    UnreadableToolKeyError,
+    get_active_tool_key,
+    signing_key,
+)
 
 from .base import (
     Capability,
@@ -261,7 +266,9 @@ class NrpsConnectorAdapter(ConnectorAdapter):
         ):
             findings.append("LTI registration has no auth_token_url.")
         try:
-            get_active_tool_key()
+            signing_key(get_active_tool_key())
+        except UnreadableToolKeyError:
+            findings.append("The LTI tool signing key cannot be decrypted.")
         except MissingToolKeyError:
             findings.append("No active LTI tool signing key is configured.")
         return findings

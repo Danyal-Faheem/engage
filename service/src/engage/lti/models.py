@@ -433,7 +433,9 @@ class ToolKey(models.Model):
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     kid = models.CharField(max_length=64, unique=True)
-    private_key_pem = models.TextField()
+    # Fernet token from engage.secret_store, blank once the key is retired. Read it only through
+    # tool_keys.signing_key.
+    private_key_encrypted = models.TextField(blank=True, default="", editable=False)
     public_jwk = models.JSONField()
     created_at = models.DateTimeField(auto_now_add=True)
     activated_at = models.DateTimeField(null=True, blank=True)

@@ -17,7 +17,7 @@ from cryptography.x509.oid import NameOID
 from django.core.cache import cache
 from django.db import connection
 
-from engage.secret_store import generate_key
+from engage.secret_store import encrypt, generate_key
 from local_server import LocalServer
 
 os.environ.setdefault("DJANGO_DEBUG", "1")
@@ -111,7 +111,7 @@ def doctor_ready(db: Any, settings: Any) -> None:
     pem, jwk = _doctor_tool_key()
     ToolKey.objects.create(
         kid=jwk["kid"],
-        private_key_pem=pem,
+        private_key_encrypted=encrypt(pem),
         public_jwk=jwk,
         is_active=True,
         activated_at=timezone.now(),

@@ -28,8 +28,10 @@ from engage.lti.advantage import (
     fetch_service_token,
     is_allowed_service_url,
 )
+from engage.lti.ags import _handle_advantage_exception
 from engage.lti.models import LTIRegistration
 from engage.lti.tool_keys import rotate_tool_key
+from engage.secret_store import generate_key
 from local_server import RecordedRequest, StubResponse
 
 NRPS_SCOPE = "https://purl.imsglobal.org/spec/lti-nrps/scope/contextmembership.readonly"
@@ -122,6 +124,18 @@ def test_build_client_assertion_errors_when_key_or_token_url_missing() -> None:
     with pytest.raises(LTIAdvantageTokenError) as no_client_err:
         build_client_assertion(reg_no_client)
     assert no_client_err.value.code == "missing_client_id"
+
+
+@pytest.mark.django_db
+def test_build_client_assertion_with_an_unreadable_key_is_a_retryable_error(settings: Any) -> None:
+    """A wrong ENGAGE_SECRETS_KEY has its own code, and does not end a grade job at once."""
+    rotate_tool_key()
+    settings.ENGAGE_SECRETS_KEYS = (generate_key(),)
+    with pytest.raises(LTIAdvantageTokenError) as error:
+        build_client_assertion(_make_registration())
+    assert error.value.code == "tool_key_unreadable"
+    retryable, auth_failed, code, _detail = _handle_advantage_exception(error.value)
+    assert (retryable, auth_failed, code) == (True, False, "tool_key_unreadable")
 
 
 # ---------------------------------------------------------------------------------------------
