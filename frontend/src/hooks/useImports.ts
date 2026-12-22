@@ -20,6 +20,8 @@ const IMPORTS_KEY = ["imports"] as const;
 const SEATS_KEY = ["imported-seats"] as const;
 /** How often a page asks how far a running import is. */
 export const IMPORT_POLL_MS = 3000;
+/** The same after a request that failed, for example while the server restarts. */
+const FAILED_POLL_MS = 15_000;
 /** How many seats one decision can hold. The API refuses more. */
 export const SEATS_PER_DECISION = 200;
 /**
@@ -27,6 +29,18 @@ export const SEATS_PER_DECISION = 200;
  * later, also after they changed their mind.
  */
 const AT_ONCE = { networkMode: "always" } as const;
+
+/**
+ * When to ask again for an import, or for a page of them.
+ *
+ * @param isRunning - Whether a job works on one of them.
+ * @param hasFailed - Whether the last request failed.
+ * @returns The wait in milliseconds, or false when nothing changes by itself.
+ */
+function pollInterval(isRunning: boolean, hasFailed: boolean): number | false {
+  if (!isRunning) return false;
+  return hasFailed ? FAILED_POLL_MS : IMPORT_POLL_MS;
+}
 
 /**
  * Loads a page of imports, newest first. While one of them runs, it asks again every few seconds.
@@ -40,15 +54,13 @@ export function useImportBatches(page: number) {
     queryFn: () => api.imports.list(page),
     placeholderData: keepPreviousData,
     refetchInterval: ({ state }) =>
-      state.status !== "error" && state.data?.results.some(isImportRunning)
-        ? IMPORT_POLL_MS
-        : false,
+      pollInterval(state.data?.results.some(isImportRunning) ?? false, state.status === "error"),
   });
 }
 
 /**
- * Loads one import. While a job works on it, it asks again every few seconds. It stops when the
- * job is done or when a request fails, and the page then offers to try again.
+ * Loads one import. While a job works on it, it asks again every few seconds, and less often after
+ * a request that failed.
  *
  * @param id - The import.
  * @returns Query with the import.
@@ -58,9 +70,10 @@ export function useImportBatch(id: string) {
     queryKey: [...IMPORTS_KEY, "detail", id],
     queryFn: () => api.imports.get(id),
     refetchInterval: ({ state }) =>
-      state.status !== "error" && state.data && isImportRunning(state.data)
-        ? IMPORT_POLL_MS
-        : false,
+      pollInterval(
+        state.data !== undefined && isImportRunning(state.data),
+        state.status === "error",
+      ),
   });
 }
 

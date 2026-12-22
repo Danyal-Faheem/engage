@@ -20,6 +20,7 @@ import {
   countsText,
   hasRowsToApply,
   importStage,
+  isImportRunning,
   KIND_INFO,
   writtenText,
 } from "../../../lib/imports";
@@ -91,13 +92,21 @@ export const ImportBatchPage: React.FC<{ batchId: string }> = ({ batchId }) => {
             }
           >
             {isMissing ? "Choose one from the list of imports." : failureAdvice(query.error)}
+            {batch && isImportRunning(batch) && " Engage asks again every 15 seconds."}
           </Alert>
         )}
-        {batch && <Batch batch={batch} />}
+        {batch && <Batch batch={batch} isUpToDate={!query.isError} />}
       </div>
     </div>
   );
 };
+
+/** Props for {@link Batch}. */
+interface BatchProps {
+  batch: ImportBatch;
+  /** Whether the last request worked. If not, the page says so instead of that it updates. */
+  isUpToDate: boolean;
+}
 
 /**
  * What an import is and where it stands, then the part of the page for that stage.
@@ -105,7 +114,7 @@ export const ImportBatchPage: React.FC<{ batchId: string }> = ({ batchId }) => {
  * @param props - The import.
  * @returns The page below the breadcrumbs.
  */
-const Batch: React.FC<{ batch: ImportBatch }> = ({ batch }) => {
+const Batch: React.FC<BatchProps> = ({ batch, isUpToDate }) => {
   const step = useImportStep(batch.id);
   const [dialog, setDialog] = useState<"apply" | "cancel" | null>(null);
   const [isChangingColumns, setIsChangingColumns] = useState(false);
@@ -185,6 +194,7 @@ const Batch: React.FC<{ batch: ImportBatch }> = ({ batch }) => {
       ) : (
         <StageBody
           batch={batch}
+          isUpToDate={isUpToDate}
           isBusy={step.isPending}
           // A refusal here means that the file is gone, so trying again cannot help.
           canReread={!(step.error instanceof ApiError && step.error.status === 400)}
@@ -318,8 +328,7 @@ const MappingStep: React.FC<MappingStepProps> = ({ batch, step, secondaryAction 
 };
 
 /** Props for {@link StageBody}. */
-interface StageBodyProps {
-  batch: ImportBatch;
+interface StageBodyProps extends BatchProps {
   isBusy: boolean;
   canReread: boolean;
   onReread: () => void;
@@ -339,6 +348,7 @@ interface StageBodyProps {
  */
 const StageBody: React.FC<StageBodyProps> = ({
   batch,
+  isUpToDate,
   isBusy,
   canReread,
   onReread,
@@ -365,16 +375,18 @@ const StageBody: React.FC<StageBodyProps> = ({
   switch (importStage(batch)) {
     case "reading":
       return (
-        <RunningNotice cancelButton={cancelButton}>Next, you choose the columns.</RunningNotice>
+        <RunningNotice isUpToDate={isUpToDate} cancelButton={cancelButton}>
+          Next, you choose the columns.
+        </RunningNotice>
       );
     case "checking":
       return (
-        <RunningNotice cancelButton={cancelButton}>
+        <RunningNotice isUpToDate={isUpToDate} cancelButton={cancelButton}>
           Nothing is imported yet. Next, you review every row.
         </RunningNotice>
       );
     case "applying":
-      return <RunningNotice>It cannot be cancelled now.</RunningNotice>;
+      return <RunningNotice isUpToDate={isUpToDate}>It cannot be cancelled now.</RunningNotice>;
 
     case "review": {
       const canApply = hasRowsToApply(batch.counts);
@@ -505,6 +517,7 @@ const StageBody: React.FC<StageBodyProps> = ({
 
 /** Props for {@link RunningNotice}. */
 interface RunningNoticeProps {
+  isUpToDate: boolean;
   /** What comes next. */
   children: React.ReactNode;
   cancelButton?: React.ReactNode;
@@ -516,18 +529,20 @@ interface RunningNoticeProps {
  * @param props - What comes next, and the button that cancels when it is possible.
  * @returns The notice.
  */
-const RunningNotice: React.FC<RunningNoticeProps> = ({ children, cancelButton }) => (
+const RunningNotice: React.FC<RunningNoticeProps> = ({ isUpToDate, children, cancelButton }) => (
   <>
-    <Alert title="This page updates by itself">
-      <p>You can leave it and come back later. {children}</p>
-      <p>
-        If nothing changes for several minutes, check on{" "}
-        <Link to="/manage/setup" className="font-semibold underline">
-          Setup health
-        </Link>{" "}
-        that the background worker runs.
-      </p>
-    </Alert>
+    {isUpToDate && (
+      <Alert title="This page updates by itself">
+        <p>You can leave it and come back later. {children}</p>
+        <p>
+          If nothing changes for several minutes, check on{" "}
+          <Link to="/manage/setup" className="font-semibold underline">
+            Setup health
+          </Link>{" "}
+          that the background worker runs.
+        </p>
+      </Alert>
+    )}
     {cancelButton}
   </>
 );

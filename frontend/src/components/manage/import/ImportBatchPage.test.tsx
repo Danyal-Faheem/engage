@@ -175,25 +175,27 @@ describe("the steps of an import", () => {
     expect(polls()).toBe(after);
   });
 
-  it("stops asking after a failed request, and asks again on request", async () => {
+  it("asks less often after a failed request, and goes on when the server is back", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     open({ status: "applying" });
-    expect(await screen.findByText("Importing")).toBeVisible();
+    expect(await screen.findByText("This page updates by itself")).toBeVisible();
 
     refusal = { status: 503, body: { detail: "Down." } };
     await act(() => vi.advanceTimersByTimeAsync(IMPORT_POLL_MS));
-    expect(await screen.findByText("This page could not update")).toBeVisible();
-    expect(screen.getByText(/^The server cannot answer right now/)).toBeVisible();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("This page could not update");
+    expect(alert).toHaveTextContent("The server cannot answer right now.");
+    expect(alert).toHaveTextContent("Engage asks again every 15 seconds.");
+    expect(screen.queryByText("This page updates by itself")).toBeNull();
     const failed = polls();
-    await act(() => vi.advanceTimersByTimeAsync(IMPORT_POLL_MS * 5));
+    await act(() => vi.advanceTimersByTimeAsync(IMPORT_POLL_MS * 4));
     expect(polls()).toBe(failed);
 
     refusal = null;
     batch = makeBatch({ status: "applied", applied_at: "2026-10-05T11:00:00Z" });
-    await userEvent
-      .setup({ advanceTimers: vi.advanceTimersByTime })
-      .click(screen.getByRole("button", { name: "Try again" }));
+    await act(() => vi.advanceTimersByTimeAsync(IMPORT_POLL_MS));
     expect(await screen.findByText("2 created, 1 error")).toBeVisible();
+    expect(screen.queryByText("This page could not update")).toBeNull();
   });
 
   it("shows the errors first, by the column names of the file, and applies after a question", async () => {
