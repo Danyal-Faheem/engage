@@ -105,7 +105,7 @@ Roster requests of the Open edX, Moodle and Canvas connectors follow these rules
 - **What the form accepts:** the *Internal base URL* may have a one-word host such as `http://lms:8000`. The *Base URL* needs a host name with a dot, `localhost` or an IP address. Do not put a user name or password in either URL, or a dot at the end of the host name.
 - **Redirects are refused.** Enter the final address of the LMS.
 - **Proxies are ignored.** Connectors connect directly, also when `HTTPS_PROXY` is set. An LMS that is reachable only through a proxy cannot be synced. When direct access works, add the LMS host to `NO_PROXY` to clear the doctor's warning.
-- **Private certificate authority:** set `REQUESTS_CA_BUNDLE` to a bundle that contains it. The bundle replaces the public list, so include the public authorities too if any LMS uses one.
+- **Private certificate authority:** set `REQUESTS_CA_BUNDLE` (or `CURL_CA_BUNDLE`) to a bundle that contains it. The bundle replaces the public authorities, so include those too if any LMS has a public certificate. When a certificate is not trusted, the *Error detail* of the sync job ends in `(SSLError)`.
 - **Limits:** 3 seconds to connect, 20 seconds for each read and 33 seconds for a whole request. A request that fails this way is tried four times. Compressed responses are refused.
 
 A refused sync job says what to change in its *Error detail*, for example "The LMS address is private. Set the internal URL on this connector."
@@ -117,7 +117,9 @@ LTI Advantage (NRPS) connectors and grade passback have no internal URL. They us
 | Entered by staff in the admin | Allowed, because staff chose the URLs. Link-local addresses are refused. | 30 seconds |
 | Dynamic Registration | Refused | 20 seconds |
 
-For both, redirects are refused, proxies are ignored and `REQUESTS_CA_BUNDLE` applies.
+For both, redirects are refused and proxies are ignored. The registration form refuses a token URL or service origin with a user name, a password, a fragment (`#`) or a dot at the end of the host name.
+
+`REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE` replace the public authorities for both kinds too. If the bundle holds only a private authority, grades and rosters of an LMS with a public certificate stop. The *Error detail* of the score job or sync job then says `(transport, SSLError)`. Add the public authorities to the bundle.
 
 ### Running the Worker & Sync
 
