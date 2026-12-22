@@ -437,7 +437,7 @@ docker compose up -d engage engage-worker
 - `database "engage_restored" already exists` in step 2: an earlier attempt left it. Remove it as above and repeat step 2.
 - `database "engage" is being accessed by other users` in step 3: Engage is still running. Nothing was changed. Repeat step 1, then step 3. Do not rely on this error: the swap can succeed even while the web service and the worker are running, and the site then uses the restored database before step 5.
 - `database "engage_replaced" already exists` in step 3: it is left from an earlier restore. Nothing was changed. Remove it if you no longer need it, then repeat step 3.
-- When the restored site works, remove the replaced database with `docker compose exec postgres dropdb -U engage_admin engage_replaced`. Until then, it is your way back.
+- When the restored site works, [repeat the erasures and turned-off links](#after-a-restore-repeat-erasures-and-turned-off-links) since the backup. Then remove the replaced database with `docker compose exec postgres dropdb -U engage_admin engage_replaced`. Until then, it is your way back.
 
 **Going back from v0.3.1 to v0.3.0: keep PostgreSQL 16.16.** The `compose.yml` of v0.3.0 starts PostgreSQL 16.4. Backups that 16.4 makes of a database created on 16.16 cannot be loaded into 16.4 again (`unrecognized parameter "pg_attver"`). Before step 5, create `compose.override.yml` next to `compose.yml`, and delete it when you upgrade again:
 
@@ -490,7 +490,25 @@ tutor local start -d
 - Do not use `pg_restore --clean` on the current database to undo an upgrade. It removes only what the dump contains, so tables that the new release added stay behind and the next upgrade fails on them.
 - **If step 2 does not print "Dump loaded", do not run step 3.** Remove the incomplete database with `tutor local exec engage-postgres dropdb -U engage_admin engage_restored` and repeat step 2 with a good file. The error messages of steps 2 and 3 are explained under [Database Restoration](#database-restoration-pg_restore).
 - The dump needs the `engage_app` role. On a new server, install Engage with the old `config.yml` first, so that init creates the role, and then restore.
-- When the restored site works, remove the replaced database with `tutor local exec engage-postgres dropdb -U engage_admin engage_replaced`.
+- When the restored site works, [repeat the erasures and turned-off links](#after-a-restore-repeat-erasures-and-turned-off-links) since the backup. Then remove the replaced database with `tutor local exec engage-postgres dropdb -U engage_admin engage_replaced`.
+
+### After a Restore: Repeat Erasures and Turned-Off Links
+
+A restore brings back everything as it was at the time of the backup. That includes accounts that were erased after it, and shared record links and calendar links that people turned off after it. Repeat both before you remove `engage_replaced`, because only that database still knows about them.
+
+Restoring the backup is also the only supported way back to an earlier release. An older version that runs on an upgraded database can fail to save new records, and can show what the newer version hides.
+
+```sql
+-- Run in the replaced database: psql -U engage_admin -d engage_replaced
+-- Compose: docker compose exec postgres psql ...   Tutor: tutor local exec engage-postgres psql ...
+SELECT user_id, completed_at FROM accounts_erasurerequest
+  WHERE status = 'completed' AND completed_at > '<time of the backup>';
+SELECT id FROM organizations_recordshare WHERE revoked_at > '<time of the backup>';
+SELECT id FROM events_calendarfeedtoken WHERE revoked_at > '<time of the backup>';
+```
+
+- **Erased accounts:** run `python service/manage.py engage_erase_user --user-id <user_id> --yes` for each one, in the `engage` container. It answers that the user does not exist when the account is newer than the backup.
+- **Links:** in the restored database, `engage`, run `UPDATE organizations_recordshare SET revoked_at = now() WHERE id IN (...)`, and the same for `events_calendarfeedtoken`.
 
 ### Media & File Assets
 
