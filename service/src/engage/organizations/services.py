@@ -1035,16 +1035,20 @@ class _MergedMembership:
     seat: Membership | None
 
 
-def _merge_club_memberships(own: Membership, other: Membership) -> _MergedMembership | None:
+def _merge_club_memberships(
+    own: Membership, other: Membership, *, left_by_choice: set[uuid.UUID]
+) -> _MergedMembership | None:
     """Decide what two memberships in one club become.
 
     Only an import explains why both accounts are in the club, so one of the rows must be
-    imported. The origin cannot say which row is the real one, because someone who leaves and
+    imported. The origin cannot say which row is the real one, because someone who leaves or
     joins again keeps it. So what a person did wins, and a file never removes anybody.
 
     Args:
         own: The row of the account that stays.
         other: The row of the account that goes.
+        left_by_choice: Primary keys of the rows whose person left at some time. Such a row is
+            active when they joined again.
 
     Returns:
         The result, or None when the accounts must not be joined.
@@ -1056,13 +1060,14 @@ def _merge_club_memberships(own: Membership, other: Membership) -> _MergedMember
         if row.state == Membership.State.REMOVED:
             return _MergedMembership(row, row.state, None)
     for row, rival in ((own, other), (other, own)):
-        if (
-            row.origin != imported
-            and row.state in (Membership.State.LEFT, Membership.State.DECLINED)
-            and rival.origin == imported
-            and rival.is_active
-            and not rival.is_officer
-        ):
+        # The file can say "left" too, and that says nothing about today.
+        left = (
+            row.state == Membership.State.LEFT
+            and (row.origin != imported or row.pk in left_by_choice)
+            and rival.pk not in left_by_choice
+        )
+        only_listed = rival.origin == imported and rival.is_active and not rival.is_officer
+        if (left or row.state == Membership.State.DECLINED) and only_listed:
             return _MergedMembership(row, row.state, None)
     for row in (own, other):
         if row.is_active:
@@ -1268,14 +1273,13 @@ def join_memberships(
         raise MembershipConflictError
     results: list[_MergedMembership] = []
     for own, other in pairs:
+        left_by_choice = _left_by_choice((own, other))
         if own.organization.kind == Organization.Kind.CLUB:
-            result = _merge_club_memberships(own, other)
+            result = _merge_club_memberships(own, other, left_by_choice=left_by_choice)
         elif share_an_event:
             result = None
         else:
-            result = _merge_space_memberships(
-                own, other, left_by_choice=_left_by_choice((own, other))
-            )
+            result = _merge_space_memberships(own, other, left_by_choice=left_by_choice)
         if result is None:
             raise MembershipConflictError
         results.append(result)

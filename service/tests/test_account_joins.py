@@ -34,8 +34,10 @@ from engage.organizations.services import (
     _merge_club_memberships,
     _merge_space_memberships,
     appoint_officer,
+    decline_membership,
     leave_membership,
     remove_member,
+    request_membership,
 )
 from moodle_support import TOKEN, FakeMoodle, make_adapter, student, teacher
 
@@ -213,10 +215,41 @@ def _row(description: str) -> Membership:
 )
 def test_what_two_club_memberships_become(own: str, other: str, expected: Any) -> None:
     rows = {"own": _row(own), "other": _row(other), None: None}
-    result = _merge_club_memberships(rows["own"], rows["other"])
+    result = _merge_club_memberships(rows["own"], rows["other"], left_by_choice=set())
     if expected is None:
         assert result is None
         return
+    assert result is not None
+    source, state, seat = expected
+    assert result.source is rows[source]
+    assert (result.state, result.seat) == (state, rows[seat])
+
+
+@pytest.mark.parametrize(
+    ("own", "other", "left", "expected"),
+    [
+        # An imported row says "imported" for good, also after its person left or asked again.
+        ("imported left", "imported active", "own", ("own", "left", None)),
+        ("imported active", "imported left", "other", ("other", "left", None)),
+        ("imported active", "imported declined", "other", ("other", "declined", None)),
+        ("imported declined", "imported active", "", ("own", "declined", None)),
+        # The person left, and joined again later.
+        ("imported active", "imported left", "own", ("own", "active", None)),
+        ("imported left", "imported active", "own other", ("other", "active", None)),
+        ("imported left", "manual active", "own", ("other", "active", None)),
+        # A removal is stronger than a request that was turned down.
+        ("imported declined", "imported removed", "", ("other", "removed", None)),
+        # Staff approved the seat, so the club has them.
+        ("imported left", "imported active officer", "own", ("other", "active", "other")),
+    ],
+)
+def test_what_a_person_did_after_the_import_decides_in_a_club(
+    own: str, other: str, left: str, expected: Any
+) -> None:
+    rows = {"own": _row(own), "other": _row(other), None: None}
+    result = _merge_club_memberships(
+        rows["own"], rows["other"], left_by_choice={rows[name].pk for name in left.split()}
+    )
     assert result is not None
     source, state, seat = expected
     assert result.source is rows[source]
@@ -338,6 +371,32 @@ def test_an_imported_person_who_signs_in_and_then_launches_keeps_one_account(
     assert attendance.registration.user == user
     imported.refresh_from_db()
     assert (imported.is_active, imported.unclaimed_since) == (False, None)
+
+
+@pytest.mark.parametrize(
+    ("then", "state"), [("", State.LEFT), ("joins", State.ACTIVE), ("is declined", State.DECLINED)]
+)
+def test_a_member_who_left_an_imported_club_is_not_put_back_by_a_join(
+    campus: Campus, then: str, state: str
+) -> None:
+    """Both accounts are in the file. The row says "imported" whatever its person does later."""
+    launched = campus.launch_only_account()
+    user = campus.sign_in()
+    policy = Organization.MembershipPolicy
+    club = _club(membership_policy=policy.APPROVAL if then == "is declined" else policy.OPEN)
+    kept = _member(user, club, Origin.IMPORTED)
+    _member(launched, club, Origin.IMPORTED)
+    leave_membership(user, kept)
+    if then:
+        request_membership(club, user)
+    if then == "is declined":
+        decline_membership(User.objects.get(is_staff=True), kept)
+
+    attach_lti_identity(campus.launch(), user)
+
+    kept.refresh_from_db()
+    assert (kept.state, kept.origin) == (state, Origin.IMPORTED)
+    assert Membership.objects.count() == 1
 
 
 def test_a_removed_member_stays_removed_with_who_removed_them(campus: Campus) -> None:
