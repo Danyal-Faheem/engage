@@ -36,6 +36,8 @@ from engage.events.services import (
     waitlist_position,
 )
 from engage.feedback.models import COMMENT_MAX
+from engage.health.checklist import ITEM_STATES, MANUAL_KEYS, ItemStatus
+from engage.health.services import doc_url
 from engage.media.models import MediaAsset
 from engage.moderation.models import (
     REPORT_DETAILS_MAX_LENGTH,
@@ -2775,3 +2777,78 @@ class EventFeedbackSummarySerializer(serializers.Serializer):
     average = serializers.FloatField(allow_null=True)
     distribution = serializers.DictField(child=serializers.IntegerField(), allow_null=True)
     comments = serializers.ListField(child=serializers.CharField(), allow_null=True)
+
+
+class SetupCheckSerializer(serializers.Serializer[dict[str, Any]]):
+    """One finding of the checks that ``engage_doctor`` also runs, in words for a browser."""
+
+    check = serializers.CharField()
+    title = serializers.CharField()
+    level = serializers.ChoiceField(choices=["ok", "info", "warn", "fail"])
+    message = serializers.CharField()
+    doc_url = serializers.URLField()
+
+
+class SetupChecklistItemSerializer(serializers.Serializer[ItemStatus]):
+    """One item of the first-run checklist. The acknowledgement fields are for manual items."""
+
+    key = serializers.CharField(source="item.key")
+    title = serializers.CharField(source="item.title")
+    todo = serializers.CharField(source="item.todo")
+    state = serializers.ChoiceField(choices=ITEM_STATES)
+    manual = serializers.SerializerMethodField()
+    doc_url = serializers.SerializerMethodField()
+    acknowledged_by = serializers.SerializerMethodField()
+    acknowledged_at = serializers.DateTimeField(
+        source="acknowledgement.acknowledged_at", default=None, allow_null=True
+    )
+    note = serializers.CharField(source="acknowledgement.note", default="", allow_blank=True)
+
+    def get_manual(self, status: ItemStatus) -> bool:
+        """Say whether only a person can tell that the item is done.
+
+        Args:
+            status: The item with its state.
+
+        Returns:
+            True for an item that staff mark themselves.
+        """
+        return status.item.is_done is None
+
+    def get_doc_url(self, status: ItemStatus) -> str:
+        """Return the address of the docs about this item.
+
+        Args:
+            status: The item with its state.
+
+        Returns:
+            A public address.
+        """
+        return doc_url(status.item.doc)
+
+    def get_acknowledged_by(self, status: ItemStatus) -> str | None:
+        """Name the staff member who marked the item as done.
+
+        Args:
+            status: The item with its state.
+
+        Returns:
+            The name, or None when nobody marked it or the account is gone.
+        """
+        row = status.acknowledgement
+        return row.acknowledged_by.display_name if row and row.acknowledged_by else None
+
+
+class SetupHealthSerializer(serializers.Serializer[dict[str, Any]]):
+    """What the setup page shows."""
+
+    generated_at = serializers.DateTimeField()
+    checks = SetupCheckSerializer(many=True)
+    checklist = SetupChecklistItemSerializer(many=True)
+
+
+class SetupAcknowledgeSerializer(serializers.Serializer[dict[str, Any]]):
+    """Input for marking a manual checklist item as done."""
+
+    key = serializers.ChoiceField(choices=MANUAL_KEYS)
+    note = serializers.CharField(required=False, allow_blank=True, default="", max_length=300)

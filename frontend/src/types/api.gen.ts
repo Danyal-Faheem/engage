@@ -2869,6 +2869,113 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/staff/setup/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * @description Run the checks that need no request to another system.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *
+     *     Returns:
+     *         Response containing the findings and the checklist.
+     */
+    get: operations["staff_setup_retrieve"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/staff/setup/acknowledge/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Mark the item as done, or change its note.
+     *
+     *     Args:
+     *         request: The incoming HTTP request, with the item's ``key`` and an optional ``note``.
+     *
+     *     Returns:
+     *         Empty response.
+     */
+    post: operations["staff_setup_acknowledge_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/staff/setup/acknowledge/{key}/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /**
+     * @description Mark the item as not done.
+     *
+     *     Args:
+     *         request: The incoming HTTP request.
+     *         key: Key of a manual checklist item.
+     *
+     *     Returns:
+     *         Empty response, also when the item was not marked.
+     *
+     *     Raises:
+     *         NotFound: If there is no manual item with this key.
+     */
+    delete: operations["staff_setup_acknowledge_destroy"];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/staff/setup/test-email/": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * @description Queue the email. The address always comes from the caller's own account.
+     *
+     *     Args:
+     *         request: The incoming HTTP request. Its body is not used.
+     *
+     *     Returns:
+     *         Empty response. The background worker sends the email.
+     *
+     *     Raises:
+     *         Throttled: After three emails in one hour.
+     */
+    post: operations["staff_setup_test_email_create"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/terms/": {
     parameters: {
       query?: never;
@@ -4125,6 +4232,13 @@ export interface components {
       officer_roles: components["schemas"]["InvolvementOfficerRole"][];
     };
     /**
+     * @description * `backups` - backups
+     *     * `privacy_notice` - privacy_notice
+     *     * `accessibility_statement` - accessibility_statement
+     * @enum {string}
+     */
+    KeyEnum: "backups" | "privacy_notice" | "accessibility_statement";
+    /**
      * @description * `short_text` - Short text
      *     * `long_text` - Long text
      *     * `single_choice` - One choice
@@ -4140,6 +4254,14 @@ export interface components {
      * @enum {string}
      */
     KindC0fEnum: "org_logo" | "org_cover" | "event_cover";
+    /**
+     * @description * `ok` - ok
+     *     * `info` - info
+     *     * `warn` - warn
+     *     * `fail` - fail
+     * @enum {string}
+     */
+    LevelEnum: "ok" | "info" | "warn" | "fail";
     /** @description Organization the viewer holds an officer role in, for the staff Manage menu. */
     ManagedOrganization: {
       /** Format: uuid */
@@ -5059,6 +5181,76 @@ export interface components {
      * @enum {string}
      */
     RoleEnum: "member" | "officer";
+    /** @description Input for marking a manual checklist item as done. */
+    SetupAcknowledge: {
+      key: components["schemas"]["KeyEnum"];
+      /** @default  */
+      note: string;
+    };
+    /** @description One finding of the checks that ``engage_doctor`` also runs, in words for a browser. */
+    SetupCheck: {
+      check: string;
+      title: string;
+      level: components["schemas"]["LevelEnum"];
+      message: string;
+      /** Format: uri */
+      doc_url: string;
+    };
+    /** @description One item of the first-run checklist. The acknowledgement fields are for manual items. */
+    SetupChecklistItem: {
+      key: string;
+      title: string;
+      todo: string;
+      state: components["schemas"]["SetupItemStateEnum"];
+      /**
+       * @description Say whether only a person can tell that the item is done.
+       *
+       *     Args:
+       *         status: The item with its state.
+       *
+       *     Returns:
+       *         True for an item that staff mark themselves.
+       */
+      readonly manual: boolean;
+      /**
+       * @description Return the address of the docs about this item.
+       *
+       *     Args:
+       *         status: The item with its state.
+       *
+       *     Returns:
+       *         A public address.
+       */
+      readonly doc_url: string;
+      /**
+       * @description Name the staff member who marked the item as done.
+       *
+       *     Args:
+       *         status: The item with its state.
+       *
+       *     Returns:
+       *         The name, or None when nobody marked it or the account is gone.
+       */
+      readonly acknowledged_by: string | null;
+      /** Format: date-time */
+      acknowledged_at?: string | null;
+      /** @default  */
+      note: string;
+    };
+    /** @description What the setup page shows. */
+    SetupHealth: {
+      /** Format: date-time */
+      generated_at: string;
+      checks: components["schemas"]["SetupCheck"][];
+      checklist: components["schemas"]["SetupChecklistItem"][];
+    };
+    /**
+     * @description * `done` - done
+     *     * `todo` - todo
+     *     * `unknown` - unknown
+     * @enum {string}
+     */
+    SetupItemStateEnum: "done" | "todo" | "unknown";
     /** @description Site-wide LMS group (a Moodle cohort) that a space mirrors. Name only, no LMS ids. */
     SiteGroupSummary: {
       /** Format: uuid */
@@ -8358,6 +8550,87 @@ export interface operations {
           "application/json": components["schemas"]["OrganizationReport"];
           "text/csv": components["schemas"]["OrganizationReport"];
         };
+      };
+    };
+  };
+  staff_setup_retrieve: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["SetupHealth"];
+        };
+      };
+    };
+  };
+  staff_setup_acknowledge_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["SetupAcknowledge"];
+        "application/x-www-form-urlencoded": components["schemas"]["SetupAcknowledge"];
+        "multipart/form-data": components["schemas"]["SetupAcknowledge"];
+      };
+    };
+    responses: {
+      /** @description No response body */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  staff_setup_acknowledge_destroy: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        key: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description No response body */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+    };
+  };
+  staff_setup_test_email_create: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description No response body */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
       };
     };
   };

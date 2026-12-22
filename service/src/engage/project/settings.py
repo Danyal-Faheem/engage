@@ -587,6 +587,9 @@ SPECTACULAR_SETTINGS = {
         # Two models have an "audience" choice field. Name both, so neither is renamed by a hash.
         "AudienceEnum": "engage.events.models.Event.Audience",
         "AnnouncementAudienceEnum": "engage.organizations.models.Announcement.Audience",
+        # The first name is older than the second "state" field, and the web app uses it.
+        "StateEnum": "engage.organizations.models.Membership.State",
+        "SetupItemStateEnum": "engage.health.checklist.ITEM_STATES",
     },
 }
 

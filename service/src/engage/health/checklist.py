@@ -6,7 +6,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Literal
+from typing import Literal, get_args
 
 from django.conf import settings
 from django.db import transaction
@@ -35,6 +35,7 @@ WORKER_LAG = timedelta(minutes=5)
 EMAIL_SENT_WITHIN = timedelta(days=7)
 
 ItemState = Literal["done", "todo", "unknown"]
+ITEM_STATES: tuple[str, ...] = get_args(ItemState)
 
 
 @dataclass(frozen=True)
