@@ -109,7 +109,9 @@ test.describe("officer attendance export", () => {
     const path = await file.path();
     expect(path).not.toBeNull();
     const body = readFileSync(path as string, "utf8");
-    expect(body.split(/\r?\n/)[0]).toBe("display_name,registration_status,checked_in_at,voided");
+    expect(body.split(/\r?\n/)[0]).toBe(
+      "display_name,registration_status,checked_in_at,voided,source",
+    );
   });
 
   test("a refused export explains itself and starts no download", async ({ page }) => {
