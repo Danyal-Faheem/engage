@@ -1833,7 +1833,8 @@ def rotate_checkin_pin(actor: User, event: Event) -> Event:
 def _cancel_active_registrations(actor: User, event: Event) -> None:
     """Cancel every live registration of an event being cancelled and notify attendees.
 
-    Live means registered, waitlisted or offered a spot. Each attendee gets the same notice.
+    Live means registered, waitlisted or offered a spot. Each attendee gets the same notice. Nobody
+    gets one for an imported event: it is history, and cancelling it only corrects the record.
 
     Args:
         actor: Acting manager user.
@@ -1859,6 +1860,8 @@ def _cancel_active_registrations(actor: User, event: Event) -> None:
         users.append(registration.user)
         cancelled_pks.append(registration.pk)
     ReminderDispatch.objects.filter(registration_id__in=cancelled_pks).delete()
+    if event.source == RecordSource.IMPORTED:
+        return
     notify_many(
         users,
         NotificationKind.EVENT_CANCELLED,
