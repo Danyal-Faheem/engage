@@ -49,7 +49,7 @@ export const Alert: React.FC<AlertProps> = ({
       {...props}
     >
       <Icon className="mt-0.5 size-5 shrink-0" aria-hidden="true" />
-      <div className="min-w-0 flex-1 space-y-1">
+      <div className="min-w-0 flex-1 space-y-1 break-words">
         {title && <p className="font-semibold">{title}</p>}
         {children && <div>{children}</div>}
       </div>
