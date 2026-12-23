@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -440,19 +440,20 @@ def _joined_accounts() -> QuerySet[User]:
     ).order_by("pk")
 
 
-def _checkin_method(attendance: Attendance, user: User) -> str:
+def _checkin_method(attendance: Attendance, own_accounts: Collection[UUID]) -> str:
     """Name how a check-in was recorded, for the personal data export.
 
     Args:
         attendance: The check-in.
-        user: The person who asked for the export.
+        own_accounts: The account of the person who asked for the export, and those joined to it.
 
     Returns:
         ``manager_override``, ``imported`` or ``self_checkin``.
     """
-    if attendance.checked_in_by_id is not None and attendance.checked_in_by_id != user.pk:
+    checked_in_by = attendance.checked_in_by_id
+    if checked_in_by is not None and checked_in_by not in own_accounts:
         return "manager_override"
-    if attendance.checked_in_by_id is None and attendance.source == RecordSource.IMPORTED:
+    if checked_in_by is None and attendance.source == RecordSource.IMPORTED:
         return "imported"
     return "self_checkin"
 
@@ -599,12 +600,13 @@ def export_user_data(user: User) -> dict[str, Any]:
         .order_by("registration__registered_at", "question__sort", "id")
     ]
 
+    own_accounts = {user.pk, *User.objects.filter(joined_into=user).values_list("pk", flat=True)}
     attendances = [
         {
             "id": str(att.id),
             "event_id": str(att.registration.event_id),
             "event_title": att.registration.event.title,
-            "method": _checkin_method(att, user),
+            "method": _checkin_method(att, own_accounts),
             "checked_in_at": _iso(att.checked_in_at),
             "time_is_assumed": att.time_is_assumed,
             "voided": att.is_voided,

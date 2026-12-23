@@ -1036,6 +1036,36 @@ class _MergedMembership:
     seat: Membership | None
 
 
+def _leaves(row: Membership) -> QuerySet[AuditEvent]:
+    """Return the audit entries of the times a member left. A withdrawn request is not one.
+
+    Args:
+        row: The membership.
+
+    Returns:
+        The entries that are not deleted yet.
+    """
+    return AuditEvent.objects.filter(
+        action="membership.left",
+        object_type="organizations.membership",
+        object_id=str(row.pk),
+        changes__state=[Membership.State.ACTIVE, Membership.State.LEFT],
+    )
+
+
+def _was_member(row: Membership) -> bool:
+    """Check whether the person of an inactive membership was ever in the club.
+
+    Args:
+        row: A membership that ended.
+
+    Returns:
+        False for a request that was withdrawn. The join date alone cannot say it: a new request
+        clears the date, and early releases did not store one for an open club.
+    """
+    return row.decision_at is not None or _leaves(row).exists()
+
+
 def _inactive_rank(row: Membership) -> int:
     """Rank an inactive club membership by how much would be lost without it, the most first.
 
@@ -1050,8 +1080,7 @@ def _inactive_rank(row: Membership) -> int:
         return 0
     if row.state == Membership.State.DECLINED:
         return 3
-    if row.decision_at is None:
-        # A request that was withdrawn. The person was never a member.
+    if not _was_member(row):
         return 4
     return 2 if row.is_imported_history else 1
 
@@ -1081,11 +1110,11 @@ def _merge_club_memberships(
             return _MergedMembership(row, row.state, None)
     for row, rival in ((own, other), (other, own)):
         # The file can say "left" too, and that says nothing about today. Neither does a request
-        # that was withdrawn, which has no join date.
+        # that was withdrawn.
         left = (
             row.state == Membership.State.LEFT
-            and row.decision_at is not None
             and (row.origin != imported or row.pk in left_by_choice)
+            and _was_member(row)
         )
         # Somebody who joined again in Engage is a member, whatever happened to the other row.
         only_listed = rival.is_imported_history and rival.is_active and not rival.is_officer
@@ -1097,7 +1126,8 @@ def _merge_club_memberships(
         source = next((row for row in active if not row.is_imported_history), active[0])
         seat = next((row for row in active if row.is_officer), None)
         return _MergedMembership(source, source.state, seat)
-    source = min(own, other, key=_inactive_rank)
+    # Of two past members, the one who left in Engage has the later and exact day.
+    source = min(own, other, key=lambda row: (_inactive_rank(row), row.pk not in left_by_choice))
     return _MergedMembership(source, source.state, None)
 
 
@@ -1154,11 +1184,7 @@ def _left_by_choice(rows: Iterable[Membership]) -> set[uuid.UUID]:
             # The row says it as well, also when the audit entry is deleted after its time.
             left.add(row.pk)
             continue
-        leaves = AuditEvent.objects.filter(
-            action="membership.left",
-            object_type="organizations.membership",
-            object_id=str(row.pk),
-        )
+        leaves = _leaves(row)
         if row.restored_at is not None:
             leaves = leaves.filter(at__gt=row.restored_at)
         if leaves.exists():
@@ -1209,6 +1235,9 @@ def _apply_membership_merge(own: Membership, other: Membership, result: _MergedM
             setattr(own, field, getattr(other, field))
     if result.seat is None:
         own.role = Membership.Role.MEMBER
+        # This also says whether the person left by choice.
+        own.role_changed_by_id = result.source.role_changed_by_id
+        own.role_changed_at = result.source.role_changed_at
     elif result.seat is other:
         for field in _MEMBERSHIP_SEAT_FIELDS:
             setattr(own, field, getattr(other, field))
@@ -1319,7 +1348,10 @@ def join_memberships(
 
     for (own, other), result in zip(pairs, results, strict=True):
         _apply_membership_merge(own, other, result)
-    Membership.objects.filter(user=joined, organization__in=list(organizations)).update(user=user)
+    moved = Membership.objects.filter(organization__in=list(organizations))
+    moved.filter(user=joined).update(user=user)
+    # Someone who left by choice did it, whichever account they used.
+    moved.filter(user=user, role_changed_by=joined).update(role_changed_by=user)
     return [own.organization_id for own, _other in pairs]
 
 

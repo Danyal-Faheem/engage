@@ -627,6 +627,82 @@ def test_a_person_who_left_stays_out_after_the_audit_entry_is_deleted(campus: Ca
     assert Membership.objects.get().state == State.LEFT
 
 
+@pytest.mark.parametrize("real", ["own", "other"])
+@pytest.mark.parametrize("then", ["asks again and takes it back", "has no join date"])
+def test_a_person_who_left_stays_out_without_a_join_date(
+    campus: Campus, then: str, real: str
+) -> None:
+    """A new request clears the date, and early releases did not store one for an open club."""
+    launched = campus.launch_only_account()
+    rows = {"own": campus.sign_in(), "other": launched}
+    club = _club(membership_policy=Organization.MembershipPolicy.APPROVAL)
+    row = _member(rows[real], club)
+    if then == "has no join date":
+        Membership.objects.filter(pk=row.pk).update(decision_at=None)
+    leave_membership(rows[real], row)
+    if then != "has no join date":
+        leave_membership(rows[real], request_membership(club, rows[real]))
+    _member(rows["other" if real == "own" else "own"], club, Origin.IMPORTED)
+
+    attach_lti_identity(campus.launch(), rows["own"])
+
+    assert Membership.objects.get().state == State.LEFT
+
+
+@pytest.mark.parametrize("used", ["own", "other"])
+def test_of_two_past_members_the_one_who_left_in_engage_stays(campus: Campus, used: str) -> None:
+    """Both rows come from files. The file lists one as active, and the person left later."""
+    launched = campus.launch_only_account()
+    rows = {"own": campus.sign_in(), "other": launched}
+    club = _club()
+    joined_on, left_on = (timezone.now() - timedelta(days=days) for days in (700, 100))
+    leave_membership(rows[used], _member(rows[used], club, Origin.IMPORTED, decision_at=joined_on))
+    in_file = rows["other" if used == "own" else "own"]
+    _member(in_file, club, Origin.IMPORTED, state=State.LEFT, decision_at=joined_on)
+    Membership.objects.filter(user=in_file).update(updated_at=joined_on)
+    Membership.objects.filter(user=rows[used]).update(updated_at=left_on)
+
+    attach_lti_identity(campus.launch(), rows["own"])
+
+    kept = Membership.objects.get()
+    assert (kept.state, kept.updated_at) == (State.LEFT, left_on)
+
+
+@pytest.mark.parametrize("is_listed", [False, True])
+def test_a_person_who_left_stays_out_after_a_second_join(campus: Campus, is_listed: bool) -> None:
+    """The row says who left, also when it came from an account that is joined by now."""
+    launched = campus.launch_only_account()
+    third = campus.launch_only_account("another-subject")
+    user = campus.sign_in()
+    club = _club()
+    if is_listed:
+        _member(user, club, Origin.IMPORTED)
+    leave_membership(launched, _member(launched, club, Origin.IMPORTED))
+    _member(third, club, Origin.IMPORTED)
+    AuditEvent.objects.filter(action="membership.left").delete()
+
+    attach_lti_identity(campus.launch(), user)
+    attach_lti_identity(campus.launch("another-subject"), user)
+
+    kept = Membership.objects.get()
+    assert (kept.user, kept.state, kept.role_changed_by) == (user, State.LEFT, user)
+
+
+def test_a_withdrawn_request_is_no_leave_after_a_second_join(campus: Campus) -> None:
+    launched = campus.launch_only_account()
+    third = campus.launch_only_account("another-subject")
+    user = campus.sign_in()
+    club = _club(membership_policy=Organization.MembershipPolicy.APPROVAL)
+    leave_membership(user, request_membership(club, user))
+    _member(launched, club, Origin.IMPORTED, state=State.LEFT)
+    _member(third, club, Origin.IMPORTED)
+
+    attach_lti_identity(campus.launch(), user)
+    attach_lti_identity(campus.launch("another-subject"), user)
+
+    assert Membership.objects.get().state == State.ACTIVE
+
+
 def test_a_seat_moves_to_the_row_that_stays(campus: Campus) -> None:
     launched = campus.launch_only_account()
     user = campus.sign_in()
@@ -732,6 +808,10 @@ def test_an_imported_attendance_moves_unless_there_is_one(
         # The registration agrees with the attendance.
         ("cancelled", "assumed", "other"),
         ("assumed", "cancelled", "own"),
+        # Reports leave out cancelled registrations, so the other check-in would not count.
+        ("cancelled recorded", "assumed", "other"),
+        ("assumed", "cancelled recorded", "own"),
+        ("cancelled recorded", "voided", "other"),
     ],
 )
 def test_which_of_two_imported_attendances_stays(
@@ -743,14 +823,15 @@ def test_which_of_two_imported_attendances_stays(
     attendances = {}
     for name, account, kind in (("own", user, own), ("other", launched, other)):
         row = Registration.objects.create(event=event, user=account)
-        if kind == "cancelled":
+        if "cancelled" in kind:
             Registration.objects.filter(pk=row.pk).update(status=Registration.Status.CANCELLED)
+        if kind == "cancelled":
             continue
         attendances[name] = Attendance.objects.create(
             registration=row,
             source=RecordSource.IMPORTED,
             checked_in_at=event.starts_at,
-            time_is_assumed=kind != "recorded",
+            time_is_assumed="recorded" not in kind,
         )
         if kind == "voided":
             void_attendance(campus.staff, attendances[name])
@@ -1020,6 +1101,21 @@ def test_an_opt_out_of_course_signals_survives_the_join(
 
     user.refresh_from_db()
     assert user.share_course_signals is (own and old)
+
+
+def test_an_own_check_in_is_still_the_persons_own_after_a_join(campus: Campus) -> None:
+    launched = campus.launch_only_account()
+    user = campus.sign_in()
+    event = _past_event(_club(), RecordSource.ENGAGE)
+    Attendance.objects.create(
+        registration=Registration.objects.create(event=event, user=launched),
+        checked_in_at=event.starts_at,
+        checked_in_by=launched,
+    )
+
+    attach_lti_identity(campus.launch(), user)
+
+    assert [row["method"] for row in export_user_data(user)["attendances"]] == ["self_checkin"]
 
 
 def test_an_export_covers_the_accounts_that_were_joined_into_this_one(campus: Campus) -> None:

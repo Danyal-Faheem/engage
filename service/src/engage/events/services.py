@@ -1115,13 +1115,15 @@ def _says_more(attendance: Attendance, current: Attendance | None) -> bool:
         current: The attendance of the account that stays, if it has one.
 
     Returns:
-        True when there is no other one, when only this one was voided by a person, or when only
-        this one has a recorded time.
+        True when there is no other one. Otherwise a check-in that a person voided comes first,
+        then one that counts because its registration was not cancelled, then a recorded time.
     """
-    return current is None or (attendance.is_voided, not attendance.time_is_assumed) > (
-        current.is_voided,
-        not current.time_is_assumed,
-    )
+
+    def weight(row: Attendance) -> tuple[bool, bool, bool]:
+        is_registered = row.registration.status == Registration.Status.REGISTERED
+        return row.is_voided, is_registered, not row.time_is_assumed
+
+    return current is None or weight(attendance) > weight(current)
 
 
 def join_registrations(user: User, joined: User, shared: Sequence[Event]) -> None:
