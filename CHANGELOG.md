@@ -110,7 +110,7 @@ All notable changes to Engage are listed here, in [Keep a Changelog](https://kee
 - The club report's total no longer gives away a count that is hidden because it is small.
 - Authlib 1.9.12, psycopg 3.3.10 and sqlparse 0.6.1. New are openpyxl and defusedxml, which read the import files.
 
-## [0.3.1] - 2026-12-22
+## [0.3.1] - 2026-12-23
 
 This release contains security updates only. There are no feature changes.
 
