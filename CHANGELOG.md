@@ -4,7 +4,7 @@ All notable changes to Engage are listed here, in [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
-## [0.3.1] - 2026-12-22
+## [0.3.1] - 2026-12-23
 
 This release contains security updates only. There are no feature changes.
 
