@@ -4,6 +4,7 @@
  */
 
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
 import { api } from "../lib/api";
 import { isImportRunning } from "../lib/imports";
 import type {
@@ -11,17 +12,43 @@ import type {
   ImportChoices,
   ImportedSeat,
   ImportRow,
-  ImportRowAction,
+  ImportRowFilter,
   ImportSeatDecision,
   PaginatedResponse,
 } from "../types";
 
 const IMPORTS_KEY = ["imports"] as const;
 const SEATS_KEY = ["imported-seats"] as const;
+/**
+ * Key of one import in the query cache.
+ *
+ * @param id - The import.
+ * @returns The key.
+ */
+export const importKey = (id: string) => [...IMPORTS_KEY, "detail", id] as const;
 /** How often a page asks how far a running import is. */
 export const IMPORT_POLL_MS = 3000;
+/** The same after a request that failed, for example while the server restarts. */
+const FAILED_POLL_MS = 15_000;
 /** How many seats one decision can hold. The API refuses more. */
 export const SEATS_PER_DECISION = 200;
+/**
+ * Nothing that staff start here waits for a connection. By default a click without one would run
+ * later, also after they changed their mind.
+ */
+const AT_ONCE = { networkMode: "always" } as const;
+
+/**
+ * When to ask again for an import, or for a page of them.
+ *
+ * @param isRunning - Whether a job works on one of them.
+ * @param hasFailed - Whether the last request failed.
+ * @returns The wait in milliseconds, or false when nothing changes by itself.
+ */
+function pollInterval(isRunning: boolean, hasFailed: boolean): number | false {
+  if (!isRunning) return false;
+  return hasFailed ? FAILED_POLL_MS : IMPORT_POLL_MS;
+}
 
 /**
  * Loads a page of imports, newest first. While one of them runs, it asks again every few seconds.
@@ -35,28 +62,37 @@ export function useImportBatches(page: number) {
     queryFn: () => api.imports.list(page),
     placeholderData: keepPreviousData,
     refetchInterval: ({ state }) =>
-      state.status !== "error" && state.data?.results.some(isImportRunning)
-        ? IMPORT_POLL_MS
-        : false,
+      pollInterval(state.data?.results.some(isImportRunning) ?? false, state.status === "error"),
   });
 }
 
 /**
- * Loads one import. While a job works on it, it asks again every few seconds. It stops when the
- * job is done or when a request fails, and the page then offers to try again.
+ * Loads one import. While a job works on it, it asks again every few seconds, and less often after
+ * a request that failed. It also asks when somebody comes back to the window, because a colleague
+ * can have gone on with the import.
  *
  * @param id - The import.
  * @returns Query with the import.
  */
 export function useImportBatch(id: string) {
-  return useQuery<ImportBatch>({
-    queryKey: [...IMPORTS_KEY, "detail", id],
+  const query = useQuery<ImportBatch>({
+    queryKey: importKey(id),
     queryFn: () => api.imports.get(id),
     refetchInterval: ({ state }) =>
-      state.status !== "error" && state.data && isImportRunning(state.data)
-        ? IMPORT_POLL_MS
-        : false,
+      pollInterval(
+        state.data !== undefined && isImportRunning(state.data),
+        state.status === "error",
+      ),
+    refetchOnWindowFocus: true,
   });
+  const { refetch } = query;
+  useEffect(() => {
+    // The option above only notices a tab that was hidden, not a window beside another one.
+    const ask = () => refetch({ cancelRefetch: false });
+    window.addEventListener("focus", ask);
+    return () => window.removeEventListener("focus", ask);
+  }, [refetch]);
+  return query;
 }
 
 /**
@@ -76,11 +112,11 @@ export function useImportChoices() {
  * applied, so the state of the import is part of the key and older rows never show.
  *
  * @param batch - The import.
- * @param action - Only rows with this result, or null for all.
+ * @param filter - Which rows, or null for all.
  * @param page - 1-based page number.
  * @returns Query with the rows.
  */
-export function useImportRows(batch: ImportBatch, action: ImportRowAction | null, page: number) {
+export function useImportRows(batch: ImportBatch, filter: ImportRowFilter | null, page: number) {
   return useQuery<PaginatedResponse<ImportRow>>({
     queryKey: [
       ...IMPORTS_KEY,
@@ -88,10 +124,10 @@ export function useImportRows(batch: ImportBatch, action: ImportRowAction | null
       batch.id,
       batch.validated_at,
       batch.finished_at,
-      action,
+      filter,
       page,
     ],
-    queryFn: () => api.imports.rows(batch.id, { action, page }),
+    queryFn: () => api.imports.rows(batch.id, { filter, page }),
     placeholderData: keepPreviousData,
   });
 }
@@ -104,6 +140,7 @@ export function useImportRows(batch: ImportBatch, action: ImportRowAction | null
 export function useCreateImport() {
   const queryClient = useQueryClient();
   return useMutation<ImportBatch, Error, FormData>({
+    ...AT_ONCE,
     mutationFn: (form) => api.imports.create(form),
     // Also after a refusal: a sign-in can have been switched off since the form was opened.
     onSettled: () => queryClient.invalidateQueries({ queryKey: IMPORTS_KEY }),
@@ -128,12 +165,13 @@ export type ImportStep =
 export function useImportStep(id: string) {
   const queryClient = useQueryClient();
   return useMutation<ImportBatch, Error, ImportStep>({
+    ...AT_ONCE,
     mutationFn: (step) => {
       if (step.action === "mapping") return api.imports.setMapping(id, step.mapping);
       if (step.action === "apply") return api.imports.apply(id, step.validatedAt);
       return api.imports.act(id, step.action);
     },
-    onSuccess: (batch) => queryClient.setQueryData([...IMPORTS_KEY, "detail", id], batch),
+    onSuccess: (batch) => queryClient.setQueryData(importKey(id), batch),
     // Also after a refusal: a colleague may have gone on with it, and the page then shows that.
     onSettled: () => queryClient.invalidateQueries({ queryKey: IMPORTS_KEY }),
   });
@@ -191,10 +229,12 @@ export function useWaitingSeatCount() {
 export function useDecideImportedSeats() {
   const queryClient = useQueryClient();
   return useMutation<ImportedSeat[], Error, ImportSeatDecision>({
+    ...AT_ONCE,
     mutationFn: (decision) => api.imports.decideSeats(decision),
     onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: SEATS_KEY });
       queryClient.invalidateQueries({ queryKey: ["organizations"] });
+      // Also after a failure, because each seat is saved on its own. The answer waits for the list.
+      return queryClient.invalidateQueries({ queryKey: SEATS_KEY });
     },
   });
 }

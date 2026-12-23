@@ -133,7 +133,7 @@ describe("ClubReportsPage", () => {
 
     expect(
       await screen.findByText(
-        "This range also has 1 imported event and 45 imported check-ins from another system. The other numbers do not include them.",
+        "This range also has 1 imported event and 45 imported attendance records from another system. The other numbers do not include them.",
       ),
     ).toBeInTheDocument();
   });

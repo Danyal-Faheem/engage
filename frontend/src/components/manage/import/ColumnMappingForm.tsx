@@ -6,7 +6,6 @@
 import { CircleAlert, CircleCheck } from "lucide-react";
 import type React from "react";
 import { useId, useState } from "react";
-import { apiFormErrors } from "../../../lib/api";
 import { columnOf, fieldLabel, missingFields, repeatedColumns } from "../../../lib/imports";
 import { cn } from "../../../lib/utils";
 import type { ImportBatch, ImportColumn } from "../../../types";
@@ -21,7 +20,7 @@ export interface ColumnMappingFormProps {
   columns: ImportColumn[];
   isSaving: boolean;
   /** Why the server refused the last try, if it did. */
-  error: Error | null;
+  refusal: string | null;
   onSubmit: (mapping: Record<string, string>) => void;
   /** The button beside "Check the rows": cancels the import, or goes back to the review. */
   secondaryAction: React.ReactNode;
@@ -37,7 +36,7 @@ export const ColumnMappingForm: React.FC<ColumnMappingFormProps> = ({
   batch,
   columns,
   isSaving,
-  error,
+  refusal,
   onSubmit,
   secondaryAction,
 }) => {
@@ -59,7 +58,6 @@ export const ColumnMappingForm: React.FC<ColumnMappingFormProps> = ({
   const repeated = repeatedColumns(headers, mapping);
   const selectId = (index: number) => `${formId}-column-${index}`;
   const neededId = (field: string) => `${formId}-needed-${field}`;
-  const refused = apiFormErrors(error, []);
   const needed = columns.filter((column) => column.required);
   const optional = columns.filter((column) => !column.required);
 
@@ -90,7 +88,7 @@ export const ColumnMappingForm: React.FC<ColumnMappingFormProps> = ({
     <form onSubmit={handleSubmit} noValidate className="space-y-6">
       <FormErrorSummary
         errors={wasChecked ? problems : []}
-        formError={problems.length === 0 ? (refused.formError ?? undefined) : undefined}
+        formError={refusal && problems.length === 0 ? refusal : undefined}
       />
 
       <section aria-labelledby={`${formId}-needed`} className="space-y-1">

@@ -1,16 +1,27 @@
 /**
  * The rows of an import with what each one does, filtered by result. A row opens to show its
- * values, under the column names of the file.
+ * values: what each one became, and the column of the file it comes from.
  */
 
 import { ChevronDown } from "lucide-react";
 import type React from "react";
 import { useId, useState } from "react";
 import { useImportRows } from "../../../hooks/useImports";
-import { columnOf, ROW_ACTIONS, resultLabel, rowTitle, rowValueText } from "../../../lib/imports";
-import { cn } from "../../../lib/utils";
-import type { ImportBatch, ImportRow, ImportRowAction } from "../../../types";
+import { failureAdvice } from "../../../lib/api";
+import {
+  columnOf,
+  fieldLabel,
+  ROW_ACTIONS,
+  resultLabel,
+  rowMatches,
+  rowTitle,
+  rowValueText,
+  valueLabel,
+} from "../../../lib/imports";
+import { cn, pluralize } from "../../../lib/utils";
+import type { ImportBatch, ImportRow, ImportRowFilter } from "../../../types";
 import { Alert } from "../../common/Alert";
+import { Badge } from "../../common/Badge";
 import { Button } from "../../common/Button";
 import { controlClassName, FormField } from "../../common/FormField";
 import { Skeleton } from "../../common/Skeleton";
@@ -26,23 +37,36 @@ interface ImportRowListProps {
   isPartial?: boolean;
 }
 
+const rowCount = (n: number) => `${n.toLocaleString("en-US")} ${pluralize(n, "row")}`;
+
+/** Which rows to show first: the ones that staff have to look at. */
+function firstFilter(counts: ImportBatch["counts"], isPartial: boolean): ImportRowFilter | null {
+  if (isPartial) return "waiting";
+  if (counts.error) return "error";
+  return counts.remarks ? "remarks" : null;
+}
+
 /**
- * The list of rows. It starts with the errors when there are any, because those need work.
+ * The list of rows. It starts with the rows that are not imported when the import stopped, then
+ * with the errors or the remarks, because those need work.
  *
  * @param props - The import.
  * @returns The filter, the rows and the page buttons.
  */
 export const ImportRowList: React.FC<ImportRowListProps> = ({ batch, isPartial = false }) => {
   const id = useId();
-  const [action, setAction] = useState<ImportRowAction | null>(
-    (batch.counts.error ?? 0) > 0 ? "error" : null,
-  );
+  const [filter, setFilter] = useState(() => firstFilter(batch.counts, isPartial));
   const [page, setPage] = useState(1);
-  const rows = useImportRows(batch, action, page);
+  const rows = useImportRows(batch, filter, page);
   const isDone = batch.status === "applied";
   // While rows are left, the counts still say what was planned, so they would not match the list.
   const amount = (n: number | undefined) =>
     isPartial ? "" : ` (${(n ?? 0).toLocaleString("en-US")})`;
+  const { error: errors = 0, remarks = 0 } = batch.counts;
+  const show = (next: ImportRowFilter | null) => {
+    setFilter(next);
+    setPage(1);
+  };
   const total = ROW_ACTIONS.reduce((sum, name) => sum + (batch.counts[name] ?? 0), 0);
 
   return (
@@ -50,27 +74,38 @@ export const ImportRowList: React.FC<ImportRowListProps> = ({ batch, isPartial =
       <h2 id={`${id}-title`} className="text-heading text-text">
         Rows
       </h2>
-      <FormField id={`${id}-filter`} label="Show" className="max-w-xs">
-        {(a11y) => (
-          <select
-            {...a11y}
-            value={action ?? ""}
-            onChange={(event) => {
-              setAction((event.target.value || null) as ImportRowAction | null);
-              setPage(1);
-            }}
-            className={controlClassName}
+      <div className="flex flex-wrap items-end gap-2">
+        <FormField id={`${id}-filter`} label="Show" className="w-full max-w-xs">
+          {(a11y) => (
+            <select
+              {...a11y}
+              value={filter ?? ""}
+              onChange={(event) => show((event.target.value || null) as ImportRowFilter | null)}
+              className={controlClassName}
+            >
+              <option value="">All rows{amount(total)}</option>
+              {ROW_ACTIONS.map((name) => (
+                <option key={name} value={name}>
+                  {resultLabel(name, isDone)}
+                  {amount(batch.counts[name])}
+                </option>
+              ))}
+              <option value="remarks">With remarks{amount(remarks)}</option>
+              {isPartial && <option value="waiting">Not imported</option>}
+            </select>
+          )}
+        </FormField>
+        {errors > 0 && remarks > 0 && !isPartial && (
+          <Button
+            variant="outline"
+            onClick={() => show(filter === "remarks" ? "error" : "remarks")}
           >
-            <option value="">All rows{amount(total)}</option>
-            {ROW_ACTIONS.map((name) => (
-              <option key={name} value={name}>
-                {resultLabel(name, isDone)}
-                {amount(batch.counts[name])}
-              </option>
-            ))}
-          </select>
+            {filter === "remarks"
+              ? `Show ${rowCount(errors)} with an error`
+              : `Show ${rowCount(remarks)} with a remark`}
+          </Button>
         )}
-      </FormField>
+      </div>
 
       {rows.isPending && (
         <div role="status" aria-busy="true">
@@ -88,12 +123,12 @@ export const ImportRowList: React.FC<ImportRowListProps> = ({ batch, isPartial =
             </Button>
           }
         >
-          Check your connection.
+          {failureAdvice(rows.error)}
         </Alert>
       )}
       {rows.data?.count === 0 && (
         <p role="status" className="text-body text-muted">
-          No row has this result.
+          {filter === "waiting" ? "No row is left to import." : "There are no such rows."}
         </p>
       )}
       {rows.data && rows.data.results.length > 0 && (
@@ -107,6 +142,7 @@ export const ImportRowList: React.FC<ImportRowListProps> = ({ batch, isPartial =
               <RowItem
                 key={row.row_number}
                 row={row}
+                kind={batch.kind}
                 mapping={batch.mapping}
                 isPartial={isPartial}
               />
@@ -128,6 +164,7 @@ export const ImportRowList: React.FC<ImportRowListProps> = ({ batch, isPartial =
 /** Props for {@link RowItem}. */
 interface RowItemProps {
   row: ImportRow;
+  kind: ImportBatch["kind"];
   /** Column name to field, to show the names of the file. */
   mapping: ImportBatch["mapping"];
   isPartial: boolean;
@@ -139,13 +176,12 @@ interface RowItemProps {
  * @param props - The row and the columns of the file.
  * @returns A list item.
  */
-const RowItem: React.FC<RowItemProps> = ({ row, mapping, isPartial }) => {
+const RowItem: React.FC<RowItemProps> = ({ row, kind, mapping, isPartial }) => {
   const isError = row.action === "error";
   const isProcessed = row.applied_at !== null;
-  const column = (field: string) => columnOf(mapping, field) ?? field;
   const values = Object.entries(row.values).filter(([, value]) => value !== null && value !== "");
   const timeZone = typeof row.values.timezone === "string" ? row.values.timezone : undefined;
-  const title = rowTitle(row.values);
+  const title = rowTitle(row);
 
   return (
     <li className="border-b border-border">
@@ -155,9 +191,23 @@ const RowItem: React.FC<RowItemProps> = ({ row, mapping, isPartial }) => {
             className="size-5 shrink-0 text-muted group-open:rotate-180"
             aria-hidden="true"
           />
-          <span className="w-16 shrink-0 text-small text-muted">Row {row.row_number}</span>
+          <span className="min-w-16 shrink-0 whitespace-nowrap text-small text-muted">
+            Row {row.row_number}
+          </span>
           <span className="min-w-0 flex-1 break-words text-body font-semibold text-text">
             {title || "No values"}
+            {rowMatches(kind, row).map((line) => (
+              <span
+                key={line}
+                className={cn(
+                  "block text-small font-normal",
+                  // Another name behind a sign-in ID is the best sign of a wrong ID column.
+                  kind === "people" && "font-semibold text-warning-text",
+                )}
+              >
+                {line}
+              </span>
+            ))}
           </span>
           <span className={cn("shrink-0 text-small", isError ? "text-danger-text" : "text-muted")}>
             {isPartial && !isProcessed && !isError
@@ -169,7 +219,15 @@ const RowItem: React.FC<RowItemProps> = ({ row, mapping, isPartial }) => {
           <dl className="grid gap-x-6 gap-y-2 pb-3 pl-8 sm:grid-cols-2">
             {values.map(([field, value]) => (
               <div key={field} className="min-w-0">
-                <dt className="break-words text-small text-muted">{column(field)}</dt>
+                <dt className="break-words text-small text-muted">
+                  {valueLabel(mapping, field)}
+                  {row.changed.includes(field) && (
+                    <>
+                      {" "}
+                      <Badge size="sm">{isProcessed ? "Changed" : "Changes"}</Badge>
+                    </>
+                  )}
+                </dt>
                 <dd className="break-words text-body text-text">{rowValueText(value, timeZone)}</dd>
               </div>
             ))}
@@ -185,7 +243,11 @@ const RowItem: React.FC<RowItemProps> = ({ row, mapping, isPartial }) => {
               key={`${note.field}-${note.code}-${note.message}`}
               className="break-words text-small text-text"
             >
-              {note.field && <strong className="font-semibold">{column(note.field)}: </strong>}
+              {note.field && (
+                <strong className="font-semibold">
+                  {columnOf(mapping, note.field) ?? fieldLabel(note.field)}:{" "}
+                </strong>
+              )}
               {note.message}
             </li>
           ))}

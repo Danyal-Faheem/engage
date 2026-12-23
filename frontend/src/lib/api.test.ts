@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ApiError, api, fetchEventCalendarIcs, getCsrfToken } from "./api";
+import {
+  ApiError,
+  api,
+  failureAdvice,
+  fetchEventCalendarIcs,
+  fetchImportCsv,
+  getCsrfToken,
+} from "./api";
 
 describe("getCsrfToken", () => {
   afterEach(() => {
@@ -109,6 +116,53 @@ describe("fetchEventCalendarIcs", () => {
     );
 
     await expect(fetchEventCalendarIcs("abc")).rejects.toBeInstanceOf(ApiError);
+  });
+});
+
+describe("failed requests of the import pages", () => {
+  const NO_SESSION = "Authentication credentials were not provided.";
+  const SIGNED_OUT = "You are signed out. Sign in again.";
+  const SERVER_DOWN = "The server cannot answer right now. Try again in a few minutes.";
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    [new TypeError("Failed to fetch"), "Check your connection, then try again."],
+    [new ApiError(401), SIGNED_OUT],
+    // Django sends 403 and not 401 to a request without a session.
+    [new ApiError(403, undefined, undefined, NO_SESSION), SIGNED_OUT],
+    [new ApiError(502), SERVER_DOWN],
+    [new ApiError(504, undefined, undefined, "Down."), SERVER_DOWN],
+    [new ApiError(400, undefined, undefined, "Check the rows first."), "Check the rows first."],
+    [new ApiError(400, undefined, { mapping: ["choose a column."] }), "Choose a column."],
+  ])("says what to do about %s", (error, advice) => {
+    expect(failureAdvice(error)).toBe(advice);
+  });
+
+  it.each([
+    [401, "", SIGNED_OUT],
+    [403, `detail\r\n${NO_SESSION}\r\n`, SIGNED_OUT],
+    [
+      403,
+      "detail\r\nOnly campus staff can import data.\r\n",
+      "Only campus staff can download this file.",
+    ],
+    [503, "Down.", SERVER_DOWN],
+    [404, "Not found.", "Download failed (HTTP 404). Try again."],
+  ])("gives advice about a download that answers %d %j", async (status, body, advice) => {
+    vi.stubGlobal("fetch", async () => new Response(body, { status }));
+
+    await expect(fetchImportCsv("templates/clubs.csv")).rejects.toThrow(advice);
+  });
+
+  it("gives advice about a download without a connection", async () => {
+    vi.stubGlobal("fetch", async () => {
+      throw new TypeError("Failed to fetch");
+    });
+
+    await expect(fetchImportCsv("templates/clubs.csv")).rejects.toThrow("Check your connection");
   });
 });
 

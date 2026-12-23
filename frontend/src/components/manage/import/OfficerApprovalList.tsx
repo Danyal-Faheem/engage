@@ -10,13 +10,14 @@ import {
   useDecideImportedSeats,
   useImportedSeats,
 } from "../../../hooks/useImports";
-import { apiFormErrors } from "../../../lib/api";
+import { failureAdvice } from "../../../lib/api";
 import { formatDay } from "../../../lib/reportRanges";
 import { pluralize } from "../../../lib/utils";
 import type { ImportedSeat } from "../../../types";
 import { Alert } from "../../common/Alert";
 import { Button } from "../../common/Button";
 import { EmptyState } from "../../common/EmptyState";
+import { FormFooter } from "../../common/FormParts";
 import { Skeleton } from "../../common/Skeleton";
 
 /** What came of a decision. */
@@ -58,7 +59,8 @@ export const OfficerApprovalList: React.FC<OfficerApprovalListProps> = ({ headin
   // A colleague can decide a seat that is chosen here, so only those that still wait count.
   const chosenIds = seats.flatMap((seat) => (chosen.has(seat.id) ? [seat.id] : []));
   const isEmpty = waiting.data !== undefined && count === 0;
-  if (headingLevel === 2 && !decision && (waiting.isPending || isEmpty)) return null;
+  const hasNews = decision !== null || decide.isError;
+  if (headingLevel === 2 && !hasNews && (waiting.isPending || isEmpty)) return null;
 
   const send = (approve: boolean) => {
     setDecision(null);
@@ -67,7 +69,10 @@ export const OfficerApprovalList: React.FC<OfficerApprovalListProps> = ({ headin
       {
         onSuccess: (decided) => {
           setDecision({ approve, sent: chosenIds.length, seats: decided });
-          setChosen(new Set());
+          // One that failed on the server still waits, and stays chosen for another try.
+          setChosen(
+            new Set(decided.flatMap((seat) => (seat.outcome === "pending" ? [seat.id] : []))),
+          );
         },
       },
     );
@@ -96,8 +101,9 @@ export const OfficerApprovalList: React.FC<OfficerApprovalListProps> = ({ headin
         </div>
       )}
       {decide.isError && (
-        <Alert variant="danger" title="The decision was not saved">
-          {apiFormErrors(decide.error, []).formError}
+        <Alert variant="danger" title="The decision may be incomplete">
+          <p>{failureAdvice(decide.error)}</p>
+          <p>Some seats may be decided already. Check the list.</p>
         </Alert>
       )}
       {waiting.isPending && (
@@ -116,7 +122,7 @@ export const OfficerApprovalList: React.FC<OfficerApprovalListProps> = ({ headin
             </Button>
           }
         >
-          Check your connection.
+          {failureAdvice(waiting.error)}
         </Alert>
       )}
       {isEmpty && (
@@ -170,7 +176,15 @@ export const OfficerApprovalList: React.FC<OfficerApprovalListProps> = ({ headin
               next ones follow when you have decided these.
             </p>
           )}
-          <div className="flex flex-wrap items-center gap-2">
+          <FormFooter note={chosenIds.length === 0 && "Choose at least one seat first."}>
+            <Button
+              variant="outline"
+              disabled={chosenIds.length === 0 || decide.isPending}
+              isLoading={decide.isPending && !decide.variables.approve}
+              onClick={() => send(false)}
+            >
+              Decline
+            </Button>
             <Button
               disabled={chosenIds.length === 0 || decide.isPending}
               isLoading={decide.isPending && decide.variables.approve}
@@ -180,18 +194,7 @@ export const OfficerApprovalList: React.FC<OfficerApprovalListProps> = ({ headin
                 ? "Approve officers"
                 : `Approve ${chosenIds.length} ${pluralize(chosenIds.length, "officer")}`}
             </Button>
-            <Button
-              variant="outline"
-              disabled={chosenIds.length === 0 || decide.isPending}
-              isLoading={decide.isPending && !decide.variables.approve}
-              onClick={() => send(false)}
-            >
-              Decline
-            </Button>
-            {chosenIds.length === 0 && (
-              <p className="text-small text-muted">Choose at least one seat first.</p>
-            )}
-          </div>
+          </FormFooter>
         </>
       )}
     </section>
@@ -206,7 +209,7 @@ interface SeatRowProps {
 }
 
 /**
- * One seat: who, in which role at which club, and until when.
+ * One seat: who, in which role at which club, from which system, and until when.
  *
  * @param props - The seat and whether it is chosen.
  * @returns A checkbox with its label.
@@ -226,6 +229,7 @@ const SeatRow: React.FC<SeatRowProps> = ({ seat, isChosen, onChange }) => (
       </span>
       <span className="block text-small text-muted">
         {[
+          `From ${seat.source_label}`,
           seat.term_name,
           seat.ends_on ? `Ends ${formatDay(seat.ends_on)}` : "No end date",
           !seat.has_signed_in && "Not signed in yet",
@@ -247,14 +251,15 @@ const DecisionResult: React.FC<{ decision: Decision }> = ({ decision }) => {
   const { approve, sent, seats } = decision;
   const wanted = approve ? "appointed" : "declined";
   const done = seats.filter((seat) => seat.outcome === wanted).length;
-  const others = seats.filter((seat) => seat.outcome !== wanted);
+  const unsaved = seats.filter((seat) => seat.outcome === "pending").length;
+  const others = seats.filter((seat) => seat.outcome !== wanted && seat.outcome !== "pending");
   const gone = sent - seats.length;
   const title =
     done === 0
       ? `No officer seat was ${approve ? "approved" : "declined"}`
       : `${done} officer ${pluralize(done, "seat")} ${approve ? "approved" : "declined"}`;
   return (
-    <Alert role="status" variant={others.length + gone > 0 ? "warning" : "success"} title={title}>
+    <Alert role="status" variant={done < sent ? "warning" : "success"} title={title}>
       {others.length > 0 && (
         <>
           <p>
@@ -269,6 +274,17 @@ const DecisionResult: React.FC<{ decision: Decision }> = ({ decision }) => {
             ))}
           </ul>
         </>
+      )}
+      {unsaved > 0 && (
+        <p>
+          {unsaved}{" "}
+          {pluralize(
+            unsaved,
+            "seat was not saved and still waits",
+            "seats were not saved and still wait",
+          )}
+          . Try again.
+        </p>
       )}
       {gone > 0 && (
         <p>
@@ -287,7 +303,7 @@ const DecisionResult: React.FC<{ decision: Decision }> = ({ decision }) => {
  */
 function seatReason(seat: ImportedSeat): string {
   if (seat.skip_reason) return seat.skip_reason;
-  if (seat.outcome === "appointed") return "A colleague approved it before.";
-  if (seat.outcome === "declined") return "A colleague declined it before.";
-  return "It still waits. Try again.";
+  return seat.outcome === "appointed"
+    ? "A colleague approved it before."
+    : "A colleague declined it before.";
 }

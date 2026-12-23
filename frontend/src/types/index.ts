@@ -844,6 +844,11 @@ export type ImportColumn = components["schemas"]["ImportColumn"];
 export type ImportRow = components["schemas"]["ImportRow"];
 /** What an import does, or did, with a row. */
 export type ImportRowAction = components["schemas"]["ImportRowActionEnum"];
+/**
+ * Which rows of an import to list: those with one result, those with a remark that staff should
+ * read, or those that an import which stopped did not reach.
+ */
+export type ImportRowFilter = ImportRowAction | "remarks" | "waiting";
 /** An officer seat from a file. It gives no rights until campus staff approve it. */
 export type ImportedSeat = components["schemas"]["ImportedSeat"];
 /** Input for approving or declining imported officer seats. */

@@ -51,7 +51,7 @@ export const ListRow: React.FC<ListRowProps> = ({
   >
     {leading && <div className="shrink-0">{leading}</div>}
     <div className="min-w-0 flex-1 basis-40">
-      <div className="text-subheading text-text">
+      <div className="break-words text-subheading text-text">
         {to ? (
           <Link to={to} className="after:absolute after:inset-0 hover:underline">
             {title}
@@ -62,7 +62,8 @@ export const ListRow: React.FC<ListRowProps> = ({
       </div>
       {meta && meta.length > 0 && (
         // Below sm the facts stack with no separator, so a "·" can never end or start a wrapped
-        // line. From sm up they sit on one line; each fact stays whole (nowrap, truncated).
+        // line. From sm up they sit on one line; each fact stays whole (nowrap, truncated). A fact
+        // without a space, such as a file name, breaks where it has to.
         <p className="mt-0.5 flex flex-col text-small text-muted sm:flex-row sm:items-center sm:gap-x-2">
           {meta.slice(0, 2).map((item, index) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: meta items are positional and static
@@ -72,7 +73,7 @@ export const ListRow: React.FC<ListRowProps> = ({
                   ·
                 </span>
               )}
-              <span className="min-w-0 sm:truncate sm:whitespace-nowrap">{item}</span>
+              <span className="min-w-0 break-words sm:truncate sm:whitespace-nowrap">{item}</span>
             </React.Fragment>
           ))}
         </p>

@@ -4,11 +4,17 @@
  */
 
 import type React from "react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useCreateImport, useImportChoices } from "../../../hooks/useImports";
-import { ApiError, apiFormErrors, fetchImportCsv } from "../../../lib/api";
-import { FILE_TOO_LARGE, KIND_INFO, MAX_IMPORT_BYTES, SOURCE_KEY_MAX } from "../../../lib/imports";
+import { ApiError, apiFormErrors, failureAdvice, fetchImportCsv } from "../../../lib/api";
+import {
+  FILE_TOO_LARGE,
+  KIND_INFO,
+  MAX_IMPORT_BYTES,
+  SOURCE_KEY_MAX,
+  timeZoneAdvice,
+} from "../../../lib/imports";
 import { slugify } from "../../../lib/utils";
 import type { ImportChoices, ImportKind } from "../../../types";
 import { Alert } from "../../common/Alert";
@@ -49,6 +55,12 @@ const SOURCE_KEY = /^[-\w]+$/;
 
 const fieldId = (field: Field) => `import-${field.replace("_", "-")}`;
 
+/** Moves to the first field that has a message. */
+function focusFirst(messages: Messages): void {
+  const first = (Object.keys(FIELDS) as Field[]).find((field) => messages[field]);
+  if (first) document.getElementById(fieldId(first))?.focus();
+}
+
 /**
  * Splits a refused upload into messages for the fields and one for the form.
  *
@@ -66,6 +78,7 @@ function serverMessages(error: Error | null): { fields: Messages; formError: str
       formError: "The file could not be sent. Check your connection, then choose the file again.",
     };
   }
+  if (error && !error.fields) return { fields: {}, formError: failureAdvice(error) };
   const known = apiFormErrors(error, Object.keys(SERVER_FIELDS));
   const fields: Messages = {};
   for (const [name, message] of Object.entries(known.fields)) {
@@ -110,7 +123,7 @@ export const ImportUploadPage: React.FC = () => {
             </Button>
           }
         >
-          Check your connection.
+          {failureAdvice(choices.error)}
         </Alert>
       )}
       {choices.data && <UploadForm choices={choices.data} />}
@@ -119,8 +132,7 @@ export const ImportUploadPage: React.FC = () => {
 };
 
 /**
- * The form. It starts once the choices are there, so the only system of earlier imports can be
- * chosen already.
+ * The form. It starts once the choices are there, so the only sign-in can be chosen already.
  *
  * @param props - What the server offers.
  * @returns The form.
@@ -141,14 +153,18 @@ const UploadForm: React.FC<{ choices: ImportChoices }> = ({ choices }) => {
   const [signIn, setSignIn] = useState(() =>
     signIns.length === 1 ? (signIns[0]?.value ?? "") : "",
   );
-  const [source, setSource] = useState(() => {
-    if (sources.length === 0) return NEW_SOURCE;
-    return sources.length === 1 ? (sources[0]?.source_key ?? "") : "";
-  });
+  // Never chosen for staff, not even when there is only one: IDs of another system would then
+  // change the wrong records.
+  const [source, setSource] = useState(sources.length === 0 ? NEW_SOURCE : "");
   const [label, setLabel] = useState("");
   const [typedKey, setTypedKey] = useState<string | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [checked, setChecked] = useState<Messages>({});
+
+  useEffect(() => {
+    // Not in the mutation's own callback: the fields are still disabled there.
+    if (create.error) focusFirst(serverMessages(create.error).fields);
+  }, [create.error]);
 
   const isNewSource = source === NEW_SOURCE;
   // The short name follows the name until somebody types their own.
@@ -157,6 +173,7 @@ const UploadForm: React.FC<{ choices: ImportChoices }> = ({ choices }) => {
   // because the sign-in decides who gets the accounts.
   const chosenSignIn = signIns.some((item) => item.value === signIn) ? signIn : "";
   const columns = choices.kinds.find((option) => option.kind === kind)?.columns ?? [];
+  const timeAdvice = kind && timeZoneAdvice(kind, choices.campus_time_zone);
 
   const refused = serverMessages(create.error);
   const messages: Messages = { ...refused.fields, ...checked };
@@ -197,11 +214,6 @@ const UploadForm: React.FC<{ choices: ImportChoices }> = ({ choices }) => {
     return found;
   };
 
-  const focusFirst = (found: Messages) => {
-    const first = (Object.keys(FIELDS) as Field[]).find((field) => found[field]);
-    if (first) document.getElementById(fieldId(first))?.focus();
-  };
-
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     create.reset();
@@ -224,7 +236,6 @@ const UploadForm: React.FC<{ choices: ImportChoices }> = ({ choices }) => {
     create.mutate(form, {
       // The form is replaced, so going back does not lead to a file that was sent already.
       onSuccess: (batch) => navigate(`/manage/import/${batch.id}`, { replace: true }),
-      onError: (error) => focusFirst(serverMessages(error).fields),
     });
   };
 
@@ -232,224 +243,236 @@ const UploadForm: React.FC<{ choices: ImportChoices }> = ({ choices }) => {
     <form onSubmit={handleSubmit} noValidate className="space-y-8">
       <FormErrorSummary errors={summary} formError={refused.formError ?? undefined} />
 
-      <fieldset
-        className="min-w-0 space-y-3"
-        aria-describedby={`${fieldId("kind")}-hint${messages.kind ? ` ${fieldId("kind")}-error` : ""}`}
-      >
-        <legend className="w-full border-b border-border pb-2 text-subheading text-text">
-          What the file holds
-        </legend>
-        <p id={`${fieldId("kind")}-hint`} className="text-small text-muted">
-          Import the files in this order. Leave out what you do not have.
-        </p>
-        <div className="space-y-2">
-          {choices.kinds.map((option, index) => (
-            <label
-              key={option.kind}
-              className="flex min-h-11 cursor-pointer items-start gap-3 rounded-control border border-border bg-surface px-3 py-2.5 hover:bg-surface-subtle has-checked:border-primary has-checked:bg-surface-tint"
-            >
-              <input
-                id={index === 0 ? fieldId("kind") : undefined}
-                type="radio"
-                name="kind"
-                value={option.kind}
-                checked={kind === option.kind}
-                onChange={() => {
-                  setKind(option.kind);
-                  touch("kind", "sign_in");
-                }}
-                className="mt-1 size-4 shrink-0 accent-primary"
-              />
-              <span className="min-w-0">
-                <span className="block text-body font-semibold text-text">
-                  {index + 1}. {KIND_INFO[option.kind].label}
-                </span>
-                <span className="block text-small text-muted">{KIND_INFO[option.kind].about}</span>
-              </span>
-            </label>
-          ))}
-        </div>
-        {messages.kind && (
-          <p id={`${fieldId("kind")}-error`} className="text-small font-medium text-danger-text">
-            {messages.kind}
+      {/* A change during the upload would drop its answer, and the file could be sent twice. */}
+      <fieldset disabled={create.isPending} className="min-w-0 space-y-8">
+        <fieldset
+          className="min-w-0 space-y-3"
+          aria-describedby={`${fieldId("kind")}-hint${messages.kind ? ` ${fieldId("kind")}-error` : ""}`}
+        >
+          <legend className="w-full border-b border-border pb-2 text-subheading text-text">
+            What the file holds
+          </legend>
+          <p id={`${fieldId("kind")}-hint`} className="text-small text-muted">
+            Import the files in this order. Leave out what you do not have.
           </p>
-        )}
-        {kind && (
-          <div className="space-y-3 pt-1">
-            <p className="break-words text-small text-text">
-              Needed columns:{" "}
-              {columns
-                .filter((column) => column.required)
-                .map((column) => column.name)
-                .join(", ")}
-              . Your columns can have other names.
-            </p>
-            <CsvDownloadButton
-              label="Download the template"
-              onDownload={() => fetchImportCsv(`templates/${kind}.csv`)}
-            />
+          <div className="space-y-2">
+            {choices.kinds.map((option, index) => (
+              <label
+                key={option.kind}
+                className="flex min-h-11 cursor-pointer items-start gap-3 rounded-control border border-border bg-surface px-3 py-2.5 hover:bg-surface-subtle has-checked:border-primary has-checked:bg-surface-tint"
+              >
+                <input
+                  id={index === 0 ? fieldId("kind") : undefined}
+                  type="radio"
+                  name="kind"
+                  value={option.kind}
+                  checked={kind === option.kind}
+                  onChange={() => {
+                    setKind(option.kind);
+                    touch("kind", "sign_in");
+                  }}
+                  className="mt-1 size-4 shrink-0 accent-primary"
+                />
+                <span className="min-w-0">
+                  <span className="block text-body font-semibold text-text">
+                    {index + 1}. {KIND_INFO[option.kind].label}
+                  </span>
+                  <span className="block text-small text-muted">
+                    {KIND_INFO[option.kind].about}
+                  </span>
+                </span>
+              </label>
+            ))}
           </div>
-        )}
-      </fieldset>
+          {messages.kind && (
+            <p id={`${fieldId("kind")}-error`} className="text-small font-medium text-danger-text">
+              {messages.kind}
+            </p>
+          )}
+          {kind && (
+            <div className="space-y-3 pt-1">
+              <p className="break-words text-small text-text">
+                Needed columns:{" "}
+                {columns
+                  .filter((column) => column.required)
+                  .map((column) => column.name)
+                  .join(", ")}
+                . Your columns can have other names.
+              </p>
+              {timeAdvice && <p className="break-words text-small text-text">{timeAdvice}</p>}
+              <CsvDownloadButton
+                label="Download the template"
+                onDownload={() => fetchImportCsv(`templates/${kind}.csv`)}
+              />
+            </div>
+          )}
+        </fieldset>
 
-      {kind === "people" && (
-        <FormSection legend="Which sign-in do these people use?">
-          {signIns.length > 0 ? (
+        {kind === "people" && (
+          <FormSection legend="Which sign-in do these people use?">
+            {signIns.length > 0 ? (
+              <FormField
+                id={fieldId("sign_in")}
+                label={FIELDS.sign_in}
+                hint="Whoever signs in with a sign-in ID from the file gets the account. An email address or a username is not a sign-in ID."
+                error={messages.sign_in}
+              >
+                {(a11y) => (
+                  <select
+                    {...a11y}
+                    value={chosenSignIn}
+                    onChange={(event) => {
+                      setSignIn(event.target.value);
+                      touch("sign_in");
+                    }}
+                    className={controlClassName}
+                  >
+                    <option value="" disabled>
+                      Choose a sign-in
+                    </option>
+                    {signInGroups.map(
+                      (group) =>
+                        group.options.length > 0 && (
+                          <optgroup key={group.label} label={group.label}>
+                            {group.options.map((item) => (
+                              <option key={item.value} value={item.value}>
+                                {item.name}
+                              </option>
+                            ))}
+                          </optgroup>
+                        ),
+                    )}
+                  </select>
+                )}
+              </FormField>
+            ) : (
+              <Alert variant="warning" title="No sign-in is set up">
+                Add a login provider or an LTI platform first. Then come back to import people.
+              </Alert>
+            )}
+            <p className="text-small text-text">
+              <strong>Tell these people first.</strong> They get an account before they know about
+              Engage.
+            </p>
+          </FormSection>
+        )}
+
+        <FormSection legend="Where the file comes from">
+          {sources.length > 0 && (
             <FormField
-              id={fieldId("sign_in")}
-              label={FIELDS.sign_in}
-              hint="Whoever signs in with a sign-in ID from the file gets the account. An email address or a username is not a sign-in ID."
-              error={messages.sign_in}
+              id={fieldId("source")}
+              label={FIELDS.source}
+              hint="Choose the same one for all files from one system. It ties their IDs together."
+              error={messages.source}
             >
               {(a11y) => (
                 <select
                   {...a11y}
-                  value={chosenSignIn}
+                  value={source}
                   onChange={(event) => {
-                    setSignIn(event.target.value);
-                    touch("sign_in");
+                    setSource(event.target.value);
+                    touch("source", "source_label", "source_key");
                   }}
                   className={controlClassName}
                 >
                   <option value="" disabled>
-                    Choose a sign-in
+                    Choose a system
                   </option>
-                  {signInGroups.map(
-                    (group) =>
-                      group.options.length > 0 && (
-                        <optgroup key={group.label} label={group.label}>
-                          {group.options.map((item) => (
-                            <option key={item.value} value={item.value}>
-                              {item.name}
-                            </option>
-                          ))}
-                        </optgroup>
-                      ),
-                  )}
+                  {sources.map((item) => (
+                    <option key={item.source_key} value={item.source_key}>
+                      {item.source_label} ({item.source_key})
+                    </option>
+                  ))}
+                  <option value={NEW_SOURCE}>Another system</option>
                 </select>
               )}
             </FormField>
-          ) : (
-            <Alert variant="warning" title="No sign-in is set up">
-              Add a login provider or an LTI platform first. Then come back to import people.
-            </Alert>
           )}
-          <p className="text-small text-text">
-            <strong>Tell these people first.</strong> They get an account before they know about
-            Engage.
-          </p>
+          {isNewSource && (
+            <>
+              <FormField
+                id={fieldId("source_label")}
+                label={FIELDS.source_label}
+                hint={`People see it on their record: "Imported from ${label.trim() || "CampusGroups"}".`}
+                error={messages.source_label}
+              >
+                {(a11y) => (
+                  <Input
+                    {...a11y}
+                    value={label}
+                    maxLength={200}
+                    autoComplete="off"
+                    onChange={(event) => {
+                      setLabel(event.target.value);
+                      touch("source_label", "source_key");
+                    }}
+                  />
+                )}
+              </FormField>
+              <FormField
+                id={fieldId("source_key")}
+                label={FIELDS.source_key}
+                hint="It ties all files from this system together. You can choose it again for the next file."
+                error={messages.source_key}
+              >
+                {(a11y) => (
+                  <Input
+                    {...a11y}
+                    value={sourceKey}
+                    maxLength={SOURCE_KEY_MAX}
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    onChange={(event) => {
+                      // "CampusGroups" and "campusgroups" would be two systems.
+                      setTypedKey(event.target.value.toLowerCase());
+                      touch("source_key");
+                    }}
+                  />
+                )}
+              </FormField>
+            </>
+          )}
         </FormSection>
-      )}
 
-      <FormSection legend="Where the file comes from">
-        {sources.length > 0 && (
+        <FormSection legend="The file">
           <FormField
-            id={fieldId("source")}
-            label={FIELDS.source}
-            hint="Choose the same one for all files from one system. It ties their IDs together."
-            error={messages.source}
+            id={fieldId("file")}
+            label={FIELDS.file}
+            hint="CSV in UTF-8 or XLSX, at most 5 MB. The first row has the column names."
+            error={messages.file}
           >
             {(a11y) => (
-              <select
+              <input
                 {...a11y}
-                value={source}
+                type="file"
+                accept=".csv,.xlsx"
                 onChange={(event) => {
-                  setSource(event.target.value);
-                  touch("source", "source_label", "source_key");
+                  setFile(event.target.files?.[0] ?? null);
+                  touch("file");
                 }}
-                className={controlClassName}
-              >
-                <option value="" disabled>
-                  Choose a system
-                </option>
-                {sources.map((item) => (
-                  <option key={item.source_key} value={item.source_key}>
-                    {item.source_label} ({item.source_key})
-                  </option>
-                ))}
-                <option value={NEW_SOURCE}>Another system</option>
-              </select>
+                className="block min-h-11 w-full text-body text-text file:mr-3 file:min-h-11 file:cursor-pointer file:rounded-control file:border file:border-solid file:border-control file:bg-surface file:px-3 file:text-body file:font-semibold file:text-text"
+              />
             )}
           </FormField>
-        )}
-        {isNewSource && (
-          <>
-            <FormField
-              id={fieldId("source_label")}
-              label={FIELDS.source_label}
-              hint={`People see it on their record: "Imported from ${label.trim() || "CampusGroups"}".`}
-              error={messages.source_label}
-            >
-              {(a11y) => (
-                <Input
-                  {...a11y}
-                  value={label}
-                  maxLength={200}
-                  autoComplete="off"
-                  onChange={(event) => {
-                    setLabel(event.target.value);
-                    touch("source_label", "source_key");
-                  }}
-                />
-              )}
-            </FormField>
-            <FormField
-              id={fieldId("source_key")}
-              label={FIELDS.source_key}
-              hint="It ties all files from this system together. You can choose it again for the next file."
-              error={messages.source_key}
-            >
-              {(a11y) => (
-                <Input
-                  {...a11y}
-                  value={sourceKey}
-                  maxLength={SOURCE_KEY_MAX}
-                  autoComplete="off"
-                  autoCapitalize="none"
-                  spellCheck={false}
-                  onChange={(event) => {
-                    // "CampusGroups" and "campusgroups" would be two systems.
-                    setTypedKey(event.target.value.toLowerCase());
-                    touch("source_key");
-                  }}
-                />
-              )}
-            </FormField>
-          </>
-        )}
-      </FormSection>
-
-      <FormSection legend="The file">
-        <FormField
-          id={fieldId("file")}
-          label={FIELDS.file}
-          hint="CSV in UTF-8 or XLSX, at most 5 MB. The first row has the column names."
-          error={messages.file}
-        >
-          {(a11y) => (
-            <input
-              {...a11y}
-              type="file"
-              accept=".csv,.xlsx"
-              onChange={(event) => {
-                setFile(event.target.files?.[0] ?? null);
-                touch("file");
-              }}
-              className="block min-h-11 w-full text-body text-text file:mr-3 file:min-h-11 file:cursor-pointer file:rounded-control file:border file:border-solid file:border-control file:bg-surface file:px-3 file:text-body file:font-semibold file:text-text"
-            />
+          {kind !== "clubs" && kind !== "events" && (
+            <p className="text-small text-text">
+              <strong>Take out people who asked to be erased.</strong> A file could bring them back.
+            </p>
           )}
-        </FormField>
-        {kind !== "clubs" && kind !== "events" && (
-          <p className="text-small text-text">
-            <strong>Take out people who asked to be erased.</strong> A file could bring them back.
-          </p>
-        )}
-      </FormSection>
+        </FormSection>
+      </fieldset>
 
       <FormFooter>
-        <Link to="/manage/import" className={buttonClasses("outline")}>
-          Cancel
-        </Link>
+        {create.isPending ? (
+          <Button variant="outline" disabled>
+            Cancel
+          </Button>
+        ) : (
+          <Link to="/manage/import" className={buttonClasses("outline")}>
+            Cancel
+          </Link>
+        )}
         <Button type="submit" isLoading={create.isPending}>
           Upload file
         </Button>

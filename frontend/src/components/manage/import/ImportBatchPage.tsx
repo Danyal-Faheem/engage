@@ -5,22 +5,26 @@
  */
 
 import type React from "react";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   type ImportStep,
+  importKey,
   useImportBatch,
   useImportChoices,
   useImportStep,
 } from "../../../hooks/useImports";
-import { ApiError, apiFormErrors, fetchImportCsv } from "../../../lib/api";
+import { ApiError, failureAdvice, fetchImportCsv } from "../../../lib/api";
 import {
   applyConsequences,
   cancelledHalfway,
   countsText,
   hasRowsToApply,
+  type ImportStage,
   importStage,
+  isImportRunning,
   KIND_INFO,
+  resultTone,
   writtenText,
 } from "../../../lib/imports";
 import { pluralize } from "../../../lib/utils";
@@ -90,14 +94,33 @@ export const ImportBatchPage: React.FC<{ batchId: string }> = ({ batchId }) => {
               )
             }
           >
-            {isMissing ? "Choose one from the list of imports." : "Check your connection."}
+            {isMissing ? "Choose one from the list of imports." : failureAdvice(query.error)}
+            {batch && isImportRunning(batch) && " Engage asks again every 15 seconds."}
           </Alert>
         )}
-        {batch && <Batch batch={batch} />}
+        {batch && <Batch batch={batch} isUpToDate={!query.isError} />}
       </div>
     </div>
   );
 };
+
+/** Why the server did not take a step. */
+interface Refusal {
+  reason: string;
+  action: ImportStep["action"];
+  /** Where the import stood after that. */
+  stage: ImportStage;
+}
+
+/** What a colleague did while the page was open: chose the columns, or had the rows checked. */
+type ForeignChange = "columns" | "check";
+
+/** Props for {@link Batch}. */
+interface BatchProps {
+  batch: ImportBatch;
+  /** Whether the last request worked. If not, the page says so instead of that it updates. */
+  isUpToDate: boolean;
+}
 
 /**
  * What an import is and where it stands, then the part of the page for that stage.
@@ -105,38 +128,81 @@ export const ImportBatchPage: React.FC<{ batchId: string }> = ({ batchId }) => {
  * @param props - The import.
  * @returns The page below the breadcrumbs.
  */
-const Batch: React.FC<{ batch: ImportBatch }> = ({ batch }) => {
+const Batch: React.FC<BatchProps> = ({ batch, isUpToDate }) => {
   const step = useImportStep(batch.id);
-  const [dialog, setDialog] = useState<"apply" | "cancel" | null>(null);
+  // The step that waits for a confirmation. It keeps which check the numbers in it come from.
+  const [dialog, setDialog] = useState<ImportStep | null>(null);
   const [isChangingColumns, setIsChangingColumns] = useState(false);
+  const [refusal, setRefusal] = useState<Refusal | null>(null);
+  const [change, setChange] = useState<ForeignChange | null>(null);
   const stage = importStage(batch);
+  const validatedAt = batch.validated_at;
+  const isEditingReview = isChangingColumns && stage === "review";
+  const isMapping = stage === "mapping" || stage === "check_failed" || isEditingReview;
   const statusRef = useRef<HTMLDivElement>(null);
-  const shownStage = useRef(stage);
+  const shown = useRef({ stage, validatedAt, isMapping });
+  // Whether the next change comes from a step that was started here, and not from a colleague.
+  const isOwnStep = useRef(false);
 
   useEffect(() => {
-    if (shownStage.current === stage) return;
-    shownStage.current = stage;
+    const before = shown.current;
+    shown.current = { stage, validatedAt, isMapping };
+    if (before.stage === stage && before.validatedAt === validatedAt) return;
     setIsChangingColumns(false);
     setDialog(null);
+    // What the page said during a check still explains the numbers after it.
+    if (before.stage !== "checking" || stage !== "review") {
+      const hasNewCheck = before.stage === "review" && (stage === "review" || stage === "checking");
+      if (isOwnStep.current) setChange(null);
+      else setChange(before.isMapping ? "columns" : hasNewCheck ? "check" : null);
+      // A refusal is over when the import goes on, unless it came together with this stage.
+      setRefusal((last) => (last?.stage === stage ? last : null));
+    }
+    isOwnStep.current = false;
     // The button or form that had the focus is gone with the old stage. Somebody who reads
     // another part of the page is left alone.
     const focused = document.activeElement;
     if (!focused || focused === document.body || focused.closest("[role=dialog]")) {
       statusRef.current?.focus();
     }
-  }, [stage]);
+  }, [stage, validatedAt, isMapping]);
 
-  const run = (next: ImportStep) => step.mutate(next, { onSettled: () => setDialog(null) });
-  const isEditingReview = isChangingColumns && stage === "review";
-  const isMapping = stage === "mapping" || stage === "check_failed" || isEditingReview;
-  // The mapping form shows its own refusals.
-  const refusal =
-    step.isError && step.variables.action !== "mapping"
-      ? apiFormErrors(step.error, []).formError
-      : null;
+  const run = (next: ImportStep) => {
+    isOwnStep.current = true;
+    setRefusal(null);
+    step.mutate(next, {
+      onError: (error, _next, _result, { client }) => {
+        // The import was loaded again, but the page may not show it yet.
+        const latest = client.getQueryData<ImportBatch>(importKey(batch.id)) ?? batch;
+        const now = importStage(latest);
+        isOwnStep.current =
+          now !== shown.current.stage || latest.validated_at !== shown.current.validatedAt;
+        // The step can be done when only its answer was lost. The new stage then says enough.
+        const isRefused = error instanceof ApiError && error.status < 500;
+        if (!isRefused && now !== stage) return;
+        // The server names only a new check, but a colleague can also have applied the import.
+        const isTaken =
+          next.action === "apply" &&
+          error instanceof ApiError &&
+          error.fields?.validated_at !== undefined &&
+          now !== "review" &&
+          now !== "checking";
+        setRefusal({
+          reason: isTaken
+            ? "Somebody else was faster. This is where the import stands now."
+            : failureAdvice(error),
+          action: next.action,
+          stage: now,
+        });
+      },
+      onSettled: () => setDialog(null),
+    });
+  };
+  // The form shows its own refusals, as long as it is there.
+  const isAboutForm = isMapping && refusal?.action === "mapping";
 
   const cancelButton = (
-    <Button type="button" variant="outline" onClick={() => setDialog("cancel")}>
+    <Button type="button" variant="outline" onClick={() => setDialog({ action: "cancel" })}>
       Cancel import
     </Button>
   );
@@ -160,20 +226,34 @@ const Batch: React.FC<{ batch: ImportBatch }> = ({ batch }) => {
         )}
         <div ref={statusRef} tabIndex={-1} role="status" className="w-fit rounded-control pt-1">
           <span className="sr-only">Status: </span>
-          <ImportStatus stage={stage} className="text-body font-semibold" />
+          <ImportStatus batch={batch} className="text-body font-semibold" />
         </div>
+        {(isMapping || stage === "review") && (
+          <p className="text-small text-muted">
+            Engage deletes the file 7 days after the upload. Finish this import before that.
+          </p>
+        )}
       </header>
 
-      {refusal && (
+      {refusal && !isAboutForm && (
         <Alert variant="danger" title="That did not work">
-          {refusal}
+          {refusal.reason}
+        </Alert>
+      )}
+      {change && (
+        <Alert role="status" variant="warning" title="This import changed in the meantime">
+          {change === "columns"
+            ? "The columns you chose here were not saved."
+            : "The rows were checked again. Review the new numbers before you apply them."}
         </Alert>
       )}
 
       {isMapping ? (
         <MappingStep
           batch={batch}
-          step={step}
+          isSaving={step.isPending && step.variables.action === "mapping"}
+          refusal={isAboutForm ? refusal.reason : null}
+          onSubmit={(mapping) => run({ action: "mapping", mapping })}
           secondaryAction={
             isEditingReview ? (
               <Button type="button" variant="outline" onClick={() => setIsChangingColumns(false)}>
@@ -187,14 +267,15 @@ const Batch: React.FC<{ batch: ImportBatch }> = ({ batch }) => {
       ) : (
         <StageBody
           batch={batch}
+          isUpToDate={isUpToDate}
           isBusy={step.isPending}
           // A refusal here means that the file is gone, so trying again cannot help.
           canReread={!(step.error instanceof ApiError && step.error.status === 400)}
           onReread={() => run({ action: "reread" })}
-          onApply={() => setDialog("apply")}
-          onContinue={() => run({ action: "apply", validatedAt: batch.validated_at })}
+          onApply={() => setDialog({ action: "apply", validatedAt })}
+          onContinue={() => run({ action: "apply", validatedAt })}
           onChangeColumns={() => {
-            step.reset();
+            setRefusal(null);
             setIsChangingColumns(true);
           }}
           cancelButton={cancelButton}
@@ -202,11 +283,23 @@ const Batch: React.FC<{ batch: ImportBatch }> = ({ batch }) => {
       )}
 
       <Modal
-        isOpen={dialog === "apply"}
+        isOpen={dialog?.action === "apply"}
         onClose={() => setDialog(null)}
         title={`Import ${KIND_INFO[batch.kind].label.toLowerCase()}?`}
       >
         <div className="space-y-5">
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-body">
+            {[
+              ["System", batch.source_label],
+              ["File", batch.original_filename],
+              ...(batch.sign_in_name ? [["Sign-in", batch.sign_in_name]] : []),
+            ].map(([term, value]) => (
+              <Fragment key={term}>
+                <dt className="text-muted">{term}</dt>
+                <dd className="break-words font-semibold text-text">{value}</dd>
+              </Fragment>
+            ))}
+          </dl>
           <div className="space-y-2 text-body text-text">
             {applyConsequences(batch).map((line) => (
               <p key={line}>{line}</p>
@@ -216,24 +309,21 @@ const Batch: React.FC<{ batch: ImportBatch }> = ({ batch }) => {
             <Button variant="outline" onClick={() => setDialog(null)}>
               Back
             </Button>
-            <Button
-              isLoading={step.isPending}
-              onClick={() => run({ action: "apply", validatedAt: batch.validated_at })}
-            >
+            <Button isLoading={step.isPending} onClick={() => dialog && run(dialog)}>
               Apply import
             </Button>
           </div>
         </div>
       </Modal>
       <Modal
-        isOpen={dialog === "cancel"}
+        isOpen={dialog?.action === "cancel"}
         onClose={() => setDialog(null)}
         title="Cancel this import?"
       >
         <div className="space-y-5">
           <p className="text-body text-text">
-            {stage === "apply_failed"
-              ? `The import stopped. ${writtenText(batch.counts)} Cancelling does not undo anything. The other rows are not imported, and the uploaded file is deleted.`
+            {stage === "apply_failed" || (batch.counts.written ?? 0) > 0
+              ? `${writtenText(batch.counts)} Cancelling does not undo anything. The other rows are not imported, and the uploaded file is deleted.`
               : "Nothing was imported, and the uploaded file is deleted. To import it later, upload it again."}
           </p>
           <div className="flex flex-wrap justify-end gap-2">
@@ -243,7 +333,7 @@ const Batch: React.FC<{ batch: ImportBatch }> = ({ batch }) => {
             <Button
               variant="danger"
               isLoading={step.isPending}
-              onClick={() => run({ action: "cancel" })}
+              onClick={() => dialog && run(dialog)}
             >
               Cancel import
             </Button>
@@ -257,7 +347,10 @@ const Batch: React.FC<{ batch: ImportBatch }> = ({ batch }) => {
 /** Props for {@link MappingStep}. */
 interface MappingStepProps {
   batch: ImportBatch;
-  step: ReturnType<typeof useImportStep>;
+  isSaving: boolean;
+  /** Why the server refused the columns, if it did. */
+  refusal: string | null;
+  onSubmit: (mapping: Record<string, string>) => void;
   /** The button beside "Check the rows". */
   secondaryAction: React.ReactNode;
 }
@@ -265,10 +358,16 @@ interface MappingStepProps {
 /**
  * Choosing the columns, before the first check and after one that failed.
  *
- * @param props - The import and its steps.
+ * @param props - The import, the last refusal and the actions.
  * @returns The form, once the fields are known.
  */
-const MappingStep: React.FC<MappingStepProps> = ({ batch, step, secondaryAction }) => {
+const MappingStep: React.FC<MappingStepProps> = ({
+  batch,
+  isSaving,
+  refusal,
+  onSubmit,
+  secondaryAction,
+}) => {
   const choices = useImportChoices();
   const columns = choices.data?.kinds.find((option) => option.kind === batch.kind)?.columns;
   return (
@@ -276,7 +375,10 @@ const MappingStep: React.FC<MappingStepProps> = ({ batch, step, secondaryAction 
       {batch.status === "failed" && (
         <Alert variant="danger" title="The rows were not checked">
           <p>{batch.error_message}</p>
-          <p>Nothing was imported. Your columns are kept, so you can check the rows again.</p>
+          <p>
+            {writtenText(batch.counts)} Your columns are kept. You can check the rows again until
+            Engage deletes the file.
+          </p>
         </Alert>
       )}
       <section aria-labelledby="import-columns" className="space-y-4">
@@ -304,16 +406,16 @@ const MappingStep: React.FC<MappingStepProps> = ({ batch, step, secondaryAction 
               </Button>
             }
           >
-            Check your connection.
+            {failureAdvice(choices.error)}
           </Alert>
         )}
         {columns && (
           <ColumnMappingForm
             batch={batch}
             columns={columns}
-            isSaving={step.isPending && step.variables.action === "mapping"}
-            error={step.isError && step.variables.action === "mapping" ? step.error : null}
-            onSubmit={(mapping) => step.mutate({ action: "mapping", mapping })}
+            isSaving={isSaving}
+            refusal={refusal}
+            onSubmit={onSubmit}
             secondaryAction={secondaryAction}
           />
         )}
@@ -323,8 +425,7 @@ const MappingStep: React.FC<MappingStepProps> = ({ batch, step, secondaryAction 
 };
 
 /** Props for {@link StageBody}. */
-interface StageBodyProps {
-  batch: ImportBatch;
+interface StageBodyProps extends BatchProps {
   isBusy: boolean;
   canReread: boolean;
   onReread: () => void;
@@ -344,6 +445,7 @@ interface StageBodyProps {
  */
 const StageBody: React.FC<StageBodyProps> = ({
   batch,
+  isUpToDate,
   isBusy,
   canReread,
   onReread,
@@ -353,16 +455,19 @@ const StageBody: React.FC<StageBodyProps> = ({
   cancelButton,
 }) => {
   const errors = batch.counts.error ?? 0;
+  const written = batch.counts.written ?? 0;
+  const hasWritten = written > 0;
   const hasRows = batch.headers.length > 0;
   const rowsDeleted = (
     <p className="text-body text-muted">
       The rows of this import were deleted after the retention time. Imported records stay.
     </p>
   );
-  // The file has the remarks too, and nothing else finds the few that a long file can have.
-  const downloadErrors = hasRows && (
+  const remarks = batch.counts.remarks ?? 0;
+  const problems = [errors > 0 && "errors", remarks > 0 && "remarks"].filter(Boolean);
+  const downloadProblems = hasRows && problems.length > 0 && (
     <CsvDownloadButton
-      label={errors > 0 ? "Download errors" : "Download remarks"}
+      label={`Download ${problems.join(" and ")}`}
       onDownload={() => fetchImportCsv(`${batch.id}/errors.csv`)}
     />
   );
@@ -370,16 +475,27 @@ const StageBody: React.FC<StageBodyProps> = ({
   switch (importStage(batch)) {
     case "reading":
       return (
-        <RunningNotice cancelButton={cancelButton}>Next, you choose the columns.</RunningNotice>
+        <RunningNotice isUpToDate={isUpToDate} cancelButton={cancelButton}>
+          Next, you choose the columns.
+        </RunningNotice>
       );
     case "checking":
       return (
-        <RunningNotice cancelButton={cancelButton}>
+        <RunningNotice isUpToDate={isUpToDate} cancelButton={cancelButton}>
           Nothing is imported yet. Next, you review every row.
         </RunningNotice>
       );
     case "applying":
-      return <RunningNotice>It cannot be cancelled now.</RunningNotice>;
+      return (
+        <>
+          {hasWritten && (
+            <p className="text-body text-text">
+              {written.toLocaleString("en-US")} {pluralize(written, "row")} written so far.
+            </p>
+          )}
+          <RunningNotice isUpToDate={isUpToDate}>It cannot be cancelled now.</RunningNotice>
+        </>
+      );
 
     case "review": {
       const canApply = hasRowsToApply(batch.counts);
@@ -391,9 +507,15 @@ const StageBody: React.FC<StageBodyProps> = ({
                 Review the rows
               </h2>
               <p className="text-body text-text">
-                {countsText(batch.counts, false) || "The file has no rows"}. Nothing is imported
-                yet.
+                {countsText(batch.counts, false) || "The file has no rows"}.{" "}
+                {hasWritten ? writtenText(batch.counts) : "Nothing is imported yet."}
               </p>
+              {remarks > 0 && (
+                <p className="text-body text-text">
+                  {remarks.toLocaleString("en-US")} {pluralize(remarks, "row has", "rows have")} a
+                  remark to read.
+                </p>
+              )}
               {errors > 0 && (
                 <p className="text-body text-text">
                   {canApply
@@ -402,40 +524,52 @@ const StageBody: React.FC<StageBodyProps> = ({
                 </p>
               )}
             </div>
-            <div className="flex flex-wrap items-start gap-2">
+            <div className="flex flex-wrap gap-2">
               {canApply ? (
                 <Button onClick={onApply}>Apply import</Button>
               ) : (
                 <UploadLink label="Upload a corrected file" />
               )}
-              {downloadErrors}
-              <Button variant="outline" onClick={onChangeColumns}>
-                Change the columns
-              </Button>
+              {downloadProblems}
+              {!hasWritten && (
+                <Button variant="outline" onClick={onChangeColumns}>
+                  Change the columns
+                </Button>
+              )}
               {cancelButton}
             </div>
           </section>
-          <ImportRowList batch={batch} />
+          {/* A new check has other rows, so the list starts again. */}
+          <ImportRowList key={batch.validated_at} batch={batch} />
         </>
       );
     }
 
-    case "applied":
+    case "applied": {
+      const tone = resultTone(batch.counts);
+      const result = countsText(batch.counts, true) || "Nothing to import";
       return (
         <>
-          <Alert variant="success" title={countsText(batch.counts, true) || "Nothing to import"}>
+          <Alert
+            variant={tone}
+            title={tone === "danger" ? `Nothing was imported: ${result}` : result}
+          >
             {errors > 0
-              ? `Correct the ${pluralize(errors, "row")} with an error in your file and upload it again. The other rows then say "No change".`
-              : "Go on with the next file, or check the result in the clubs."}
+              ? `Correct the ${pluralize(errors, "row")} with an error in your file and upload it again.`
+              : batch.kind === "people"
+                ? "Next, import the memberships. These people appear in clubs after that."
+                : "Go on with the next file, or check the result in the clubs."}
+            {tone === "warning" && ' The other rows then say "No change".'}
           </Alert>
-          <div className="flex flex-wrap items-start gap-2">
+          <div className="flex flex-wrap gap-2">
             <UploadLink label="Upload the next file" variant="outline" />
-            {downloadErrors}
+            {downloadProblems}
           </div>
           {batch.kind === "memberships" && <OfficerApprovalList headingLevel={2} />}
           {hasRows ? <ImportRowList batch={batch} /> : rowsDeleted}
         </>
       );
+    }
 
     case "read_failed":
       return (
@@ -510,6 +644,7 @@ const StageBody: React.FC<StageBodyProps> = ({
 
 /** Props for {@link RunningNotice}. */
 interface RunningNoticeProps {
+  isUpToDate: boolean;
   /** What comes next. */
   children: React.ReactNode;
   cancelButton?: React.ReactNode;
@@ -521,18 +656,20 @@ interface RunningNoticeProps {
  * @param props - What comes next, and the button that cancels when it is possible.
  * @returns The notice.
  */
-const RunningNotice: React.FC<RunningNoticeProps> = ({ children, cancelButton }) => (
+const RunningNotice: React.FC<RunningNoticeProps> = ({ isUpToDate, children, cancelButton }) => (
   <>
-    <Alert title="This page updates by itself">
-      <p>You can leave it and come back later. {children}</p>
-      <p>
-        If nothing changes for several minutes, check on{" "}
-        <Link to="/manage/setup" className="font-semibold underline">
-          Setup health
-        </Link>{" "}
-        that the background worker runs.
-      </p>
-    </Alert>
+    {isUpToDate && (
+      <Alert title="This page updates by itself">
+        <p>You can leave it and come back later. {children}</p>
+        <p>
+          If nothing changes for several minutes, check on{" "}
+          <Link to="/manage/setup" className="font-semibold underline">
+            Setup health
+          </Link>{" "}
+          that the background worker runs.
+        </p>
+      </Alert>
+    )}
     {cancelButton}
   </>
 );

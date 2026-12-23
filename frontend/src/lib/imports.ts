@@ -56,7 +56,7 @@ export function importStage(
 }
 
 /** The stage in words. The documentation of imports explains each one. */
-export const STAGE_LABELS: Record<ImportStage, string> = {
+const STAGE_LABELS: Record<ImportStage, string> = {
   reading: "Reading the file",
   mapping: "Waiting for the columns",
   checking: "Checking the rows",
@@ -70,6 +70,38 @@ export const STAGE_LABELS: Record<ImportStage, string> = {
   cancelled: "Cancelled",
 };
 
+/** The tone of a finished import, for its colour and icon. */
+export type ResultTone = "success" | "warning" | "danger";
+
+/**
+ * Says how well a finished import went.
+ *
+ * @param counts - Rows by result.
+ * @returns A success only when no row has an error, and `danger` when errors left nothing to write.
+ */
+export function resultTone(counts: ImportBatch["counts"]): ResultTone {
+  if (!counts.error) return "success";
+  return counts.written ? "warning" : "danger";
+}
+
+/** What a finished import is called. */
+const RESULT_LABELS: Record<ResultTone, string> = {
+  success: STAGE_LABELS.applied,
+  warning: "Imported with errors",
+  danger: "Nothing imported",
+};
+
+/**
+ * Names where an import stands.
+ *
+ * @param batch - The import.
+ * @returns For example "Ready to import", or "Imported with errors" once it is done.
+ */
+export function stageLabel(batch: ImportBatch): string {
+  const stage = importStage(batch);
+  return stage === "applied" ? RESULT_LABELS[resultTone(batch.counts)] : STAGE_LABELS[stage];
+}
+
 /**
  * Whether a background job works on an import, so its page has to ask again.
  *
@@ -81,32 +113,25 @@ export function isImportRunning(batch: Pick<ImportBatch, "status">): boolean {
 }
 
 /**
- * Whether a cancelled import had written rows. Cancelling does not undo them. When the server does
- * not say how many, the message of the failed import tells: it is cleared before every other step.
+ * Whether a cancelled import had written rows. Cancelling does not undo them.
  *
  * @param batch - The import.
  * @returns True when an import was cancelled after it stopped while importing.
  */
-export function cancelledHalfway(
-  batch: Pick<ImportBatch, "status" | "validated_at" | "error_message" | "counts">,
-): boolean {
-  if (batch.status !== "cancelled") return false;
-  const { written } = batch.counts;
-  if (written !== undefined) return written > 0;
-  return Boolean(batch.validated_at && batch.error_message);
+export function cancelledHalfway(batch: Pick<ImportBatch, "status" | "counts">): boolean {
+  return batch.status === "cancelled" && (batch.counts.written ?? 0) > 0;
 }
 
 /**
- * Says how many rows an import wrote before it stopped, and that they stay.
+ * Says how many rows an import wrote, and that they stay.
  *
- * @param counts - Rows by result. `written` is missing when the number is not known.
+ * @param counts - Rows by result. It is empty until the rows were checked.
  * @returns One sentence.
  */
 export function writtenText(counts: ImportBatch["counts"]): string {
-  const { written } = counts;
-  if (written === undefined) return "The rows that were imported before that stay.";
-  if (written === 0) return "No row was imported before that.";
-  return `${written.toLocaleString("en-US")} ${pluralize(written, "row was", "rows were")} imported before that, and ${pluralize(written, "it stays", "they stay")}.`;
+  const written = counts.written ?? 0;
+  if (written === 0) return "No row was imported.";
+  return `${written.toLocaleString("en-US")} ${pluralize(written, "row was", "rows were")} imported, and ${pluralize(written, "it stays", "they stay")}.`;
 }
 
 /** Names and one-line explanations of the kinds of file. */
@@ -123,6 +148,26 @@ export const KIND_INFO: Record<ImportKind, { label: string; about: string }> = {
     about: "Who was at which event. Import the events and people first.",
   },
 };
+
+/**
+ * Says which time zone the dates of a file are read in. With a wrong one everything is imported at
+ * the wrong time.
+ *
+ * @param kind - What the file holds.
+ * @param zone - The campus time zone.
+ * @returns What to check before the upload, or null for a file without dates.
+ */
+export function timeZoneAdvice(kind: ImportKind, zone: string): string | null {
+  const rules: Partial<Record<ImportKind, string>> = {
+    memberships: `Days are read in the campus time zone, ${zone}.`,
+    events: `Dates and times without an offset are read in the campus time zone, ${zone}, unless the row has its own time zone.`,
+    attendance: `Times without an offset are read in the time zone of the event. Imported events without one have the campus time zone, ${zone}.`,
+  };
+  const rule = rules[kind];
+  return rule
+    ? `${rule} Check first that this is the right one. If not, ask whoever runs Engage to change it before you import.`
+    : null;
+}
 
 /** Plain names of the fields. The name in the template is always shown beside it. */
 const FIELD_LABELS: Record<string, string> = {
@@ -232,6 +277,7 @@ export function applyConsequences(batch: Pick<ImportBatch, "kind" | "counts">): 
   const updated = batch.counts.update ?? 0;
   const seats = batch.counts.officer_pending ?? 0;
   const errors = batch.counts.error ?? 0;
+  const remarks = batch.counts.remarks ?? 0;
   const count = (n: number, one: string) => `${n.toLocaleString("en-US")} ${pluralize(n, one)}`;
   const changes = (noun: string) =>
     [
@@ -250,10 +296,8 @@ export function applyConsequences(batch: Pick<ImportBatch, "kind" | "counts">): 
   } else if (batch.kind === "people") {
     lines.push(
       `This ${changes("account")}. ${
-        created === 1
-          ? "Clubs show this person as a member at once, and people who can see a club's member list will see their name."
-          : "Clubs show these people as members at once, and people who can see a club's member list will see their names."
-      }`,
+        created + updated === 1 ? "This person appears" : "These people appear"
+      } in clubs when you import the memberships.`,
     );
   } else if (batch.kind === "memberships") {
     lines.push(
@@ -274,6 +318,11 @@ export function applyConsequences(batch: Pick<ImportBatch, "kind" | "counts">): 
   lines.push("Nobody gets a message.");
   if (errors > 0) {
     lines.push(`${count(errors, "row")} with an error ${pluralize(errors, "is", "are")} left out.`);
+  }
+  if (remarks > 0) {
+    lines.push(
+      `${count(remarks, "row")} ${pluralize(remarks, "has a remark. Read it", "have a remark. Read them")} before you apply.`,
+    );
   }
   lines.push("An import cannot be undone.");
   return lines;
@@ -331,44 +380,91 @@ export function columnOf(mapping: Readonly<Record<string, string>>, field: strin
 /** Longest value that a row shows. A description can be very long. */
 const VALUE_MAX = 120;
 
+/** A date and time as the server stores it: the minutes, then seconds, then the offset if any. */
+const MOMENT = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::[\d.]+)?(Z|[+-]\d{2}:\d{2})?$/;
+
 /**
  * Writes a value of a row. The server stores the time of an event in UTC, so it is shown in the
- * time zone of the row.
+ * time zone of the row, with the name of the zone. A time without a zone stays as the file has it.
  *
  * @param value - The stored value.
- * @param timeZone - The zone to show a time in, or undefined for the browser's.
+ * @param timeZone - The zone of the row, if it has one.
  * @returns The value, shortened when it is long.
  */
 export function rowValueText(value: unknown, timeZone?: string): string {
   const text = String(value ?? "");
-  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(text)) {
-    if (!/(?:Z|[+-]\d{2}:\d{2})$/.test(text)) return text.replace("T", " ").slice(0, 16);
+  const [, day, time, offset] = MOMENT.exec(text) ?? [];
+  if (day && offset && timeZone) {
     try {
-      return new Date(text).toLocaleString(undefined, {
+      const local = new Date(text).toLocaleString(undefined, {
         dateStyle: "medium",
         timeStyle: "short",
         timeZone,
       });
+      return `${local} (${timeZone})`;
     } catch {
       return text; // A row with an error keeps what the file says, also a zone that does not exist.
     }
   }
+  if (day) return [day, time, offset === "Z" ? "UTC" : offset].filter(Boolean).join(" ");
   return text.length > VALUE_MAX ? `${text.slice(0, VALUE_MAX)}…` : text;
+}
+
+/**
+ * Names what a value of a row became, and the column it comes from.
+ *
+ * @param mapping - Column name to field.
+ * @param field - Field name from the API.
+ * @returns For example "Sign-in ID (column: Login)", or "Time zone (timezone)" without a column.
+ */
+export function valueLabel(mapping: Readonly<Record<string, string>>, field: string): string {
+  const column = columnOf(mapping, field);
+  return column === null
+    ? fieldLabel(field)
+    : `${FIELD_LABELS[field] ?? field} (column: ${column})`;
 }
 
 /**
  * Names a row by the most telling value it has.
  *
- * @param values - The values of the row, by field.
- * @returns A name, or the IDs for a row about a person at a club or an event. Empty when the row
- *   has none, for example because the person was erased.
+ * @param row - The row.
+ * @returns A name. For a row about a person at a club or an event, their IDs and the names that
+ *   Engage has for them. Empty when the row has none, for example because the person was erased.
  */
-export function rowTitle(values: ImportRow["values"]): string {
+export function rowTitle({ values, matches }: Pick<ImportRow, "values" | "matches">): string {
   const text = (field: string) => rowValueText(values[field]);
+  const named = (id: string, name?: string) => (id && name ? `${id}, ${name}` : id);
   const own = text("name") || text("display_name") || text("title");
   if (own) return own;
-  const person = text("person_source_id");
-  if (person && text("club_source_id")) return `${person} in ${text("club_source_id")}`;
-  if (person && text("event_source_id")) return `${person} at ${text("event_source_id")}`;
+  const person = named(text("person_source_id"), matches.person);
+  const club = named(text("club_source_id"), matches.club);
+  const event = named(text("event_source_id"), matches.event);
+  if (person && club) return `${person} in ${club}`;
+  if (person && event) return `${person} at ${event}`;
   return person || text("source_id");
+}
+
+/**
+ * Says which records of Engage a row is about, when its title does not. IDs of the wrong system can
+ * exist too, and then only the names show the mistake.
+ *
+ * @param kind - What the file holds.
+ * @param row - The row.
+ * @returns One line for each record.
+ */
+export function rowMatches(kind: ImportKind, row: ImportRow): string[] {
+  const { values, matches } = row;
+  const lines: string[] = [];
+  if (kind === "people" && matches.person && matches.person !== values.display_name) {
+    lines.push(`This sign-in ID belongs to ${matches.person} in Engage.`);
+  }
+  if (kind === "clubs" || kind === "events") {
+    const now = kind === "clubs" ? matches.club : matches.event;
+    const isUpdate = row.action === "update" && row.applied_at === null;
+    if (now && (isUpdate || now !== rowTitle(row))) lines.push(`Now in Engage: ${now}`);
+  }
+  if (kind === "events" && matches.club) {
+    lines.push(`Club: ${rowValueText(values.club_source_id)}, ${matches.club}`);
+  }
+  return lines;
 }

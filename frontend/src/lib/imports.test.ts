@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { makeBatch } from "../test/imports";
+import type { ImportRow } from "../types";
 import {
   applyConsequences,
   cancelledHalfway,
@@ -8,8 +10,12 @@ import {
   importStage,
   missingFields,
   repeatedColumns,
+  resultTone,
+  rowMatches,
   rowTitle,
   rowValueText,
+  stageLabel,
+  valueLabel,
   writtenText,
 } from "./imports";
 
@@ -34,27 +40,18 @@ describe("importStage", () => {
   });
 
   it("knows a cancelled import that had started to write", () => {
-    const stopped = { validated_at: CHECKED, error_message: "Stopped.", counts: { create: 4 } };
-
-    expect(cancelledHalfway({ ...stopped, status: "cancelled" })).toBe(true);
-    expect(cancelledHalfway({ ...stopped, status: "cancelled", error_message: "" })).toBe(false);
-    // A failed check leaves a message too, but nothing was written.
-    expect(cancelledHalfway({ ...stopped, status: "cancelled", validated_at: null })).toBe(false);
-    expect(cancelledHalfway({ ...stopped, status: "failed" })).toBe(false);
-    // The server's own number wins.
-    const written = (n: number) =>
-      cancelledHalfway({ ...stopped, status: "cancelled", counts: { written: n } });
-    expect(written(2)).toBe(true);
-    expect(written(0)).toBe(false);
+    expect(cancelledHalfway({ status: "cancelled", counts: { create: 4, written: 2 } })).toBe(true);
+    expect(cancelledHalfway({ status: "cancelled", counts: { written: 0 } })).toBe(false);
+    // It was cancelled before its rows were checked.
+    expect(cancelledHalfway({ status: "cancelled", counts: {} })).toBe(false);
+    expect(cancelledHalfway({ status: "failed", counts: { written: 2 } })).toBe(false);
   });
 
-  it("says how many rows were written, when that is known", () => {
-    expect(writtenText({ create: 4, written: 2 })).toBe(
-      "2 rows were imported before that, and they stay.",
-    );
-    expect(writtenText({ written: 1 })).toBe("1 row was imported before that, and it stays.");
-    expect(writtenText({ written: 0 })).toBe("No row was imported before that.");
-    expect(writtenText({ create: 4 })).toBe("The rows that were imported before that stay.");
+  it("says how many rows were written", () => {
+    expect(writtenText({ create: 4, written: 2 })).toBe("2 rows were imported, and they stay.");
+    expect(writtenText({ written: 1 })).toBe("1 row was imported, and it stays.");
+    expect(writtenText({ written: 0 })).toBe("No row was imported.");
+    expect(writtenText({})).toBe("No row was imported.");
   });
 });
 
@@ -74,15 +71,27 @@ describe("counts in words", () => {
   });
 });
 
+describe("the result of an import", () => {
+  it.each([
+    [{ create: 2, written: 2, error: 0 }, "success", "Imported"],
+    [{ unchanged: 5, written: 0 }, "success", "Imported"],
+    [{ create: 2, written: 2, error: 1 }, "warning", "Imported with errors"],
+    [{ unchanged: 1, written: 0, error: 20000 }, "danger", "Nothing imported"],
+  ] as const)("%j is a %s, called %s", (counts, tone, label) => {
+    expect(resultTone(counts)).toBe(tone);
+    expect(stageLabel({ ...makeBatch({ status: "applied" }), counts })).toBe(label);
+  });
+});
+
 describe("applyConsequences", () => {
-  it("says who sees imported people, for one person and for many", () => {
+  it("says that people are in no club yet, for one person and for many", () => {
     expect(applyConsequences({ kind: "people", counts: { create: 120 } })).toEqual([
-      "This creates 120 accounts. Clubs show these people as members at once, and people who can see a club's member list will see their names.",
+      "This creates 120 accounts. These people appear in clubs when you import the memberships.",
       "Nobody gets a message.",
       "An import cannot be undone.",
     ]);
     expect(applyConsequences({ kind: "people", counts: { create: 1 } })[0]).toBe(
-      "This creates 1 account. Clubs show this person as a member at once, and people who can see a club's member list will see their name.",
+      "This creates 1 account. This person appears in clubs when you import the memberships.",
     );
   });
 
@@ -125,18 +134,86 @@ describe("columns", () => {
 });
 
 describe("rows", () => {
+  const row = (extra: Partial<ImportRow>): ImportRow => ({
+    row_number: 2,
+    action: "create",
+    values: {},
+    errors: [],
+    changed: [],
+    matches: {},
+    applied_at: null,
+    ...extra,
+  });
+  const title = (values: ImportRow["values"], matches: ImportRow["matches"] = {}) =>
+    rowTitle(row({ values, matches }));
+
   it("names a row by its name, or by the IDs of a person and a club or event", () => {
-    expect(rowTitle({ source_id: "club-1", name: "Chess Circle" })).toBe("Chess Circle");
-    expect(rowTitle({ person_source_id: "S-1", club_source_id: "club-1" })).toBe("S-1 in club-1");
-    expect(rowTitle({ person_source_id: "S-1", event_source_id: "ev-1" })).toBe("S-1 at ev-1");
-    expect(rowTitle({ source_id: "club-1", name: null })).toBe("club-1");
-    expect(rowTitle({})).toBe("");
+    expect(title({ source_id: "club-1", name: "Chess Circle" })).toBe("Chess Circle");
+    expect(title({ person_source_id: "S-1", club_source_id: "club-1" })).toBe("S-1 in club-1");
+    expect(title({ person_source_id: "S-1", event_source_id: "ev-1" })).toBe("S-1 at ev-1");
+    expect(title({ source_id: "club-1", name: null })).toBe("club-1");
+    expect(title({})).toBe("");
   });
 
-  it("shows a time in the zone of the row, and keeps what it cannot read", () => {
+  it("adds the names that Engage has for the IDs", () => {
+    const names = { person: "Amara Obi", club: "Chess", event: "Blitz" };
+    expect(title({ person_source_id: "101", club_source_id: "1" }, names)).toBe(
+      "101, Amara Obi in 1, Chess",
+    );
+    expect(title({ person_source_id: "101", event_source_id: "9" }, names)).toBe(
+      "101, Amara Obi at 9, Blitz",
+    );
+    expect(title({ person_source_id: "101", club_source_id: "1" }, { club: "Chess" })).toBe(
+      "101 in 1, Chess",
+    );
+  });
+
+  it("says which record of Engage a row is about", () => {
+    const chess = { values: { name: "Chess" }, matches: { club: "Chess" } };
+    expect(rowMatches("clubs", row({ ...chess, action: "update" }))).toEqual([
+      "Now in Engage: Chess",
+    ]);
+    expect(rowMatches("clubs", row({ ...chess, action: "unchanged" }))).toEqual([]);
+    expect(rowMatches("clubs", row({ ...chess, action: "update", applied_at: "x" }))).toEqual([]);
+    expect(
+      rowMatches("clubs", row({ ...chess, action: "unchanged", matches: { club: "Film" } })),
+    ).toEqual(["Now in Engage: Film"]);
+    expect(
+      rowMatches(
+        "events",
+        row({
+          action: "update",
+          values: { title: "Blitz", club_source_id: "1" },
+          matches: { event: "Autumn Blitz", club: "Chess" },
+        }),
+      ),
+    ).toEqual(["Now in Engage: Autumn Blitz", "Club: 1, Chess"]);
+    expect(rowMatches("memberships", row({ matches: { club: "Chess", person: "A" } }))).toEqual([]);
+  });
+
+  it("says whose sign-in ID a person has when the name in the file is another one", () => {
+    const values = { subject: "1001", display_name: "Jordan C." };
+    expect(rowMatches("people", row({ values, matches: { person: "Amara Obi" } }))).toEqual([
+      "This sign-in ID belongs to Amara Obi in Engage.",
+    ]);
+    expect(rowMatches("people", row({ values, matches: { person: "Jordan C." } }))).toEqual([]);
+    expect(rowMatches("people", row({ values }))).toEqual([]);
+  });
+
+  it("says what a value became and from which column", () => {
+    const mapping = { Login: "subject", Notes: "" };
+    expect(valueLabel(mapping, "subject")).toBe("Sign-in ID (column: Login)");
+    expect(valueLabel(mapping, "timezone")).toBe("Time zone (timezone)");
+  });
+
+  it("shows a time in the zone of the row with its name, and keeps what it cannot read", () => {
     const time = "2023-10-17T22:00:00Z";
-    expect(rowValueText(time, "America/New_York")).toMatch(/6:00|18:00/);
+    expect(rowValueText(time, "America/New_York")).toMatch(/(6:00|18:00).*\(America\/New_York\)$/);
     expect(rowValueText(time, "Mars/Olympus")).toBe(time);
+    // Without a zone it stays as the file has it, and not in the zone of the browser.
+    expect(rowValueText(time)).toBe("2023-10-17 22:00 UTC");
+    expect(rowValueText("2023-10-17T17:52:00-04:00")).toBe("2023-10-17 17:52 -04:00");
+    expect(rowValueText("2023-10-17T17:52:00")).toBe("2023-10-17 17:52");
     expect(rowValueText("2023-10-17")).toBe("2023-10-17");
     expect(rowValueText("x".repeat(200))).toHaveLength(121);
   });

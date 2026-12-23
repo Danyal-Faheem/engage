@@ -63,16 +63,18 @@ export function runWorker(): void {
 
 /**
  * Fills in the upload page and sends the file. The first file of a run names the other system, and
- * the next ones find it chosen.
+ * the next ones choose it.
  *
  * @param page - Page at /manage/import/new, signed in as staff.
  * @param kind - What the file holds.
  * @param rows - The lines of the file. The invented file of the kind when left out.
+ * @param fileName - The name of the file.
  */
 export async function uploadFile(
   page: Page,
   kind: FileKind,
   rows: readonly string[] = FILES[kind],
+  fileName = `${kind}.csv`,
 ): Promise<void> {
   await page.getByRole("radio", { name: KIND_NAMES[kind] }).check();
   if (kind === "people") {
@@ -82,8 +84,9 @@ export async function uploadFile(
   }
   const name = page.getByLabel("Name of the system");
   if (await name.isVisible()) await name.fill(SOURCE);
+  else await page.getByLabel("System").selectOption({ label: `${SOURCE} (campusgroups)` });
   await page.getByLabel("File", { exact: true }).setInputFiles({
-    name: `${kind}.csv`,
+    name: fileName,
     mimeType: "text/csv",
     buffer: Buffer.from(`${rows.join("\n")}\n`),
   });
@@ -110,13 +113,18 @@ export async function checkRows(page: Page): Promise<void> {
  *
  * @param page - Page of the checked import.
  * @param consequence - Text that the confirmation must have.
+ * @param result - What the page says afterwards.
  */
-export async function applyImport(page: Page, consequence: string | RegExp): Promise<void> {
+export async function applyImport(
+  page: Page,
+  consequence: string | RegExp,
+  result = "Imported",
+): Promise<void> {
   await page.getByRole("button", { name: "Apply import" }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText(consequence);
   await dialog.getByRole("button", { name: "Apply import" }).click();
   await expect(page.getByRole("status").getByText("Importing", { exact: true })).toBeVisible();
   runWorker();
-  await expect(page.getByRole("status").getByText("Imported", { exact: true })).toBeVisible();
+  await expect(page.getByRole("status").getByText(result, { exact: true })).toBeVisible();
 }
