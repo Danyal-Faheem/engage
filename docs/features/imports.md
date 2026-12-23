@@ -8,12 +8,12 @@ It is in the top bar, under **Manage > Import data**. The list has every import,
 
 1. **Upload** one file. Say what it holds, which system it comes from (Engage never chooses one for you) and, for a file of people, which sign-in they use. The sign-in must be turned on, and an LTI registration must be approved first. For memberships, events and attendance the page says in which time zone the days and times are read, and names the campus time zone (`ENGAGE_TIME_ZONE`). Check it before you import.
 2. **Choose the columns.** Engage suggests a field for each column whose name it knows, and remembers your choice for the next file from the same system.
-3. **Review the rows.** Engage checks every row and says what it will do. Nothing is written yet. A row with an **error** is left out. A row with a **remark** is imported, so read the remark first: it says, for example, that the row creates a second account for someone. The list opens on these rows. The errors and remarks can be downloaded as a CSV file.
+3. **Review the rows.** Engage checks every row and says what it will do. Nothing is written yet. A row with an **error** is left out. A row that creates or updates something can have a **remark**. It is imported, so read the remark first: it says, for example, that the row creates a second account for someone. A **skipped** row changes nothing, because Engage keeps what it has, and says why. The list opens on the errors, then on the remarks, on people who have an account already, or on the skipped rows. The errors and remarks can be downloaded as a CSV file.
 
    Look at the names, not only at the numbers. Each row shows the names that Engage has for its IDs. When they are not the ones you expect, the file has the wrong system or an ID column is the wrong one. An update shows the name of the club or event in Engage now. Open a row to see what each value became, from which column, and what changes.
 4. **Apply.** Engage first asks you to compare the system, the file and the numbers. If a colleague had the rows checked again in the meantime, nothing starts, and you see the new numbers first. Rows without an error are imported in the background. If the import stops because of a technical problem, apply it again, and it goes on where it stopped. After an import has written rows, its columns cannot change. Import the rest, or upload the file again.
 
-Finish an import within 7 days of the upload. After that Engage deletes the file and cancels the import.
+Finish an import within 7 days of the upload, or sooner when `ENGAGE_IMPORT_RETENTION_DAYS` is lower. After that Engage deletes the file and cancels the import.
 
 You can cancel an import before you apply it, and also after it failed. Cancelling undoes nothing: the rows that were imported before it failed stay, and Engage says how many there are. There is no undo.
 

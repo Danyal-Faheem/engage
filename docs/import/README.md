@@ -124,7 +124,7 @@ If people sign in through the login provider and also open Engage from the LMS, 
 
 1. Ask a colleague who has signed in to Engage, and find their row in your file.
 2. Upload a file with only that row, choose **Check the rows**, and look at the review. Do not apply it.
-3. **No change** means that the ID is right: Engage found their account. **Create** means that it is wrong.
+3. **No change** without another person's name means that the ID is right: Engage found their account. When the row says **This sign-in ID belongs to** someone else, or **Create**, the ID is wrong.
 4. Choose **Cancel import**.
 
 ## What a row does
@@ -137,7 +137,9 @@ If people sign in through the login provider and also open Engage from the LMS, 
 | Skip | Engage has something else, and keeps it. The remark says what. For example, somebody changed the club or event in Engage, or it changed after you checked this file. |
 | Error | The row is left out. The other rows are imported. |
 
-**Download errors** on the page of the import gives you every error and remark with its row number. Without errors, the button says **Download remarks**. Correct the rows with an error in your file and upload it again. The rows that were imported before then say **No change**.
+**Download errors and remarks** on the page of the import gives you every error and remark with its row number. The name of the button says which of the two there are. Correct the rows with an error in your file and upload it again. The rows that were imported before then change nothing.
+
+**In a file of people, compare the names of the rows with No change** before you import it. A sign-in ID of the wrong column can belong to somebody else, and a later file cannot correct it.
 
 ## Import a file again
 

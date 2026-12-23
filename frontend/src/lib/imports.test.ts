@@ -6,6 +6,7 @@ import {
   cancelledHalfway,
   columnOf,
   countsText,
+  existingPeopleText,
   hasRowsToApply,
   importStage,
   missingFields,
@@ -14,6 +15,7 @@ import {
   rowMatches,
   rowTitle,
   rowValueText,
+  skippedText,
   stageLabel,
   valueLabel,
   writtenText,
@@ -103,6 +105,33 @@ describe("applyConsequences", () => {
     expect(text).toContain("This creates 5 memberships.");
     expect(text).toContain("1 officer seat waits for your approval afterwards.");
     expect(text).toContain("2 rows with an error are left out.");
+  });
+
+  it("asks to compare the names of people who have an account already", () => {
+    const advice =
+      "2 people have an account already. Compare the names, because a later file cannot correct a wrong sign-in ID.";
+    expect(applyConsequences({ kind: "people", counts: { create: 3, unchanged: 2 } })).toContain(
+      advice,
+    );
+    const onlyKnown = applyConsequences({ kind: "people", counts: { unchanged: 2 } });
+    expect(onlyKnown.slice(0, 2)).toEqual([
+      "No account is created. Engage connects the IDs in this file with the accounts that these people have, and the memberships need that.",
+      advice,
+    ]);
+    expect(existingPeopleText({ kind: "people", counts: { unchanged: 1 } })).toMatch(
+      /^1 person has an account already/,
+    );
+    expect(existingPeopleText({ kind: "clubs", counts: { unchanged: 2 } })).toBeNull();
+  });
+
+  it("says how many rows are skipped and why", () => {
+    expect(applyConsequences({ kind: "clubs", counts: { create: 1, skip: 3000 } })).toContain(
+      "3,000 rows are skipped, because Engage keeps what it has. Each one says why.",
+    );
+    expect(skippedText({ skip: 1 })).toBe(
+      "1 row is skipped, because Engage keeps what it has. It says why.",
+    );
+    expect(skippedText({ skip: 0 })).toBeNull();
   });
 
   it("says so when nothing changes", () => {

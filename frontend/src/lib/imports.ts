@@ -267,6 +267,31 @@ export function hasRowsToApply(counts: ImportBatch["counts"]): boolean {
 }
 
 /**
+ * Asks staff to compare the names of the people who have an account already. An ID of the wrong
+ * column can belong to somebody else, and those rows have no error.
+ *
+ * @param batch - A checked import.
+ * @returns One or two sentences, or null when the file has no such people.
+ */
+export function existingPeopleText(batch: Pick<ImportBatch, "kind" | "counts">): string | null {
+  const known = batch.kind === "people" ? (batch.counts.unchanged ?? 0) : 0;
+  if (known === 0) return null;
+  return `${known.toLocaleString("en-US")} ${pluralize(known, "person has", "people have")} an account already. Compare the ${pluralize(known, "name")}, because a later file cannot correct a wrong sign-in ID.`;
+}
+
+/**
+ * Says how many rows are skipped, and where the reasons are.
+ *
+ * @param counts - Rows by result.
+ * @returns Two sentences, or null when no row is skipped.
+ */
+export function skippedText(counts: ImportBatch["counts"]): string | null {
+  const skipped = counts.skip ?? 0;
+  if (skipped === 0) return null;
+  return `${skipped.toLocaleString("en-US")} ${pluralize(skipped, "row is", "rows are")} skipped, because Engage keeps what it has. ${pluralize(skipped, "It says", "Each one says")} why.`;
+}
+
+/**
  * Says what applying an import does, for the confirmation.
  *
  * @param batch - A checked import.
@@ -287,7 +312,13 @@ export function applyConsequences(batch: Pick<ImportBatch, "kind" | "counts">): 
       .filter(Boolean)
       .join(" and ");
   const lines: string[] = [];
-  if (created + updated === 0) {
+  const known = existingPeopleText(batch);
+  const skipped = skippedText(batch.counts);
+  if (created + updated === 0 && known) {
+    lines.push(
+      "No account is created. Engage connects the IDs in this file with the accounts that these people have, and the memberships need that.",
+    );
+  } else if (created + updated === 0) {
     lines.push(
       "Nothing is created or updated. Engage has these rows already, or keeps what it has.",
     );
@@ -310,6 +341,7 @@ export function applyConsequences(batch: Pick<ImportBatch, "kind" | "counts">): 
       `This ${changes("attendance record")}. The person's involvement record shows it as imported.`,
     );
   }
+  if (known) lines.push(known);
   if (seats > 0) {
     lines.push(
       `${count(seats, "officer seat")} ${pluralize(seats, "waits", "wait")} for your approval afterwards.`,
@@ -319,6 +351,7 @@ export function applyConsequences(batch: Pick<ImportBatch, "kind" | "counts">): 
   if (errors > 0) {
     lines.push(`${count(errors, "row")} with an error ${pluralize(errors, "is", "are")} left out.`);
   }
+  if (skipped) lines.push(skipped);
   if (remarks > 0) {
     lines.push(
       `${count(remarks, "row")} ${pluralize(remarks, "has a remark. Read it", "have a remark. Read them")} before you apply.`,

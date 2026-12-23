@@ -39,30 +39,46 @@ interface ImportRowListProps {
 
 const rowCount = (n: number) => `${n.toLocaleString("en-US")} ${pluralize(n, "row")}`;
 
-/** Which rows to show first: the ones that staff have to look at. */
-function firstFilter(counts: ImportBatch["counts"], isPartial: boolean): ImportRowFilter | null {
-  if (isPartial) return "waiting";
-  if (counts.error) return "error";
-  return counts.remarks ? "remarks" : null;
+/** Rows that staff have to look at, and the button that leads to them. */
+interface Notable {
+  filter: ImportRowFilter;
+  label: string;
+}
+
+/** The rows that staff have to look at, the most important ones first. */
+function notableRows({ kind, status, counts }: ImportBatch): Notable[] {
+  const { error = 0, remarks = 0, unchanged = 0, skip = 0 } = counts;
+  // Before an import, the names of these people are the only sign of a wrong ID column.
+  const known = kind === "people" && status !== "applied" ? unchanged : 0;
+  const found: [number, ImportRowFilter, string][] = [
+    [error, "error", `Show ${rowCount(error)} with an error`],
+    [remarks, "remarks", `Show ${rowCount(remarks)} with a remark`],
+    [known, "unchanged", `Show ${rowCount(known)} with an account already`],
+    [skip, "skip", `Show ${rowCount(skip)} that ${pluralize(skip, "is", "are")} skipped`],
+  ];
+  return found.flatMap(([amount, filter, label]) => (amount > 0 ? [{ filter, label }] : []));
 }
 
 /**
- * The list of rows. It starts with the rows that are not imported when the import stopped, then
- * with the errors or the remarks, because those need work.
+ * The list of rows. It starts with the rows that are not imported when the import stopped,
+ * otherwise with the first ones that staff have to look at.
  *
  * @param props - The import.
  * @returns The filter, the rows and the page buttons.
  */
 export const ImportRowList: React.FC<ImportRowListProps> = ({ batch, isPartial = false }) => {
   const id = useId();
-  const [filter, setFilter] = useState(() => firstFilter(batch.counts, isPartial));
+  // While rows are left, the counts still say what was planned, so they would not match the list.
+  const notable = isPartial ? [] : notableRows(batch);
+  const [filter, setFilter] = useState<ImportRowFilter | null>(
+    isPartial ? "waiting" : (notable[0]?.filter ?? null),
+  );
   const [page, setPage] = useState(1);
   const rows = useImportRows(batch, filter, page);
   const isDone = batch.status === "applied";
-  // While rows are left, the counts still say what was planned, so they would not match the list.
   const amount = (n: number | undefined) =>
     isPartial ? "" : ` (${(n ?? 0).toLocaleString("en-US")})`;
-  const { error: errors = 0, remarks = 0 } = batch.counts;
+  const remarks = batch.counts.remarks ?? 0;
   const show = (next: ImportRowFilter | null) => {
     setFilter(next);
     setPage(1);
@@ -90,21 +106,22 @@ export const ImportRowList: React.FC<ImportRowListProps> = ({ batch, isPartial =
                   {amount(batch.counts[name])}
                 </option>
               ))}
-              <option value="remarks">With remarks{amount(remarks)}</option>
+              {(isPartial || remarks > 0) && (
+                <option value="remarks">With remarks{amount(remarks)}</option>
+              )}
               {isPartial && <option value="waiting">Not imported</option>}
             </select>
           )}
         </FormField>
-        {errors > 0 && remarks > 0 && !isPartial && (
-          <Button
-            variant="outline"
-            onClick={() => show(filter === "remarks" ? "error" : "remarks")}
-          >
-            {filter === "remarks"
-              ? `Show ${rowCount(errors)} with an error`
-              : `Show ${rowCount(remarks)} with a remark`}
-          </Button>
-        )}
+        {notable.length > 1 &&
+          notable.map(
+            (rows) =>
+              rows.filter !== filter && (
+                <Button key={rows.filter} variant="outline" onClick={() => show(rows.filter)}>
+                  {rows.label}
+                </Button>
+              ),
+          )}
       </div>
 
       {rows.isPending && (

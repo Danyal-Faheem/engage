@@ -19,12 +19,14 @@ import {
   applyConsequences,
   cancelledHalfway,
   countsText,
+  existingPeopleText,
   hasRowsToApply,
   type ImportStage,
   importStage,
   isImportRunning,
   KIND_INFO,
   resultTone,
+  skippedText,
   writtenText,
 } from "../../../lib/imports";
 import { pluralize } from "../../../lib/utils";
@@ -112,6 +114,14 @@ interface Refusal {
   stage: ImportStage;
 }
 
+/** Whether the server has these columns. It leaves out the ones without a field. */
+function hasColumns(batch: ImportBatch, mapping: Readonly<Record<string, string>> | null): boolean {
+  return (
+    mapping !== null &&
+    batch.headers.every((column) => (batch.mapping[column] ?? "") === (mapping[column] ?? ""))
+  );
+}
+
 /** What a colleague did while the page was open: chose the columns, or had the rows checked. */
 type ForeignChange = "columns" | "check";
 
@@ -143,17 +153,25 @@ const Batch: React.FC<BatchProps> = ({ batch, isUpToDate }) => {
   const shown = useRef({ stage, validatedAt, isMapping });
   // Whether the next change comes from a step that was started here, and not from a colleague.
   const isOwnStep = useRef(false);
+  // The columns that were sent last. They can be saved although no answer came back.
+  const sentColumns = useRef<Record<string, string> | null>(null);
 
   useEffect(() => {
     const before = shown.current;
     shown.current = { stage, validatedAt, isMapping };
-    if (before.stage === stage && before.validatedAt === validatedAt) return;
+    if (before.stage === stage && before.validatedAt === validatedAt) {
+      if (before.isMapping !== isMapping) {
+        document.getElementById(isMapping ? "import-columns" : "import-review")?.focus();
+      }
+      return;
+    }
     setIsChangingColumns(false);
     setDialog(null);
     // What the page said during a check still explains the numbers after it.
     if (before.stage !== "checking" || stage !== "review") {
       const hasNewCheck = before.stage === "review" && (stage === "review" || stage === "checking");
-      if (isOwnStep.current) setChange(null);
+      const isOwnMapping = before.isMapping && hasColumns(batch, sentColumns.current);
+      if (isOwnStep.current || isOwnMapping) setChange(null);
       else setChange(before.isMapping ? "columns" : hasNewCheck ? "check" : null);
       // A refusal is over when the import goes on, unless it came together with this stage.
       setRefusal((last) => (last?.stage === stage ? last : null));
@@ -165,10 +183,11 @@ const Batch: React.FC<BatchProps> = ({ batch, isUpToDate }) => {
     if (!focused || focused === document.body || focused.closest("[role=dialog]")) {
       statusRef.current?.focus();
     }
-  }, [stage, validatedAt, isMapping]);
+  }, [batch, stage, validatedAt, isMapping]);
 
   const run = (next: ImportStep) => {
     isOwnStep.current = true;
+    if (next.action === "mapping") sentColumns.current = next.mapping;
     setRefusal(null);
     step.mutate(next, {
       onError: (error, _next, _result, { client }) => {
@@ -230,7 +249,8 @@ const Batch: React.FC<BatchProps> = ({ batch, isUpToDate }) => {
         </div>
         {(isMapping || stage === "review") && (
           <p className="text-small text-muted">
-            Engage deletes the file 7 days after the upload. Finish this import before that.
+            Engage keeps the file for at most 7 days after the upload. Finish this import before
+            that.
           </p>
         )}
       </header>
@@ -383,7 +403,7 @@ const MappingStep: React.FC<MappingStepProps> = ({
       )}
       <section aria-labelledby="import-columns" className="space-y-4">
         <div className="max-w-prose space-y-1">
-          <h2 id="import-columns" className="text-heading text-text">
+          <h2 id="import-columns" tabIndex={-1} className="w-fit text-heading text-text">
             Choose the columns
           </h2>
           <p className="text-body text-muted">
@@ -464,7 +484,9 @@ const StageBody: React.FC<StageBodyProps> = ({
     </p>
   );
   const remarks = batch.counts.remarks ?? 0;
-  const problems = [errors > 0 && "errors", remarks > 0 && "remarks"].filter(Boolean);
+  const skipped = skippedText(batch.counts);
+  const hasRemarks = remarks > 0 || skipped !== null;
+  const problems = [errors > 0 && "errors", hasRemarks && "remarks"].filter(Boolean);
   const downloadProblems = hasRows && problems.length > 0 && (
     <CsvDownloadButton
       label={`Download ${problems.join(" and ")}`}
@@ -499,11 +521,12 @@ const StageBody: React.FC<StageBodyProps> = ({
 
     case "review": {
       const canApply = hasRowsToApply(batch.counts);
+      const known = existingPeopleText(batch);
       return (
         <>
           <section aria-labelledby="import-review" className="space-y-4">
             <div className="max-w-prose space-y-1">
-              <h2 id="import-review" className="text-heading text-text">
+              <h2 id="import-review" tabIndex={-1} className="w-fit text-heading text-text">
                 Review the rows
               </h2>
               <p className="text-body text-text">
@@ -516,6 +539,8 @@ const StageBody: React.FC<StageBodyProps> = ({
                   remark to read.
                 </p>
               )}
+              {known && <p className="text-body text-text">{known}</p>}
+              {skipped && <p className="text-body text-text">{skipped}</p>}
               {errors > 0 && (
                 <p className="text-body text-text">
                   {canApply
@@ -551,15 +576,16 @@ const StageBody: React.FC<StageBodyProps> = ({
       return (
         <>
           <Alert
-            variant={tone}
+            variant={tone === "success" && !hasWritten ? "info" : tone}
             title={tone === "danger" ? `Nothing was imported: ${result}` : result}
           >
+            {skipped && <p>{skipped}</p>}
             {errors > 0
               ? `Correct the ${pluralize(errors, "row")} with an error in your file and upload it again.`
               : batch.kind === "people"
                 ? "Next, import the memberships. These people appear in clubs after that."
                 : "Go on with the next file, or check the result in the clubs."}
-            {tone === "warning" && ' The other rows then say "No change".'}
+            {tone === "warning" && " The other rows then change nothing."}
           </Alert>
           <div className="flex flex-wrap gap-2">
             <UploadLink label="Upload the next file" variant="outline" />

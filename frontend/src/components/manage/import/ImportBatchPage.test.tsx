@@ -377,6 +377,25 @@ describe("the steps of an import", () => {
     expect(screen.queryByText("Imported")).toBeNull();
   });
 
+  it("shows the skipped rows and their reasons after an import", async () => {
+    open({ status: "applied", counts: { create: 0, update: 118, skip: 2, written: 118 } });
+
+    expect(await screen.findByText("118 updated, 2 skipped")).toBeVisible();
+    expect(screen.getByText(/^2 rows are skipped, because Engage keeps/)).toBeVisible();
+    expect(screen.getByLabelText("Show")).toHaveValue("skip");
+    expect(screen.getByRole("button", { name: "Download remarks" })).toBeVisible();
+    // It would say 0, although every skipped row has a remark.
+    expect(screen.queryByRole("option", { name: /With remarks/ })).toBeNull();
+  });
+
+  it("opens on the people who have an account, so that staff compare the names", async () => {
+    open({ kind: "people", counts: { create: 40, unchanged: 3 } });
+
+    expect(await screen.findByLabelText("Show")).toHaveValue("unchanged");
+    const review = screen.getByRole("region", { name: "Review the rows" });
+    expect(review).toHaveTextContent("3 people have an account already. Compare the names");
+  });
+
   it("sends staff from the people to the memberships", async () => {
     open({ kind: "people", status: "applied", counts: { create: 3, written: 3 } });
 
@@ -393,7 +412,7 @@ describe("the steps of an import", () => {
 
     expect(
       await screen.findByText(
-        "Engage deletes the file 7 days after the upload. Finish this import before that.",
+        "Engage keeps the file for at most 7 days after the upload. Finish this import before that.",
       ),
     ).toBeVisible();
   });
@@ -417,9 +436,10 @@ describe("the steps of an import", () => {
 
     await userEvent.click(await screen.findByRole("button", { name: "Change the columns" }));
     expect(await screen.findByLabelText("Club ID")).toHaveValue("source_id");
+    expect(screen.getByRole("heading", { name: "Choose the columns" })).toHaveFocus();
     await userEvent.click(screen.getByRole("button", { name: "Back to the review" }));
 
-    expect(screen.getByRole("heading", { name: "Review the rows" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Review the rows" })).toHaveFocus();
     expect(writes()).toEqual([]);
   });
 
@@ -551,6 +571,22 @@ describe("a colleague who was faster", () => {
     expect(await screen.findByText("Importing")).toBeVisible();
     expect(screen.getByText("This import changed in the meantime")).toBeVisible();
     expect(screen.getByText("The columns you chose here were not saved.")).toBeVisible();
+  });
+
+  it("does not say so when the columns were saved and only the answers were lost", async () => {
+    open({ status: "uploaded", validated_at: null, counts: {} });
+    const check = await screen.findByRole("button", { name: "Check the rows" });
+    const saved = makeBatch({ status: "validating", validated_at: null });
+    refusal = { status: 502, body: {} };
+    await userEvent.click(check);
+    expect(await screen.findAllByText(/The server cannot answer right now/)).not.toEqual([]);
+
+    batch = saved;
+    refusal = null;
+    fireEvent.focus(window);
+
+    expect(await screen.findByText("Checking the rows")).toBeVisible();
+    expect(screen.queryByText("This import changed in the meantime")).toBeNull();
   });
 
   it("does not say so after the staff member's own step", async () => {
