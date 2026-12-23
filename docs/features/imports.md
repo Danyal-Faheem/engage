@@ -27,7 +27,7 @@ The page of an import updates by itself. You can leave it and come back.
 | Waiting for the columns | The file was read. | Choose the columns, then **Check the rows**. |
 | Checking the rows | Engage works out what each row does. | Wait. |
 | Ready to import | Nothing is imported yet. | Review the rows, then **Apply import**, **Change the columns** or cancel. |
-| Importing | The rows are being written. | Wait. It cannot be cancelled now. |
+| Importing | The rows are being written. Engage imports one file at a time, so this one can wait for an earlier one. | Wait. It cannot be cancelled now. |
 | Imported | It is done. | Approve the officers, and upload the next file. |
 | Imported with errors | It is done, but the rows with an error were left out. | Correct them in your file and upload it again. |
 | Nothing imported | Errors left nothing to write. | Correct your file and upload it again. |
