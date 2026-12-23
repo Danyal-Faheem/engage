@@ -649,6 +649,35 @@ def test_a_person_who_left_stays_out_without_a_join_date(
     assert Membership.objects.get().state == State.LEFT
 
 
+@pytest.mark.parametrize("real", ["own", "other"])
+@pytest.mark.parametrize(
+    ("then", "state"),
+    [
+        ("", State.DECLINED),
+        ("asks again", State.PENDING),
+        ("asks again and takes it back", State.LEFT),
+    ],
+)
+def test_a_declined_person_does_not_get_in_through_a_join(
+    campus: Campus, then: str, state: str, real: str
+) -> None:
+    """The club turned the person down, and a file lists their other account as a member."""
+    launched = campus.launch_only_account()
+    rows = {"own": campus.sign_in(), "other": launched}
+    club = _club(membership_policy=Organization.MembershipPolicy.APPROVAL)
+    decline_membership(campus.staff, request_membership(club, rows[real]))
+    if then:
+        row = request_membership(club, rows[real])
+        if state == State.LEFT:
+            leave_membership(rows[real], row)
+    _member(rows["other" if real == "own" else "own"], club, Origin.IMPORTED)
+
+    attach_lti_identity(campus.launch(), rows["own"])
+
+    kept = Membership.objects.get()
+    assert (kept.user, kept.state) == (rows["own"], state)
+
+
 @pytest.mark.parametrize("used", ["own", "other"])
 def test_of_two_past_members_the_one_who_left_in_engage_stays(campus: Campus, used: str) -> None:
     """Both rows come from files. The file lists one as active, and the person left later."""
@@ -842,6 +871,29 @@ def test_which_of_two_imported_attendances_stays(
     assert attendance.pk == attendances[kept].pk
     assert attendance.registration.user == user
     assert Registration.objects.get().status == Registration.Status.REGISTERED
+
+
+@pytest.mark.parametrize("cancelled", ["own", "other"])
+def test_a_registration_that_staff_cancelled_stays_cancelled(
+    campus: Campus, cancelled: str
+) -> None:
+    launched = campus.launch_only_account()
+    accounts = {"own": campus.sign_in(), "other": launched}
+    event = _past_event(_club())
+    for name, account in accounts.items():
+        row = Registration.objects.create(event=event, user=account)
+        if name == cancelled:
+            cancel_registration(campus.staff, row)
+        else:
+            Attendance.objects.create(
+                registration=row, source=RecordSource.IMPORTED, checked_in_at=event.starts_at
+            )
+
+    attach_lti_identity(campus.launch(), accounts["own"])
+
+    kept = Registration.objects.get()
+    assert (kept.user, kept.status) == (accounts["own"], Registration.Status.CANCELLED)
+    assert (kept.cancelled_by, kept.cancelled_at is None) == (campus.staff, False)
 
 
 def test_accounts_that_share_an_event_from_engage_are_refused(campus: Campus) -> None:
@@ -1116,6 +1168,12 @@ def test_an_own_check_in_is_still_the_persons_own_after_a_join(campus: Campus) -
     attach_lti_identity(campus.launch(), user)
 
     assert [row["method"] for row in export_user_data(user)["attendances"]] == ["self_checkin"]
+
+    # Staff open the old account again, for example for a person who uses only that one.
+    launched.refresh_from_db()
+    launched.is_active = True
+    launched.save()
+    assert [row["method"] for row in export_user_data(user)["attendances"]] == ["manager_override"]
 
 
 def test_an_export_covers_the_accounts_that_were_joined_into_this_one(campus: Campus) -> None:

@@ -1131,7 +1131,8 @@ def join_registrations(user: User, joined: User, shared: Sequence[Event]) -> Non
 
     An import can register both accounts for one past event. The registration of the account that
     stays is kept. When it has no attendance, or the one of the other account says more, it takes
-    that one, with the status it belongs to.
+    that one, with the status it belongs to. A registration that staff or an officer cancelled
+    stays cancelled, because an import adds no one to it either.
 
     Args:
         user: The account that stays.
@@ -1150,12 +1151,21 @@ def join_registrations(user: User, joined: User, shared: Sequence[Event]) -> Non
         other = registrations[joined.pk, event.pk]
         attendance = getattr(other, "attendance", None)
         current = getattr(own, "attendance", None)
-        if attendance is not None and _says_more(attendance, current):
-            if current is not None:
-                current.delete()
+        takes_other = attendance is not None and _says_more(attendance, current)
+        decided = [
+            row
+            for row in (own, other)
+            if row.status == Registration.Status.CANCELLED
+            and row.cancelled_by_id not in (None, user.pk, joined.pk)
+        ]
+        status = decided[0] if decided else other if takes_other else own
+        if status is other:
             for field in ("status", "cancelled_by_id", "cancelled_at"):
                 setattr(own, field, getattr(other, field))
             own.save(update_fields=["status", "cancelled_by", "cancelled_at", "updated_at"])
+        if attendance is not None and takes_other:
+            if current is not None:
+                current.delete()
             attendance.registration = own
             attendance.save(update_fields=["registration", "updated_at"])
         elif attendance is not None:

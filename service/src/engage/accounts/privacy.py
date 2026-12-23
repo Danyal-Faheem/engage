@@ -600,7 +600,10 @@ def export_user_data(user: User) -> dict[str, Any]:
         .order_by("registration__registered_at", "question__sort", "id")
     ]
 
-    own_accounts = {user.pk, *User.objects.filter(joined_into=user).values_list("pk", flat=True)}
+    own_accounts = {
+        user.pk,
+        *_joined_accounts().filter(joined_into=user).values_list("pk", flat=True),
+    }
     attendances = [
         {
             "id": str(att.id),

@@ -1066,6 +1066,30 @@ def _was_member(row: Membership) -> bool:
     return row.decision_at is not None or _leaves(row).exists()
 
 
+def _was_refused(row: Membership) -> bool:
+    """Check whether the club turned this person down, also when they asked again since.
+
+    Args:
+        row: A club membership.
+
+    Returns:
+        True for a declined request, and for a later one that waits or was taken back.
+    """
+    if row.state == Membership.State.DECLINED:
+        return True
+    asked_only = row.state == Membership.State.PENDING or (
+        row.state == Membership.State.LEFT and not _was_member(row)
+    )
+    return (
+        asked_only
+        and AuditEvent.objects.filter(
+            action="membership.declined",
+            object_type="organizations.membership",
+            object_id=str(row.pk),
+        ).exists()
+    )
+
+
 def _inactive_rank(row: Membership) -> int:
     """Rank an inactive club membership by how much would be lost without it, the most first.
 
@@ -1118,7 +1142,7 @@ def _merge_club_memberships(
         )
         # Somebody who joined again in Engage is a member, whatever happened to the other row.
         only_listed = rival.is_imported_history and rival.is_active and not rival.is_officer
-        if (left or row.state == Membership.State.DECLINED) and only_listed:
+        if only_listed and (left or _was_refused(row)):
             return _MergedMembership(row, row.state, None)
     active = [row for row in (own, other) if row.is_active]
     if active:
