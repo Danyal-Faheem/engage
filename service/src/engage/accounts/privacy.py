@@ -33,6 +33,7 @@ from engage.events.models import (
     EventInterest,
     EventReview,
     EventSeries,
+    RecordSource,
     Registration,
     RegistrationAnswer,
 )
@@ -439,6 +440,23 @@ def _joined_accounts() -> QuerySet[User]:
     ).order_by("pk")
 
 
+def _checkin_method(attendance: Attendance, user: User) -> str:
+    """Name how a check-in was recorded, for the personal data export.
+
+    Args:
+        attendance: The check-in.
+        user: The person who asked for the export.
+
+    Returns:
+        ``manager_override``, ``imported`` or ``self_checkin``.
+    """
+    if attendance.checked_in_by_id is not None and attendance.checked_in_by_id != user.pk:
+        return "manager_override"
+    if attendance.checked_in_by_id is None and attendance.source == RecordSource.IMPORTED:
+        return "imported"
+    return "self_checkin"
+
+
 def export_user_data(user: User) -> dict[str, Any]:
     """Assemble a JSON-serializable export of all personal data held for ``user``.
 
@@ -586,10 +604,9 @@ def export_user_data(user: User) -> dict[str, Any]:
             "id": str(att.id),
             "event_id": str(att.registration.event_id),
             "event_title": att.registration.event.title,
-            "method": "manager_override"
-            if att.checked_in_by_id and att.checked_in_by_id != user.pk
-            else "self_checkin",
+            "method": _checkin_method(att, user),
             "checked_in_at": _iso(att.checked_in_at),
+            "time_is_assumed": att.time_is_assumed,
             "voided": att.is_voided,
             "voided_at": _iso(att.voided_at),
             "restored_at": _iso(att.restored_at),

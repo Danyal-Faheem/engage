@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -17,6 +18,7 @@ from engage.accounts.models import User
 from engage.accounts.privacy import erase_user, export_user_data
 from engage.audit.models import AuditEvent
 from engage.audit.services import record
+from engage.events.models import Attendance, Event, RecordSource, Registration
 from engage.identity.adapters.base import Profile
 from engage.identity.models import LoginProvider, ProviderAccount
 from engage.identity.services import create_imported_account, resolve_provider_user
@@ -137,6 +139,34 @@ def test_import_data_about_a_person_is_exported_and_erased(
     assert set(ImportRow.objects.values_list("pk", flat=True)) == {other.pk, same_id_elsewhere.pk}
     assert not ImportedPerson.objects.exists()
     assert not ImportedSeat.objects.exists()
+
+
+def test_the_export_does_not_call_an_imported_check_in_the_persons_own(staff: User) -> None:
+    person = User.objects.create_user(email="imp-ada@example.edu")
+    starts_at = timezone.now() - timedelta(days=9)
+    event = Event.objects.create(
+        organization=create_organization(staff, slug="imp-club", name="Import Club"),
+        title="Film night",
+        creator=staff,
+        starts_at=starts_at,
+        ends_at=starts_at + timedelta(hours=1),
+        source=RecordSource.IMPORTED,
+    )
+    attendance = Attendance.objects.create(
+        registration=Registration.objects.create(event=event, user=person),
+        source=RecordSource.IMPORTED,
+        checked_in_at=starts_at,
+        time_is_assumed=True,
+    )
+
+    def exported() -> tuple[str, bool]:
+        """Return how the export describes the only check-in."""
+        (row,) = export_user_data(person)["attendances"]
+        return row["method"], row["time_is_assumed"]
+
+    assert exported() == ("imported", True)
+    Attendance.objects.filter(pk=attendance.pk).update(checked_in_by=staff, time_is_assumed=False)
+    assert exported() == ("manager_override", False)
 
 
 def test_a_people_row_that_was_never_applied_is_erased_by_its_sign_in_id(staff: User) -> None:

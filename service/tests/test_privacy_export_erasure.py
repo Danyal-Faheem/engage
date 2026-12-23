@@ -388,6 +388,7 @@ def test_personal_data_export_endpoint_returns_complete_secret_free_payload(
     assert len(data["memberships"]) == 1
     assert len(data["registrations"]) == 1
     assert len(data["attendances"]) == 1
+    assert data["attendances"][0]["method"] == "manager_override"
     assert len(data["outbound_emails"]) == 1
     assert len(data["course_data"]["courses"]) == 1
     assert len(data["course_data"]["external_users"]) == 1
