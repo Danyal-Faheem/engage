@@ -96,7 +96,7 @@ All notable changes to Engage are listed here, in [Keep a Changelog](https://kee
 - An officer seat that ended before its term began no longer counts toward badges.
 - Campus reports show exact event counts by category, and report files include every row. Weekly rows in club reports are labelled as weeks.
 - Made-up calendar links and record links from one address share one limit, so they no longer block working ones.
-- `tutor engage import-demo-course` sets the keyset URL, so grades and Deep Linking work.
+- `tutor engage import-demo-course` sets the keyset URL, so grades and Deep Linking work. It also no longer stops when someone added an Engage component to the demo course.
 - Compose passes on retention, logging, metrics, branding and sync settings from `.env`.
 - The attendance roster says why a void or a restore failed. The event form shows its Capacity label once. The course picker shows each event's time in the event's own time zone and names the zone.
 

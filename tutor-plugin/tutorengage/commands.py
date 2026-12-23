@@ -256,7 +256,11 @@ course.start = datetime(2024, 1, 1, tzinfo=timezone.utc)
 store.update_item(course, user_id)
 store.publish(course.location, user_id)
 
-for block in store.get_items(course_key, qualifiers={{"category": "lti_consumer"}}):
+# Blocks that someone added to the demo course are in no unit after the import. They cannot be
+# published.
+for block in store.get_items(
+    course_key, qualifiers={{"category": "lti_consumer"}}, include_orphans=False
+):
     block.lti_1p3_passport_id = passport_id
     block.lti_1p3_launch_url = base_url + "/lti/launch/"
     block.lti_1p3_oidc_url = base_url + "/lti/login/"

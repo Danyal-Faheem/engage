@@ -532,20 +532,26 @@ def test_import_demo_course_sets_the_tool_keyset_before_saving_the_block(monkeyp
     # Run the Python that the CMS shell gets, with the environment the script exports.
     saved: list[tuple[str, dict[str, object]]] = []
     block = types.SimpleNamespace(location="lti-block")
+    # An import over an edited demo course leaves the added blocks behind, in no unit.
+    orphan = types.SimpleNamespace(location="added-block")
     course = types.SimpleNamespace(location="course-root")
 
     class Store:
         def get_course(self, key: object) -> object:
             return course
 
-        def get_items(self, key: object, qualifiers: dict[str, str]) -> list[object]:
+        def get_items(
+            self, key: object, qualifiers: dict[str, str], include_orphans: bool = True
+        ) -> list[object]:
             assert qualifiers == {"category": "lti_consumer"}
-            return [block]
+            return [orphan, block] if include_orphans else [block]
 
         def update_item(self, item: types.SimpleNamespace, user_id: int) -> None:
             saved.append((item.location, dict(vars(item))))
 
         def publish(self, location: str, user_id: int) -> None:
+            if location == orphan.location:
+                raise LookupError("ItemNotFoundError: its unit is not in the course")
             saved.append((f"publish {location}", {}))
 
     user_model = MagicMock()
