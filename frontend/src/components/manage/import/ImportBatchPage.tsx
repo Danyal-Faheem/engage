@@ -177,6 +177,7 @@ const Batch: React.FC<BatchProps> = ({ batch, isUpToDate }) => {
       setRefusal((last) => (last?.stage === stage ? last : null));
     }
     isOwnStep.current = false;
+    sentColumns.current = null;
     // The button or form that had the focus is gone with the old stage. Somebody who reads
     // another part of the page is left alone.
     const focused = document.activeElement;
@@ -585,7 +586,7 @@ const StageBody: React.FC<StageBodyProps> = ({
               : batch.kind === "people"
                 ? "Next, import the memberships. These people appear in clubs after that."
                 : "Go on with the next file, or check the result in the clubs."}
-            {tone === "warning" && " The other rows then change nothing."}
+            {tone === "warning" && " The rows that were imported then change nothing."}
           </Alert>
           <div className="flex flex-wrap gap-2">
             <UploadLink label="Upload the next file" variant="outline" />

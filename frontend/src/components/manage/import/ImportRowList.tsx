@@ -53,7 +53,7 @@ function notableRows({ kind, status, counts }: ImportBatch): Notable[] {
   const found: [number, ImportRowFilter, string][] = [
     [error, "error", `Show ${rowCount(error)} with an error`],
     [remarks, "remarks", `Show ${rowCount(remarks)} with a remark`],
-    [known, "unchanged", `Show ${rowCount(known)} with an account already`],
+    [known, "unchanged", `Show ${rowCount(known)} with an account`],
     [skip, "skip", `Show ${rowCount(skip)} that ${pluralize(skip, "is", "are")} skipped`],
   ];
   return found.flatMap(([amount, filter, label]) => (amount > 0 ? [{ filter, label }] : []));
@@ -82,6 +82,8 @@ export const ImportRowList: React.FC<ImportRowListProps> = ({ batch, isPartial =
   const show = (next: ImportRowFilter | null) => {
     setFilter(next);
     setPage(1);
+    // The button that was pressed goes away, and the choice says which rows show now.
+    document.getElementById(`${id}-filter`)?.focus();
   };
   const total = ROW_ACTIONS.reduce((sum, name) => sum + (batch.counts[name] ?? 0), 0);
 

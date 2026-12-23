@@ -271,6 +271,7 @@ describe("the steps of an import", () => {
     expect(screen.getByRole("button", { name: "Download errors and remarks" })).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Show 1 row with a remark" }));
     expect(screen.getByLabelText("Show")).toHaveValue("remarks");
+    expect(screen.getByLabelText("Show")).toHaveFocus();
     await userEvent.click(screen.getByRole("button", { name: "Show 3 rows with an error" }));
     expect(screen.getByLabelText("Show")).toHaveValue("error");
   });
@@ -571,6 +572,20 @@ describe("a colleague who was faster", () => {
     expect(await screen.findByText("Importing")).toBeVisible();
     expect(screen.getByText("This import changed in the meantime")).toBeVisible();
     expect(screen.getByText("The columns you chose here were not saved.")).toBeVisible();
+  });
+
+  it("says so when a colleague goes back to the columns that were sent before", async () => {
+    open({ status: "uploaded", validated_at: null, counts: {} });
+    await userEvent.click(await screen.findByRole("button", { name: "Check the rows" }));
+    expect(await screen.findByText("Checking the rows")).toBeVisible();
+    batch = makeBatch({ mapping: { ...batch.mapping } });
+    fireEvent.focus(window);
+    await userEvent.click(await screen.findByRole("button", { name: "Change the columns" }));
+
+    batch = { ...batch, status: "validating", validated_at: null };
+    fireEvent.focus(window);
+
+    expect(await screen.findByText("The columns you chose here were not saved.")).toBeVisible();
   });
 
   it("does not say so when the columns were saved and only the answers were lost", async () => {
