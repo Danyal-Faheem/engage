@@ -2941,9 +2941,10 @@ class ImportBatchSerializer(serializers.ModelSerializer):
     ``mapping`` is a suggestion until staff save it. A column that staff left out has an empty
     field, also in the suggestion for the next file of the same system. ``counts`` says what is
     expected once the rows are checked, and what happened once they are applied.
-    ``counts.written`` is how many rows the import has created or updated so far, also when it
-    failed or was cancelled after that. ``counts.remarks`` is how many rows that create or update
-    something have a remark that staff should read. Before the first check ``counts`` is empty.
+    ``counts.written`` is how many rows the import has created or updated so far, or connected to
+    an account that existed, also when it failed or was cancelled after that. ``counts.remarks``
+    is how many rows that create or update something have a remark that staff should read. Before
+    the first check ``counts`` is empty.
     """
 
     mapping = serializers.DictField(child=serializers.CharField(), read_only=True)

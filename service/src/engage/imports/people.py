@@ -49,6 +49,8 @@ _SEAT = (
 )
 # The code of the remark about every new officer. It is never beside another one.
 SEAT_WAITS = "seat_waits"
+# The code of the note about a person who had an account before a file named them.
+IN_USE = "in_use"
 # A check-in further from its event than this is probably a wrong date.
 _CLOSE_TO_EVENT = timedelta(days=1)
 
@@ -178,7 +180,7 @@ def _person_outcome(*, is_new: bool, is_known: bool) -> Outcome:
     """
     if is_new:
         return Outcome(ImportRow.Action.CREATE)
-    note = error("", "in_use", "This person has an account, and the file does not change it.")
+    note = error("", IN_USE, "This person has an account, and the file does not change it.")
     return Outcome(ImportRow.Action.UNCHANGED, notes=[] if is_known else [note])
 
 

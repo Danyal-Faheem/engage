@@ -29,7 +29,7 @@ from engage.organizations.models import Membership
 from .files import ImportFileError, Sheet, read_sheet
 from .kinds import KINDS
 from .models import ImportBatch, ImportKind, ImportRow, ImportUpload
-from .people import closed_sign_in, erased_outcome, rows_of_erased_people
+from .people import IN_USE, closed_sign_in, erased_outcome, rows_of_erased_people
 from .records import Outcome, RowCheck
 from .rows import MIDNIGHT, RowCleaner, error, errors_from, suggest_mapping
 from .services import (
@@ -421,7 +421,12 @@ def _apply_rows(batch_id: UUID, attempt: int, row_ids: Sequence[int]) -> bool:
         if any(outcome.forget for outcome in outcomes):
             written_fields += ["values", "source_id", "person_source_id"]
         ImportRow.objects.bulk_update(rows, written_fields)
-        written = sum(row.action in WRITES for row in rows)
+        # A person who has an account already is connected to it, and the memberships rely on that.
+        written = sum(
+            row.action in WRITES or any(note["code"] == IN_USE for note in row.errors)
+            for row in rows
+            if row.action != ImportRow.Action.ERROR
+        )
         if written:
             batch.counts["written"] = batch.counts.get("written", 0) + written
             batch.save(update_fields=["counts"])

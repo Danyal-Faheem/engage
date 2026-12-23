@@ -10,7 +10,7 @@ from django.core import mail
 from django.core.files.uploadedfile import SimpleUploadedFile
 
 from engage.accounts.models import User
-from engage.imports.models import ImportBatch
+from engage.imports.models import ImportBatch, ImportRow
 from engage.imports.services import apply_batch, create_batch, set_mapping
 from engage.jobs.models import Job
 from engage.jobs.services import run_pending_jobs
@@ -74,7 +74,9 @@ def run(
     batch = check(staff, kind, *rows, source=source, **binding)
     expected = batch.counts
     assert expected["written"] == 0
-    written = expected["create"] + expected["update"]
+    # An account that existed is connected to the person of the row.
+    connected = ImportRow.objects.filter(batch=batch, errors__0__code="in_use").count()
+    written = expected["create"] + expected["update"] + connected
     assert apply(staff, batch).counts == {**expected, "written": written}
     return batch
 

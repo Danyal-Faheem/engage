@@ -187,6 +187,8 @@ def test_an_account_in_use_is_not_changed(
     )
 
     assert outcome(batch) == ("unchanged", [("", "in_use")])
+    # The ID in the file belongs to the account from now on, so the import did write something.
+    assert batch.counts["written"] == 1
     assert _row(user) == before
     assert User.objects.count() == 2
     assert not AuditEvent.objects.filter(action="account.imported").exists()
