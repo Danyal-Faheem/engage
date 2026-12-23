@@ -1,0 +1,4 @@
+source_id,club_source_id,title,starts_at,ends_at,timezone,location,description,category
+event-9001,club-101,Autumn Blitz Tournament,2023-10-17 18:00,2023-10-17 21:00,America/New_York,Student Union 204,"Five rounds, five minutes each.",competition
+event-9002,club-101,Openings Workshop,2024-02-06 17:30,2024-02-06 19:00,America/New_York,Library Room 3,,workshop
+event-9003,club-102,Meet the Robots,2024-03-12T16:00:00-04:00,2024-03-12T18:00:00-04:00,,Engineering Lab B,,social

@@ -4,6 +4,7 @@ import {
   Check,
   CircleX,
   Clock,
+  History,
   Hourglass,
   ListOrdered,
   Pencil,
@@ -11,7 +12,7 @@ import {
 } from "lucide-react";
 import type React from "react";
 import { cn } from "../../lib/utils";
-import type { CampusEvent, Organization } from "../../types";
+import type { CampusEvent, Organization, RecordSource } from "../../types";
 
 /**
  * Status vocabulary. Every entry maps to a state the
@@ -21,6 +22,7 @@ import type { CampusEvent, Organization } from "../../types";
  * - `going`: `Registration.Status` registered.
  * - `waitlist`: `Registration.Status` waitlisted or offered, or a full event with a waitlist.
  * - `checked_in`: an `Attendance` record exists (`checked_in_at`).
+ * - `attendance_imported`: an `Attendance` record from another system, which Engage did not verify.
  * - `full`: derived from `capacity` and `spots_left`.
  * - `cancelled`, `draft`: `Event.Status`.
  * - `ended`: derived from `ends_at` (the events feed already has a Past tab).
@@ -32,6 +34,7 @@ export type StatusKind =
   | "going"
   | "waitlist"
   | "checked_in"
+  | "attendance_imported"
   | "full"
   | "cancelled"
   | "ended"
@@ -55,6 +58,7 @@ const STATUSES: Record<StatusKind, { label: string; tone: Tone; Icon: typeof Che
   going: { label: "You're going", tone: "info", Icon: CalendarCheck },
   waitlist: { label: "Waitlist", tone: "neutral", Icon: ListOrdered },
   checked_in: { label: "Checked in", tone: "success", Icon: Check },
+  attendance_imported: { label: "Attendance imported", tone: "neutral", Icon: History },
   full: { label: "Full", tone: "neutral", Icon: Users },
   cancelled: { label: "Cancelled", tone: "danger", Icon: CircleX },
   ended: { label: "Ended", tone: "neutral", Icon: Hourglass },
@@ -91,6 +95,16 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({ status, className, ...
     </span>
   );
 };
+
+/**
+ * Status for an attendance that was not voided.
+ *
+ * @param source - Where the attendance was recorded.
+ * @returns `checked_in`, or `attendance_imported` for one that Engage did not verify.
+ */
+export function attendanceStatusKind(source: RecordSource): StatusKind {
+  return source === "imported" ? "attendance_imported" : "checked_in";
+}
 
 /**
  * Maps a membership state from the API to a status, or null when nothing should show.

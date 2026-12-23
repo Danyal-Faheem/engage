@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection, Iterable, Sequence
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 from django.db import transaction
 from django.db.models import Exists, OuterRef, Q, QuerySet
@@ -31,6 +33,7 @@ from engage.events.models import (
     EventInterest,
     EventReview,
     EventSeries,
+    RecordSource,
     Registration,
     RegistrationAnswer,
 )
@@ -38,6 +41,16 @@ from engage.events.services import _promote_waitlist
 from engage.feedback.models import EventFeedback
 from engage.health.models import HealthCheckRun, SetupAcknowledgement
 from engage.identity.models import OAuthAttempt, ProviderAccount, SAMLAttempt
+from engage.imports.erased import keep_out, lti_key, provider_key
+from engage.imports.models import (
+    ErasedImportKey,
+    ImportBatch,
+    ImportedPerson,
+    ImportedRecord,
+    ImportedSeat,
+    ImportKind,
+    ImportRow,
+)
 from engage.integrations.models import ApiToken, WebhookEndpoint
 from engage.jobs.models import Job
 from engage.lti.models import (
@@ -82,6 +95,7 @@ TOMBSTONE_DISPLAY_NAME = "Former member"
 EXPORTED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("accounts.User", "groups"): "profile_permissions_excluded_from_personal_export",
     ("accounts.User", "user_permissions"): "profile_permissions_excluded_from_personal_export",
+    ("accounts.User", "joined_into"): "joined_accounts",
     ("accounts.ErasureRequest", "user"): "erasure_requests",
     ("accounts.ErasureRequest", "requested_by"): "acted_references.erasure_requests_initiated",
     ("admin.LogEntry", "user"): "staff_admin_log_excluded_from_personal_export",
@@ -146,11 +160,15 @@ EXPORTED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("integrations.WebhookEndpoint", "created_by"): ("acted_references.webhook_endpoints_created"),
     ("health.HealthCheckRun", "requested_by"): "acted_references.health_check_runs_requested",
     ("health.SetupAcknowledgement", "acknowledged_by"): "acted_references.setup_acknowledgements",
+    ("imports.ImportBatch", "created_by"): "acted_references.imports_created",
+    ("imports.ImportBatch", "applied_by"): "acted_references.imports_applied",
+    ("imports.ImportedSeat", "decided_by"): "acted_references.imported_seats_decided",
 }
 
 ERASED_OR_ANONYMIZED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("accounts.User", "groups"): "cleared",
     ("accounts.User", "user_permissions"): "cleared",
+    ("accounts.User", "joined_into"): "erased_with_the_other_account",
     ("accounts.ErasureRequest", "user"): "kept_tombstone_audit_trail",
     ("accounts.ErasureRequest", "requested_by"): "kept_anonymized_actor",
     # Entries about a person name the record by type and id (see engage.admin_log), so nothing in
@@ -213,6 +231,9 @@ ERASED_OR_ANONYMIZED_USER_RELATIONS: dict[tuple[str, str], str] = {
     ("integrations.WebhookEndpoint", "created_by"): "kept_anonymized_actor",
     ("health.HealthCheckRun", "requested_by"): "kept_anonymized_actor",
     ("health.SetupAcknowledgement", "acknowledged_by"): "kept_anonymized_actor_note_cleared",
+    ("imports.ImportBatch", "created_by"): "kept_anonymized_actor",
+    ("imports.ImportBatch", "applied_by"): "kept_anonymized_actor",
+    ("imports.ImportedSeat", "decided_by"): "kept_anonymized_actor",
 }
 
 # Models about a person that no relation above links to that person's account. The row is theirs
@@ -236,6 +257,16 @@ INDIRECT_PERSONAL_DATA: dict[str, tuple[str, str]] = {
     ),
     "jobs.Job": ("push_notices", "push_notices_deleted_other_jobs_name_ids_only"),
     "notifications.ReminderDispatch": ("reminder_dispatches", "deleted"),
+    # The file can name many people, so an erasure cannot take one person out of it.
+    "imports.ImportUpload": ("imported_data.rows", "file_purged_within_7_days"),
+    "imports.ImportRow": ("imported_data.rows", "deleted"),
+    "imports.ImportedPerson": ("imported_data.people", "deleted"),
+    "imports.ImportedSeat": ("imported_data.officer_seats", "deleted"),
+    # Written by the erasure itself. The hash says nothing to anyone without the server's secret.
+    "imports.ErasedImportKey": (
+        "imported_data.erased_before",
+        "keyed_hash_kept_to_refuse_later_imports",
+    ),
 }
 
 # Every email address column, and what erasure does with a value equal to the person's address.
@@ -248,6 +279,11 @@ ERASED_EMAIL_FIELDS: dict[tuple[str, str], str] = {
     ("organizations.Organization", "contact_email"): "cleared",
     ("organizations.OrganizationApplication", "advisor_email"): "cleared_with_advisor_name",
 }
+
+
+# Accounts that one run of a purge erases. Each takes about a tenth of a second, and the worker
+# does nothing else in that time. The next run takes the rest.
+ACCOUNTS_PER_RUN = 500
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -297,6 +333,93 @@ def _saml_attempt_filter(user: User, pending_ids: list[Any]) -> Q | None:
     return query if has_clause else None
 
 
+def _imported_people_for(user: User) -> QuerySet[ImportedPerson]:
+    """Return the people an import mapped to one of the user's sign-in identities."""
+    query = Q(pk__in=[])
+    for provider_id, subject in ProviderAccount.objects.filter(user=user).values_list(
+        "provider_id", "external_user_id"
+    ):
+        query |= Q(login_provider_id=provider_id, subject=subject)
+    for registration_id, subject in LTIIdentity.objects.filter(user=user).values_list(
+        "registration_id", "subject"
+    ):
+        query |= Q(lti_registration_id=registration_id, subject=subject)
+    return ImportedPerson.objects.filter(query)
+
+
+def _erased_import_keys_for(user: User) -> list[str]:
+    """Return the keys that the user's sign-in identities have on the list of erased people."""
+    accounts = ProviderAccount.objects.filter(user=user)
+    identities = LTIIdentity.objects.filter(user=user)
+    return [
+        *(provider_key(*pair) for pair in accounts.values_list("provider", "external_user_id")),
+        *(lti_key(*pair) for pair in identities.values_list("registration__issuer", "subject")),
+    ]
+
+
+def _import_rows_for(user: User) -> QuerySet[ImportRow]:
+    """Return the review rows about the user, from every kind of import file.
+
+    A people file names a person by their sign-in identity and gives them a source id. The other
+    files use only that source id. It is the user's when an import mapped it to them, or when only
+    their own row in a people file has it. Two people rows can have one source id by mistake. Then
+    nobody can tell who a row of the other files is about, and it is left out.
+    """
+    identities = Q(pk__in=[])
+    for provider_id, subject in ProviderAccount.objects.filter(user=user).values_list(
+        "provider_id", "external_user_id"
+    ):
+        identities |= Q(batch__login_provider_id=provider_id, values__subject=subject)
+    for registration_id, subject in LTIIdentity.objects.filter(user=user).values_list(
+        "registration_id", "subject"
+    ):
+        identities |= Q(batch__lti_registration_id=registration_id, values__subject=subject)
+    people_rows = ImportRow.objects.filter(identities, batch__kind=ImportKind.PEOPLE)
+    own = list(people_rows.values_list("pk", flat=True))
+    source_ids = set(_imported_people_for(user).values_list("source_key", "source_id"))
+    named = people_rows.exclude(person_source_id="").exclude(action=ImportRow.Action.ERROR)
+    for source_key, source_id in set(
+        named.values_list("batch__source_key", "person_source_id")
+    ).difference(source_ids):
+        claimed = (
+            ImportedPerson.objects.filter(source_key=source_key, source_id=source_id).exists()
+            or ImportRow.objects.filter(
+                batch__kind=ImportKind.PEOPLE,
+                batch__source_key=source_key,
+                person_source_id=source_id,
+            )
+            .exclude(pk__in=own)
+            .exists()
+        )
+        if not claimed:
+            source_ids.add((source_key, source_id))
+    query = Q(pk__in=own)
+    for source_key, source_id in source_ids:
+        query |= Q(batch__source_key=source_key, person_source_id=source_id) & ~Q(
+            batch__kind=ImportKind.PEOPLE
+        )
+    return ImportRow.objects.filter(query)
+
+
+def _forget_imported_contact(email: str) -> None:
+    """Take a person's address out of the imported club data, so a later import cannot restore it.
+
+    The value becomes null, which an import reads as "never write this field". An empty value would
+    equal the club's own, and the next file would put the address back.
+
+    Args:
+        email: The address of the account being erased.
+    """
+    for imported in ImportedRecord.objects.select_for_update().filter(
+        imported_values__contact_email__iexact=email
+    ):
+        imported.imported_values["contact_email"] = None
+        imported.save(update_fields=["imported_values", "updated_at"])
+    for row in ImportRow.objects.select_for_update().filter(values__contact_email__iexact=email):
+        row.values["contact_email"] = None
+        row.save(update_fields=["values"])
+
+
 def _push_jobs_for(user: User) -> QuerySet[Job]:
     """Return the queued and finished jobs that push a notice to one of the user's devices.
 
@@ -306,8 +429,39 @@ def _push_jobs_for(user: User) -> QuerySet[Job]:
     return Job.objects.filter(kind=PUSH_SEND_JOB, payload__user_id=str(user.pk))
 
 
+def _joined_accounts() -> QuerySet[User]:
+    """Return the accounts that were joined to another one and are closed since.
+
+    One that staff opened again can have a user of its own, so it no longer counts as part of the
+    other account.
+    """
+    return User.objects.filter(
+        joined_into__isnull=False, is_active=False, deleted_at__isnull=True
+    ).order_by("pk")
+
+
+def _checkin_method(attendance: Attendance, own_accounts: Collection[UUID]) -> str:
+    """Name how a check-in was recorded, for the personal data export.
+
+    Args:
+        attendance: The check-in.
+        own_accounts: The account of the person who asked for the export, and those joined to it.
+
+    Returns:
+        ``manager_override``, ``imported`` or ``self_checkin``.
+    """
+    checked_in_by = attendance.checked_in_by_id
+    if checked_in_by is not None and checked_in_by not in own_accounts:
+        return "manager_override"
+    if checked_in_by is None and attendance.source == RecordSource.IMPORTED:
+        return "imported"
+    return "self_checkin"
+
+
 def export_user_data(user: User) -> dict[str, Any]:
     """Assemble a JSON-serializable export of all personal data held for ``user``.
+
+    The accounts that were joined into this one have the same sections, under ``joined_accounts``.
 
     Secrets, password hashes, token hashes, session digests, and ``ip_hash`` values are
     strictly excluded.
@@ -446,15 +600,15 @@ def export_user_data(user: User) -> dict[str, Any]:
         .order_by("registration__registered_at", "question__sort", "id")
     ]
 
+    own_accounts = {user.pk, *User.objects.filter(joined_into=user).values_list("pk", flat=True)}
     attendances = [
         {
             "id": str(att.id),
             "event_id": str(att.registration.event_id),
             "event_title": att.registration.event.title,
-            "method": "manager_override"
-            if att.checked_in_by_id and att.checked_in_by_id != user.pk
-            else "self_checkin",
+            "method": _checkin_method(att, own_accounts),
             "checked_in_at": _iso(att.checked_in_at),
+            "time_is_assumed": att.time_is_assumed,
             "voided": att.is_voided,
             "voided_at": _iso(att.voided_at),
             "restored_at": _iso(att.restored_at),
@@ -798,7 +952,68 @@ def export_user_data(user: User) -> dict[str, Any]:
         for req in ErasureRequest.objects.filter(user=user).order_by("requested_at", "id")
     ]
 
+    imported_data = {
+        "people": [
+            {
+                "source": person.source_key,
+                "source_id": person.source_id,
+                "subject": person.subject,
+                "last_imported_at": _iso(person.last_imported_at),
+            }
+            for person in _imported_people_for(user).order_by("source_key", "source_id")
+        ],
+        "rows": [
+            {
+                "source": row.batch.source_label,
+                "kind": row.batch.kind,
+                "uploaded_at": _iso(row.batch.created_at),
+                "values": row.values,
+                "result": row.action,
+            }
+            for row in _import_rows_for(user)
+            .select_related("batch")
+            .order_by("batch__created_at", "row_number")
+        ],
+        "officer_seats": [
+            {
+                "organization_slug": seat.membership.organization.slug,
+                "officer_title": seat.officer_title,
+                "ends_on": seat.ends_on.isoformat() if seat.ends_on else None,
+                "outcome": seat.outcome,
+                "decided_at": _iso(seat.decided_at),
+            }
+            for seat in ImportedSeat.objects.filter(membership__user=user)
+            .select_related("membership__organization")
+            .order_by("id")
+        ],
+        # Only someone who signed in again after an erasure has any.
+        "erased_before": [
+            _iso(key.created_at)
+            for key in ErasedImportKey.objects.filter(
+                key_hash__in=_erased_import_keys_for(user)
+            ).order_by("created_at")
+        ],
+    }
+
     acted_references = {
+        "imports_created": [
+            str(pk)
+            for pk in ImportBatch.objects.filter(created_by=user)
+            .order_by("created_at", "id")
+            .values_list("id", flat=True)
+        ],
+        "imports_applied": [
+            str(pk)
+            for pk in ImportBatch.objects.filter(applied_by=user)
+            .order_by("created_at", "id")
+            .values_list("id", flat=True)
+        ],
+        "imported_seats_decided": [
+            str(pk)
+            for pk in ImportedSeat.objects.filter(decided_by=user)
+            .order_by("id")
+            .values_list("id", flat=True)
+        ],
         "badge_classes_created": [
             str(pk)
             for pk in BadgeClass.objects.filter(created_by=user)
@@ -1063,6 +1278,7 @@ def export_user_data(user: User) -> dict[str, Any]:
             "email": None if is_deleted else user.email,
             "display_name": TOMBSTONE_DISPLAY_NAME if is_deleted else user.display_name,
             "date_joined": _iso(user.date_joined),
+            "unclaimed_since": _iso(user.unclaimed_since),
             "deleted_at": _iso(user.deleted_at),
             "share_course_signals": user.share_course_signals,
             "is_active": user.is_active,
@@ -1093,6 +1309,7 @@ def export_user_data(user: User) -> dict[str, Any]:
         "record_shares": record_shares,
         "officer_term_records": officer_term_records,
         "badge_awards": badge_awards,
+        "imported_data": imported_data,
         "launch_grants": launch_grants,
         "deep_link_sessions": deep_link_sessions,
         "ags_score_jobs": ags_score_jobs,
@@ -1103,28 +1320,56 @@ def export_user_data(user: User) -> dict[str, Any]:
         "audit_events": audit_events,
         "erasure_requests": erasure_requests,
         "acted_references": acted_references,
+        "joined_accounts": [
+            export_user_data(account) for account in _joined_accounts().filter(joined_into=user)
+        ],
     }
 
 
-def _lock_erasure_scope(user: User, *, now: datetime) -> None:
-    """Lock the Event and Organization rows that an erasure of ``user`` changes.
+def _lock_person(user: User) -> tuple[User, list[User]]:
+    """Lock an account and the accounts that were joined into it, in primary-key order.
 
-    The caller holds the User row and must take this before any Membership or Registration row.
+    A join locks two accounts in that order as well. One that ends between the read and the lock
+    adds an account that can come first, so the locks are let go and taken again.
+
+    Args:
+        user: The account.
+
+    Returns:
+        The locked account, and the locked accounts that were joined into it.
+    """
+    joined = _joined_accounts().filter(joined_into=user)
+    wanted = {user.pk, *joined.values_list("pk", flat=True)}
+    while True:
+        with transaction.atomic():
+            rows = User.objects.select_for_update(no_key=True).filter(pk__in=wanted).order_by("pk")
+            locked = {row.pk: row for row in rows}
+            now_joined = list(joined.values_list("pk", flat=True))
+            if wanted.issuperset(now_joined):
+                return locked[user.pk], [locked[pk] for pk in now_joined]
+            transaction.set_rollback(True)
+        wanted.update(now_joined)
+
+
+def _lock_erasure_scope(users: Sequence[User], *, now: datetime) -> None:
+    """Lock the Event and Organization rows that an erasure of some accounts changes.
+
+    The caller holds the User rows and must take this before any Membership or Registration row.
     Event rows come first, then Organization rows, each set in primary-key order. Event services
     lock an event together with its organization, so an erasure that locked a club before the
     events could wait on a registration that holds the event while that registration waits on the
     club. The sets are read before they are locked, so rows created after the read are not covered.
-    The clubs are those of the user's open memberships, and any that show the user's email address
+    The clubs are those of the users' open memberships, and any that show a user's email address
     as their contact.
 
     Args:
-        user: The locked User being erased.
+        users: The locked accounts being erased, all of one person.
         now: Erasure timestamp; events starting after it are treated as future. Pass the same
             value the erasure uses for its scans, so the lock set and the scans agree.
     """
     event_ids = list(
         Registration.objects.filter(
-            user=user,
+            user__in=users,
             status__in=(Registration.Status.REGISTERED, *Registration.WAITING_STATUSES),
             event__starts_at__gt=now,
         )
@@ -1136,7 +1381,7 @@ def _lock_erasure_scope(user: User, *, now: datetime) -> None:
         list(Event.objects.select_for_update().filter(pk__in=event_ids).order_by("pk"))
     org_ids = list(
         Membership.objects.filter(
-            user=user,
+            user__in=users,
             state__in=[Membership.State.ACTIVE, Membership.State.PENDING],
         )
         .order_by()
@@ -1144,8 +1389,9 @@ def _lock_erasure_scope(user: User, *, now: datetime) -> None:
         .distinct()
     )
     clubs = Q(pk__in=org_ids)
-    if user.email:
-        clubs |= Q(contact_email__iexact=user.email)
+    for user in users:
+        if user.email:
+            clubs |= Q(contact_email__iexact=user.email)
     list(Organization.objects.select_for_update().filter(clubs).order_by("pk"))
 
 
@@ -1307,6 +1553,7 @@ def _tombstone_locked_user(
     requested_by: User | None,
     reason: str,
     now: datetime,
+    block_reimport: bool = True,
 ) -> ErasureRequest:
     """Tombstone a live account whose User row and erasure scope the caller has locked.
 
@@ -1319,6 +1566,7 @@ def _tombstone_locked_user(
         requested_by: Acting User initiating the erasure, or None for CLI.
         reason: Short reason string, already trimmed, stored on the ErasureRequest and AuditEvent.
         now: Erasure timestamp shared with the scope lock.
+        block_reimport: Whether later import files must leave the person out.
 
     Returns:
         Completed ErasureRequest instance.
@@ -1393,6 +1641,14 @@ def _tombstone_locked_user(
     LaunchGrant.objects.filter(user=locked).delete()
     DeepLinkSession.objects.filter(user=locked).delete()
     AgsScoreJob.objects.filter(user=locked).delete()
+    # The identities say which imported rows are about this person, so the rows go first.
+    _import_rows_for(locked).delete()
+    _imported_people_for(locked).delete()
+    ImportedSeat.objects.filter(membership__user=locked).delete()
+    if locked.email:
+        _forget_imported_contact(locked.email)
+    if block_reimport:
+        keep_out(_erased_import_keys_for(locked))
     LTIIdentity.objects.filter(user=locked).delete()
     ProviderAccount.objects.filter(user=locked).delete()
     CalendarFeedToken.objects.filter(user=locked).delete()
@@ -1429,6 +1685,7 @@ def _tombstone_locked_user(
     locked.is_superuser = False
     locked.share_course_signals = False
     locked.last_login = None
+    locked.unclaimed_since = None
     locked.deleted_at = now
     locked.set_unusable_password()
     locked.save()
@@ -1458,11 +1715,15 @@ def erase_user(
     *,
     requested_by: User | None = None,
     reason: str = "",
+    block_reimport: bool = True,
 ) -> ErasureRequest:
     """Anonymize a user into an inactive tombstone and remove linked auth/transient PII.
 
-    Locks are taken in one order: the User row (without key, so foreign-key checks from event
-    writers do not wait on it), then the Events of future registrations, then the clubs of open
+    The accounts that were joined into this one are erased with it, because the person's name and
+    whatever a join does not move are still there.
+
+    Locks are taken in one order: the User rows (without key, so foreign-key checks from event
+    writers do not wait on them), then the Events of future registrations, then the clubs of open
     memberships and those that show the user's address as their contact, then the membership and
     registration rows. The scope is read and locked once, at the timestamp the erasure uses, so
     the cancel and membership scans cover exactly the rows that were locked.
@@ -1475,7 +1736,8 @@ def erase_user(
     ``"Former member"``. No email is queued to the user. A club contact address or application
     advisor equal to the user's email address is cleared.
     External identities (``ProviderAccount``, ``LTIIdentity``) are deleted so any future SSO or
-    LTI login creates a fresh account instead of reviving the tombstone.
+    LTI login creates a fresh account instead of reviving the tombstone. A keyed hash of each one
+    stays, so a later import file cannot bring the person back.
 
     An account that is already erased returns its completed ErasureRequest and changes nothing.
 
@@ -1483,23 +1745,32 @@ def erase_user(
         user: Target User instance to erase.
         requested_by: Acting User initiating the erasure, or None for CLI.
         reason: Short reason string stored on the ErasureRequest and AuditEvent.
+        block_reimport: Whether later import files must leave the person out. False when nobody
+            asked for the erasure.
 
     Returns:
         Completed ErasureRequest instance.
     """
     clean_reason = reason.strip()[:255]
     with transaction.atomic():
-        locked = User.objects.select_for_update(no_key=True).get(pk=user.pk)
+        locked, joined = _lock_person(user)
         if locked.deleted_at is not None:
             erasure_req = _existing_erasure_record(
                 locked, requested_by=requested_by, reason=clean_reason
             )
         else:
             now = timezone.now()
-            _lock_erasure_scope(locked, now=now)
-            erasure_req = _tombstone_locked_user(
-                locked, requested_by=requested_by, reason=clean_reason, now=now
-            )
+            _lock_erasure_scope([locked, *joined], now=now)
+            erasure_req, *_ = [
+                _tombstone_locked_user(
+                    account,
+                    requested_by=requested_by,
+                    reason=clean_reason,
+                    now=now,
+                    block_reimport=block_reimport,
+                )
+                for account in (locked, *joined)
+            ]
 
     # Existing sessions of the erased user stop authenticating without a table scan: is_active is
     # False, and the unusable password changes the session auth hash. Expired rows are removed by
@@ -1511,7 +1782,7 @@ def erase_user(
 def erase_own_account(user: User) -> ErasureRequest:
     """Erase the signed-in user's own account, unless they are a club's only officer.
 
-    One transaction takes the User row, then the Event and Organization locks for the erasure
+    One transaction takes the User rows, then the Event and Organization locks for the erasure
     scope, then the officer check, then the tombstone. The scope and the timestamp are computed
     once, so the scan that ends memberships and cancels seats matches the rows that were locked.
     The order matches erase_user.
@@ -1526,16 +1797,59 @@ def erase_own_account(user: User) -> ErasureRequest:
         ValidationError: If the user is the only live active officer of an active organization.
     """
     with transaction.atomic():
-        locked = User.objects.select_for_update(no_key=True).get(pk=user.pk)
+        locked, joined = _lock_person(user)
         if locked.deleted_at is not None:
             erasure_req = _existing_erasure_record(locked, requested_by=user, reason="self_service")
         else:
             now = timezone.now()
-            _lock_erasure_scope(locked, now=now)
+            _lock_erasure_scope([locked, *joined], now=now)
             ensure_can_erase_account(locked)
-            erasure_req = _tombstone_locked_user(
-                locked, requested_by=user, reason="self_service", now=now
-            )
+            erasure_req, *_ = [
+                _tombstone_locked_user(account, requested_by=user, reason="self_service", now=now)
+                for account in (locked, *joined)
+            ]
 
     user.refresh_from_db()
     return erasure_req
+
+
+def accounts_still_joined(erased: Iterable[UUID]) -> list[UUID]:
+    """Find the accounts that erased ones were joined to and that are not erased.
+
+    An erasure of the account that a person uses covers the older ones, but not the other way round.
+
+    Args:
+        erased: Primary keys of accounts that were erased.
+
+    Returns:
+        Primary keys of the other accounts of the same people.
+    """
+    others = User.objects.filter(joined_accounts__in=list(erased), deleted_at__isnull=True)
+    return list(others.order_by("pk").values_list("pk", flat=True).distinct())
+
+
+def purge_joined_accounts(*, dry_run: bool = False) -> int:
+    """Erase accounts that were joined into an account that is erased.
+
+    An erasure takes the joined accounts with it. Releases before v0.4.0 did not know them, so they
+    are left behind for a person who was erased then.
+
+    Args:
+        dry_run: When True, only count what would be erased.
+
+    Returns:
+        The number of accounts.
+    """
+    left_behind = _joined_accounts().filter(joined_into__deleted_at__isnull=False)
+    if dry_run:
+        return left_behind.count()
+    erased = 0
+    for pk in list(left_behind.values_list("pk", flat=True)[:ACCOUNTS_PER_RUN]):
+        with transaction.atomic():
+            # Since the list was made, staff can have opened the account again.
+            rows = left_behind.select_for_update(no_key=True, of=("self",))
+            account = rows.filter(pk=pk).first()
+            if account is not None:
+                erase_user(account, reason="joined_account_erased")
+                erased += 1
+    return erased

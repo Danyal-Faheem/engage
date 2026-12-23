@@ -9,7 +9,7 @@ import unicodedata
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any, TypedDict
 
 from django.conf import settings
@@ -29,13 +29,16 @@ from django.db.models import (
     When,
 )
 from django.utils import timezone
+from django.utils.text import slugify
 
 from engage.accounts.models import User
 from engage.accounts.services import lock_user_for_write
+from engage.audit.models import AuditEvent
 from engage.audit.services import record
 from engage.badges.services import BadgeRecordItem, badge_record_items
 from engage.connectors.models import Course, CourseGroup, Enrollment, Program, SiteGroup
-from engage.events.models import Attendance, Event
+from engage.events.models import Attendance, Event, RecordSource
+from engage.imports.models import ImportedRecord, ImportedSeat
 from engage.integrations.models import WebhookEventType
 from engage.integrations.services import emit_webhook_event
 from engage.jobs.services import enqueue
@@ -60,6 +63,7 @@ from .models import (
     CLUB_LINK_LIMIT,
     CLUB_LINK_URL_MAX_LENGTH,
     CLUB_REVIEW_COMMENT_MAX_LENGTH,
+    STILL_IMPORTED,
     Announcement,
     ApplicationFounder,
     ContextOrganization,
@@ -120,13 +124,14 @@ def _live_active_officers(organization: Organization) -> QuerySet[Membership]:
     """Return an organization's active officer memberships held by live accounts.
 
     An erased or deactivated account can keep an ACTIVE officer row until the membership is
-    ended, so every officer quorum check must exclude it.
+    ended, so every officer quorum check must exclude it. An imported officer who has never
+    signed in runs nothing yet, so a club with only such officers counts as one without officers.
 
     Args:
         organization: Organization whose officers are counted.
 
     Returns:
-        QuerySet of active officer memberships whose user is active and not erased.
+        QuerySet of active officer memberships whose user is active, not erased and has signed in.
     """
     return Membership.objects.filter(
         organization=organization,
@@ -134,7 +139,24 @@ def _live_active_officers(organization: Organization) -> QuerySet[Membership]:
         state=Membership.State.ACTIVE,
         user__is_active=True,
         user__deleted_at__isnull=True,
+        user__unclaimed_since__isnull=True,
     )
+
+
+def _name_clubs(names: Iterable[str]) -> str:
+    """List club names in a notice, cut off after 20.
+
+    Args:
+        names: The club names, in any order.
+
+    Returns:
+        The sorted names, such as ``"Art, Chess and 4 more"``.
+    """
+    ordered = sorted(names)
+    listed = ", ".join(ordered[:20])
+    if len(ordered) > 20:
+        listed = f"{listed} and {len(ordered) - 20} more"
+    return listed
 
 
 def _active_officer(user: User | AnonymousUser | object, organization: Organization) -> bool:
@@ -708,6 +730,64 @@ def update_organization(actor: User, organization: Organization, **changes: Any)
     return locked
 
 
+def slug_for_club_name(name: str) -> str:
+    """Make a web address from a club's name.
+
+    Args:
+        name: The club name.
+
+    Returns:
+        The slug, or an empty string for a name with no Latin letters or digits.
+    """
+    limit = Organization._meta.get_field("slug").max_length
+    return slugify(name)[:limit].strip("-")
+
+
+@transaction.atomic
+def import_organization(
+    actor: User, organization: Organization | None, fields: Mapping[str, str]
+) -> Organization:
+    """Create a club from another system, or write new values to one imported before.
+
+    No one is told. The rules for names and web addresses are those of a club application.
+
+    Args:
+        actor: Campus staff member who runs the import.
+        organization: The club to change, or None to create one.
+        fields: The values to write. A new club needs ``name``, and gets the default for each
+            field that is not here and a web address made from its name.
+
+    Returns:
+        The saved club.
+
+    Raises:
+        PermissionDenied: If the actor is not campus staff.
+        ValidationError: If a value is refused, or the name or web address is taken.
+    """
+    if not _is_staff(actor):
+        raise PermissionDenied("Only campus staff can import clubs.")
+    changes = dict(fields)
+    status = changes.pop("status", None)
+    if organization is None:
+        slug = changes.pop("slug", "") or slug_for_club_name(changes["name"])
+        if not slug:
+            raise ValidationError({"slug": "Give this club a web address, such as chess-club."})
+        _require_unique_name(changes["name"], slug, exclude_pk=None)
+        club = create_organization(actor, slug=slug, **changes)
+    else:
+        if changes.keys() & {"name", "slug"}:
+            _require_unique_name(
+                changes.get("name", organization.name),
+                changes.get("slug", organization.slug),
+                exclude_pk=organization.pk,
+            )
+        club = update_organization(actor, organization, **changes)
+    if status is not None and status != club.status:
+        club.status = status
+        club.save(update_fields=("status", "updated_at"))
+    return club
+
+
 @transaction.atomic
 def archive_organization(actor: User, organization: Organization) -> Organization:
     """Archive an organization to deactivate all its public operations.
@@ -939,6 +1019,340 @@ def reconcile_space_memberships(
         )
 
     return changes
+
+
+class MembershipConflictError(Exception):
+    """Raised when two accounts that are being joined have memberships that cannot be merged."""
+
+
+@dataclass(frozen=True)
+class _MergedMembership:
+    """What becomes of two memberships in one organization when their accounts are joined."""
+
+    # The row that decides: its state, origin and dates are kept.
+    source: Membership
+    state: str
+    # The row whose officer seat is kept. None makes the person an ordinary member.
+    seat: Membership | None
+
+
+def _leaves(row: Membership) -> QuerySet[AuditEvent]:
+    """Return the audit entries of the times a member left. A withdrawn request is not one.
+
+    Args:
+        row: The membership.
+
+    Returns:
+        The entries that are not deleted yet.
+    """
+    return AuditEvent.objects.filter(
+        action="membership.left",
+        object_type="organizations.membership",
+        object_id=str(row.pk),
+        changes__state=[Membership.State.ACTIVE, Membership.State.LEFT],
+    )
+
+
+def _was_member(row: Membership) -> bool:
+    """Check whether the person of an inactive membership was ever in the club.
+
+    Args:
+        row: A membership that ended.
+
+    Returns:
+        False for a request that was withdrawn. The join date alone cannot say it: a new request
+        clears the date, and early releases did not store one for an open club.
+    """
+    return row.decision_at is not None or _leaves(row).exists()
+
+
+def _inactive_rank(row: Membership) -> int:
+    """Rank an inactive club membership by how much would be lost without it, the most first.
+
+    Args:
+        row: A membership that is not active.
+
+    Returns:
+        A lower number for a row to keep.
+    """
+    if row.state == Membership.State.PENDING:
+        # Officers would never see the request.
+        return 0
+    if row.state == Membership.State.DECLINED:
+        return 3
+    if not _was_member(row):
+        return 4
+    return 2 if row.is_imported_history else 1
+
+
+def _merge_club_memberships(
+    own: Membership, other: Membership, *, left_by_choice: set[uuid.UUID]
+) -> _MergedMembership | None:
+    """Decide what two memberships in one club become.
+
+    Only an import explains why both accounts are in the club, so one of the rows must be
+    imported. The origin alone cannot say which row is the real one, because someone who leaves or
+    joins again keeps it. So what a person did wins, and a file never removes anybody.
+
+    Args:
+        own: The row of the account that stays.
+        other: The row of the account that goes.
+        left_by_choice: Primary keys of the rows whose person left at some time.
+
+    Returns:
+        The result, or None when the accounts must not be joined.
+    """
+    imported = Membership.Origin.IMPORTED
+    if imported not in (own.origin, other.origin):
+        return None
+    for row in (own, other):
+        if row.state == Membership.State.REMOVED:
+            return _MergedMembership(row, row.state, None)
+    for row, rival in ((own, other), (other, own)):
+        # The file can say "left" too, and that says nothing about today. Neither does a request
+        # that was withdrawn.
+        left = (
+            row.state == Membership.State.LEFT
+            and (row.origin != imported or row.pk in left_by_choice)
+            and _was_member(row)
+        )
+        # Somebody who joined again in Engage is a member, whatever happened to the other row.
+        only_listed = rival.is_imported_history and rival.is_active and not rival.is_officer
+        if (left or row.state == Membership.State.DECLINED) and only_listed:
+            return _MergedMembership(row, row.state, None)
+    active = [row for row in (own, other) if row.is_active]
+    if active:
+        # A real membership must not turn into history.
+        source = next((row for row in active if not row.is_imported_history), active[0])
+        seat = next((row for row in active if row.is_officer), None)
+        return _MergedMembership(source, source.state, seat)
+    # Of two past members, the one who left in Engage has the later and exact day.
+    source = min(own, other, key=lambda row: (_inactive_rank(row), row.pk not in left_by_choice))
+    return _MergedMembership(source, source.state, None)
+
+
+def _merge_space_memberships(
+    own: Membership, other: Membership, *, left_by_choice: set[uuid.UUID]
+) -> _MergedMembership | None:
+    """Decide what two memberships in one course space become. The first rule that fits wins.
+
+    A roster sync moves the roster row from the launch-only account to the account that signs in,
+    and leaves a removed row behind. A sync also turns a chosen leave into a removal. So the state
+    alone does not say what a person decided.
+
+    Args:
+        own: The row of the account that stays.
+        other: The row of the account that goes.
+        left_by_choice: Primary keys of the rows whose person left and was not restored since.
+
+    Returns:
+        The result, or None when the accounts must not be joined.
+    """
+    rows = (own, other)
+    state = Membership.State
+    if any(row.state in (state.PENDING, state.DECLINED) for row in rows):
+        return None
+    for row in rows:
+        by_a_person = row.origin == Membership.Origin.MANUAL or row.removed_by_id is not None
+        if row.state == state.REMOVED and by_a_person:
+            return _MergedMembership(row, state.REMOVED, None)
+    for row in rows:
+        if row.state == state.LEFT or row.pk in left_by_choice:
+            return _MergedMembership(row, state.LEFT, None)
+    for row in rows:
+        if row.is_active and row.origin == Membership.Origin.MANUAL:
+            return _MergedMembership(row, state.ACTIVE, row if row.is_officer else None)
+    for row in rows:
+        if row.is_active:
+            # The roster says who teaches. The launch-only account's role is not taken over.
+            return _MergedMembership(row, state.ACTIVE, own if own.is_officer else None)
+    return _MergedMembership(own, state.REMOVED, None)
+
+
+def _left_by_choice(rows: Iterable[Membership]) -> set[uuid.UUID]:
+    """Return the memberships whose person left and has not been restored since.
+
+    Args:
+        rows: The memberships to check.
+
+    Returns:
+        Their primary keys, whatever state a sync has put the rows in afterwards.
+    """
+    left: set[uuid.UUID] = set()
+    for row in rows:
+        if row.state == Membership.State.LEFT and row.role_changed_by_id == row.user_id:
+            # The row says it as well, also when the audit entry is deleted after its time.
+            left.add(row.pk)
+            continue
+        leaves = _leaves(row)
+        if row.restored_at is not None:
+            leaves = leaves.filter(at__gt=row.restored_at)
+        if leaves.exists():
+            left.add(row.pk)
+    return left
+
+
+# Copied together, so that a row never says it was imported with the dates of another one.
+_MEMBERSHIP_SOURCE_FIELDS = (
+    "origin",
+    "decision_by_id",
+    "decision_at",
+    "removed_by_id",
+    "removed_at",
+    "restored_by_id",
+    "restored_at",
+    "created_at",
+)
+_MEMBERSHIP_SEAT_FIELDS = (
+    "role",
+    "officer_title",
+    "position_id",
+    "term_id",
+    "starts_on",
+    "ends_on",
+    "role_changed_by_id",
+    "role_changed_at",
+)
+
+
+def _apply_membership_merge(own: Membership, other: Membership, result: _MergedMembership) -> None:
+    """Write the result to the row that stays and delete the other one.
+
+    Args:
+        own: The locked row of the account that stays.
+        other: The locked row of the account that goes.
+        result: What the two rows become.
+    """
+    old_state = own.state
+    # A seat that ends here goes on the record of the account that stays.
+    if own.is_officer and result.seat is not own:
+        clear_officer_seat(own)
+    if other.is_officer and result.seat is not other:
+        other.user = own.user
+        clear_officer_seat(other)
+    if result.source is other:
+        for field in _MEMBERSHIP_SOURCE_FIELDS:
+            setattr(own, field, getattr(other, field))
+    if result.seat is None:
+        own.role = Membership.Role.MEMBER
+        # This also says whether the person left by choice.
+        own.role_changed_by_id = result.source.role_changed_by_id
+        own.role_changed_at = result.source.role_changed_at
+    elif result.seat is other:
+        for field in _MEMBERSHIP_SEAT_FIELDS:
+            setattr(own, field, getattr(other, field))
+    own.state = result.state
+
+    # A seat from a file that waits for staff must not be lost with the row it belongs to.
+    seats = {
+        seat.membership_id: seat
+        for seat in ImportedSeat.objects.select_for_update().filter(membership__in=(own, other))
+    }
+    mine, theirs = seats.get(own.pk), seats.get(other.pk)
+    pending = ImportedSeat.Outcome.PENDING
+    if theirs is not None:
+        if mine is not None and mine.outcome != pending and theirs.outcome == pending:
+            mine.delete()
+            mine = None
+        if mine is None:
+            theirs.membership = own
+            theirs.save(update_fields=["membership"])
+
+    other_id = other.pk
+    # The save below sets the one of ``own``, which can be the source.
+    changed_at = result.source.updated_at
+    other.delete()
+    own.save()
+    if own.state != Membership.State.ACTIVE:
+        # Badges read the last change of such a row as the day the person left.
+        Membership.objects.filter(pk=own.pk).update(updated_at=changed_at)
+    record(
+        "membership.merged",
+        own,
+        actor=own.user,
+        organization=own.organization,
+        changes={
+            "user_id": own.user_id,
+            "membership_id": own.pk,
+            "merged_membership_id": other_id,
+            "state": [old_state, own.state],
+            "role": own.role,
+        },
+    )
+
+
+def join_memberships(
+    user: User, joined: User, *, roster_rows_differ: bool, share_an_event: bool
+) -> list[uuid.UUID]:
+    """Give every membership of a launch-only account to the account it is joined to.
+
+    The caller holds both User rows, the connectors of the launch and the events that both accounts
+    are registered for. Every organization of the joined account is locked, not only the shared
+    ones, because a sync of another connector can add the other account to one of them without a
+    User lock. Nothing is written before every pair has been checked.
+
+    Args:
+        user: The account that stays.
+        joined: The account that goes.
+        roster_rows_differ: Whether one connector lists the two accounts as two people. Then they
+            share no organization by accident, and are never joined.
+        share_an_event: Whether both accounts are registered for one event. In a course space that
+            also means two people.
+
+    Returns:
+        Primary keys of the organizations in which two memberships became one.
+
+    Raises:
+        MembershipConflictError: If both accounts have a membership in one organization and the two
+            cannot be merged.
+    """
+    # No key lock: a seat change that holds a registration names the club when it commits, and the
+    # registrations are locked after this. Everyone who adds a member takes a lock that waits here.
+    organizations = {
+        organization.pk: organization
+        for organization in Organization.objects.select_for_update(no_key=True)
+        .filter(
+            pk__in=list(
+                Membership.objects.filter(user=joined).values_list("organization_id", flat=True)
+            )
+        )
+        .order_by("pk")
+    }
+    rows: dict[uuid.UUID, dict[uuid.UUID, Membership]] = {user.pk: {}, joined.pk: {}}
+    for row in (
+        Membership.objects.select_for_update(of=("self",))
+        .select_related("organization", "user", "term")
+        .filter(user__in=(user, joined), organization__in=list(organizations))
+        .order_by("pk")
+    ):
+        rows[row.user_id][row.organization_id] = row
+    pairs = [
+        (rows[user.pk][pk], rows[joined.pk][pk])
+        for pk in organizations
+        if pk in rows[user.pk] and pk in rows[joined.pk]
+    ]
+    if pairs and roster_rows_differ:
+        raise MembershipConflictError
+    results: list[_MergedMembership] = []
+    for own, other in pairs:
+        left_by_choice = _left_by_choice((own, other))
+        if own.organization.kind == Organization.Kind.CLUB:
+            result = _merge_club_memberships(own, other, left_by_choice=left_by_choice)
+        elif share_an_event:
+            result = None
+        else:
+            result = _merge_space_memberships(own, other, left_by_choice=left_by_choice)
+        if result is None:
+            raise MembershipConflictError
+        results.append(result)
+
+    for (own, other), result in zip(pairs, results, strict=True):
+        _apply_membership_merge(own, other, result)
+    moved = Membership.objects.filter(organization__in=list(organizations))
+    moved.filter(user=joined).update(user=user)
+    # Someone who left by choice did it, whichever account they used.
+    moved.filter(user=user, role_changed_by=joined).update(role_changed_by=user)
+    return [own.organization_id for own, _other in pairs]
 
 
 def _membership_for_update(organization: Organization, user: User) -> Membership | None:
@@ -1548,6 +1962,7 @@ def appoint_officer(
     position: OfficerPosition | None = None,
     term: Term | None = None,
     ends_on: date | None = None,
+    notify_member: bool = True,
 ) -> Membership:
     """Make an active member an officer, seated in a position, a term and an end date.
 
@@ -1562,6 +1977,8 @@ def appoint_officer(
         position: The club's position to seat the officer in.
         term: The academic term the seat belongs to.
         ends_on: The last day of the seat. Overrides the term's last day.
+        notify_member: False to tell neither the officer nor other systems, for a seat from an
+            import.
 
     Returns:
         Updated Membership instance with officer role.
@@ -1633,6 +2050,8 @@ def appoint_officer(
             "term_ends_on": [old_term_ends, seat_ends],
         },
     )
+    if not notify_member:
+        return locked
     organization = locked.organization
     role_text = f" ({locked.officer_title})" if locked.officer_title else ""
     text = f"You are now an officer of {organization.name}{role_text}."
@@ -1697,7 +2116,7 @@ def _demote_locked(
     locked.role_changed_by = actor
     locked.role_changed_at = timezone.now()
     _pin_manual_for_staff(locked, actor)
-    if actor is None:
+    if actor is None and locked.origin == Membership.Origin.SYNC:
         locked.origin = Membership.Origin.MANUAL
     locked.save()
     changes: dict[str, Any] = {
@@ -2063,21 +2482,18 @@ def _tell_staff_about_clubs_without_officers(clubs: list[Organization]) -> None:
     Args:
         clubs: Clubs whose officers had their seats ended in this pass.
     """
-    empty = sorted(
+    empty = [
         club.name
         for club in clubs
         if club.status != Organization.Status.ARCHIVED and not _live_active_officers(club).exists()
-    )
+    ]
     if not empty:
         return
     recipients = list(User.objects.filter(is_staff=True, is_active=True, deleted_at__isnull=True))
     if not recipients:
         return
-    listed = ", ".join(empty[:20])
-    if len(empty) > 20:
-        listed = f"{listed} and {len(empty) - 20} more"
     text = (
-        f"These clubs have no officers now that their terms have ended: {listed}. "
+        f"These clubs have no officers now that their terms have ended: {_name_clubs(empty)}. "
         "Appoint new officers for them."
     )
     notify_many(
@@ -2203,6 +2619,76 @@ def create_membership_for_staff(
     )
     _announce_membership(membership)
     return membership
+
+
+@transaction.atomic
+def import_membership(
+    actor: User,
+    organization: Organization,
+    user: User,
+    *,
+    batch_id: uuid.UUID,
+    joined_on: date | None = None,
+    has_left: bool = False,
+) -> tuple[Membership, bool]:
+    """Record a club membership that another system kept. No one is told.
+
+    A person who already has a membership in the club, in any state, keeps it as it is. So a file
+    never brings back a member who left or was removed.
+
+    Args:
+        actor: Campus staff member who runs the import.
+        organization: The club.
+        user: The member.
+        batch_id: The import, for the audit log.
+        joined_on: The day they joined. Today when it is not known.
+        has_left: True for a person who is no longer a member.
+
+    Returns:
+        The membership, and whether it was created.
+
+    Raises:
+        PermissionDenied: If the actor is not campus staff, or the member's account is closed.
+        ValidationError: If the club is archived, or is not a club but a course space.
+    """
+    if not _is_staff(actor):
+        raise PermissionDenied("Only campus staff can import memberships.")
+    lock_user_for_write(user, _CLOSED_ACCOUNT_REFUSAL)
+    organization = Organization.objects.select_for_update().get(pk=organization.pk)
+    if organization.kind != Organization.Kind.CLUB:
+        raise ValidationError("The members of a course space come from the course.")
+    existing = _membership_for_update(organization, user)
+    if existing is not None:
+        return existing, False
+    if organization.status == Organization.Status.ARCHIVED:
+        raise ValidationError("Archived organizations cannot accept members.")
+    joined_at = timezone.now()
+    if joined_on is not None:
+        # Noon stays on the same day when the campus time zone is corrected later by less than 12
+        # hours. A time in the future would say that the person joined in Engage after the import.
+        noon = timezone.make_aware(datetime.combine(joined_on, time(12)))
+        joined_at = min(noon, joined_at)
+    membership = Membership.objects.create(
+        organization=organization,
+        user=user,
+        state=Membership.State.LEFT if has_left else Membership.State.ACTIVE,
+        origin=Membership.Origin.IMPORTED,
+        decision_at=joined_at,
+    )
+    record(
+        "membership.created",
+        membership,
+        actor=actor,
+        organization=organization,
+        changes={
+            "user_id": user.pk,
+            "role": membership.role,
+            "state": membership.state,
+            "source": "import",
+            "batch_id": str(batch_id),
+        },
+    )
+    return membership, True
 
 
 @transaction.atomic
@@ -3306,18 +3792,20 @@ def _duplicate_name_message(name: str, slug: str, *, exclude_pk: uuid.UUID | Non
     Args:
         name: The proposed club name.
         slug: The proposed web address.
-        exclude_pk: An application to ignore, the one being edited.
+        exclude_pk: An application or club to ignore, the one being edited.
 
     Returns:
         A plain-language refusal, or None.
     """
+    clubs = Organization.objects.all()
     open_applications = OrganizationApplication.objects.filter(
         status__in=OrganizationApplication.OPEN_STATUSES
     )
     if exclude_pk is not None:
+        clubs = clubs.exclude(pk=exclude_pk)
         open_applications = open_applications.exclude(pk=exclude_pk)
     taken = (
-        Organization.objects.filter(Q(name__iexact=name) | Q(slug__iexact=slug)).exists()
+        clubs.filter(Q(name__iexact=name) | Q(slug__iexact=slug)).exists()
         or open_applications.filter(
             Q(proposed_name__iexact=name) | Q(proposed_slug__iexact=slug)
         ).exists()
@@ -3333,7 +3821,7 @@ def _require_unique_name(name: str, slug: str, *, exclude_pk: uuid.UUID | None) 
     Args:
         name: The proposed club name.
         slug: The proposed web address.
-        exclude_pk: An application to ignore, the one being edited.
+        exclude_pk: An application or club to ignore, the one being edited.
 
     Raises:
         ValidationError: If the name or web address is taken.
@@ -4079,6 +4567,9 @@ def _newest_owed_lapsed_term(organization: Organization, *, day: date) -> Term |
 def open_renewal_window_if_due(*, today: date | None = None) -> Term | None:
     """Open the renewal window for the current term, once, and tell each club's officers.
 
+    Campus staff get one notice that names the clubs with nobody to tell. Otherwise such a club
+    would become inactive without anyone knowing.
+
     The term row is locked and its marker is set in the same transaction, so a repeated run, or a
     second worker, does nothing. A term that is already open is skipped.
 
@@ -4104,16 +4595,20 @@ def open_renewal_window_if_due(*, today: date | None = None) -> Term | None:
         deadline = renewal_grace_ends_on(locked)
         deadline_text = _long_date(deadline) if deadline is not None else ""
         clubs = list(_clubs_due_for_renewal(locked))
+        unreached: list[str] = []
         for club in clubs:
+            officers = [
+                membership.user for membership in _live_active_officers(club).select_related("user")
+            ]
+            if not officers:
+                unreached.append(club.name)
+                continue
             text = (
                 f"Renewal for {club.name} is open for {locked.name}. Confirm that your officers "
                 f"are up to date, then submit by {deadline_text}."
             )
             notify_many(
-                [
-                    membership.user
-                    for membership in _live_active_officers(club).select_related("user")
-                ],
+                officers,
                 NotificationKind.CLUB_RENEWAL,
                 title=f"Renew {club.name} for {locked.name}",
                 body=text,
@@ -4122,10 +4617,25 @@ def open_renewal_window_if_due(*, today: date | None = None) -> Term | None:
                 email_subject=f"Renew {club.name} for {locked.name}",
                 email_body=text,
             )
+        if unreached:
+            text = (
+                f"No officer of these clubs uses Engage, so nobody was asked to renew them for "
+                f"{locked.name}: {_name_clubs(unreached)}. Appoint an officer, or ask the officers "
+                f"to sign in, so that they can renew by {deadline_text}."
+            )
+            notify_many(
+                User.objects.filter(is_staff=True, is_active=True, deleted_at__isnull=True),
+                NotificationKind.CLUB_RENEWAL,
+                title=f"Clubs with nobody to renew them for {locked.name}",
+                body=text,
+                url="/clubs",
+                email_subject=f"Clubs with nobody to renew them for {locked.name}",
+                email_body=text,
+            )
         record(
             "term.renewal_window_opened",
             locked,
-            changes={"term": locked.name, "clubs_notified": len(clubs)},
+            changes={"term": locked.name, "clubs_notified": len(clubs) - len(unreached)},
         )
     return locked
 
@@ -4527,12 +5037,24 @@ class InvolvementTerm(TypedDict):
     officer_roles: list[InvolvementOfficerRole]
 
 
+class InvolvementImport(TypedDict):
+    """Clubs and events that campus staff imported from another system. Engage verified none."""
+
+    source_label: str
+    clubs: list[InvolvementClub]
+    events: list[InvolvementEvent]
+
+
 class InvolvementRecord(TypedDict):
-    """A student's involvement record: badges, then the clubs and events grouped by term."""
+    """A student's involvement record: badges, then the clubs and events grouped by term.
+
+    Imported clubs and events stand apart, grouped by the system they came from.
+    """
 
     display_name: str
     badges: list[BadgeRecordItem]
     terms: list[InvolvementTerm]
+    imported: list[InvolvementImport]
 
 
 def _record_share_digest(raw_token: str) -> str:
@@ -4575,6 +5097,26 @@ def _shared_display_name(user: User) -> str:
     return user.display_name.strip() or "A student"
 
 
+def _import_source_labels(targets: Iterable[Organization | Event]) -> dict[str, str]:
+    """Name the system that each imported club or event came from.
+
+    Args:
+        targets: The clubs and events to look up.
+
+    Returns:
+        Labels by primary key, as text. A target that no import wrote is left out.
+    """
+    return {
+        target_pk: label or source_key
+        for target_pk, label, source_key in ImportedRecord.objects.filter(
+            target_model__in=(Organization._meta.label, Event._meta.label),
+            target_pk__in={str(target.pk) for target in targets},
+        )
+        .order_by("updated_at", "pk")
+        .values_list("target_pk", "last_batch__source_label", "source_key")
+    }
+
+
 def build_involvement_record(user: User, *, include_unlisted: bool = True) -> InvolvementRecord:
     """Build a student's involvement record, grouped by academic term.
 
@@ -4591,6 +5133,9 @@ def build_involvement_record(user: User, *, include_unlisted: bool = True) -> In
     Each item goes under the term that holds its date. An active officer goes under the term of
     its seat when the seat has one, and a past seat under the term it was held for. Items outside
     every term go under "Other", which comes last.
+
+    Imported memberships and attendance are listed apart from the terms, under the name of the
+    system they came from. Engage did not see them happen, so they never look like a check-in.
 
     Badges: the student's awards that have not been revoked, oldest first. They sit outside the
     terms, so a badge never depends on which term it was earned in.
@@ -4620,6 +5165,8 @@ def build_involvement_record(user: User, *, include_unlisted: bool = True) -> In
         )
     terms = list(Term.objects.order_by("-starts_on", "name", "id"))
     groups: dict[uuid.UUID | None, InvolvementTerm] = {}
+    imported_clubs: list[tuple[Organization, InvolvementClub]] = []
+    imported_events: list[tuple[Event, InvolvementEvent]] = []
 
     def group_for(term: Term | None) -> InvolvementTerm:
         """Return the group for a term, creating it on first use.
@@ -4650,22 +5197,25 @@ def build_involvement_record(user: User, *, include_unlisted: bool = True) -> In
             | Q(state=Membership.State.LEFT, decision_at__isnull=False)
         )
         .select_related("organization", "term")
+        .annotate(still_imported=STILL_IMPORTED)
     )
     for membership in memberships:
         is_officer = membership.is_officer
         joined_on = timezone.localdate(membership.decision_at or membership.created_at)
+        club = InvolvementClub(
+            organization_name=membership.organization.name,
+            organization_slug=membership.organization.slug,
+            role="officer" if is_officer else "member",
+            position_title=membership.officer_title if is_officer else "",
+            status="active" if membership.state == Membership.State.ACTIVE else "left",
+            joined_on=joined_on,
+        )
+        if membership.still_imported:
+            imported_clubs.append((membership.organization, club))
+            continue
         seat_term = membership.term if is_officer else None
         term = seat_term if seat_term is not None else _term_for_day(terms, joined_on)
-        group_for(term)["clubs"].append(
-            InvolvementClub(
-                organization_name=membership.organization.name,
-                organization_slug=membership.organization.slug,
-                role="officer" if is_officer else "member",
-                position_title=membership.officer_title if is_officer else "",
-                status="active" if membership.state == Membership.State.ACTIVE else "left",
-                joined_on=joined_on,
-            )
-        )
+        group_for(term)["clubs"].append(club)
 
     attendances = (
         Attendance.objects.filter(
@@ -4681,14 +5231,16 @@ def build_involvement_record(user: User, *, include_unlisted: bool = True) -> In
     for attendance in attendances:
         event = attendance.registration.event
         starts_on = timezone.localdate(event.starts_at)
-        group_for(_term_for_day(terms, starts_on))["events"].append(
-            InvolvementEvent(
-                title=event.title,
-                club_name=event.organization.name,
-                club_slug=event.organization.slug,
-                starts_on=starts_on,
-            )
+        attended = InvolvementEvent(
+            title=event.title,
+            club_name=event.organization.name,
+            club_slug=event.organization.slug,
+            starts_on=starts_on,
         )
+        if attendance.source == RecordSource.IMPORTED:
+            imported_events.append((event, attended))
+            continue
+        group_for(_term_for_day(terms, starts_on))["events"].append(attended)
 
     past_seats = (
         OfficerTermRecord.objects.filter(club_filter, user=user)
@@ -4712,10 +5264,38 @@ def build_involvement_record(user: User, *, include_unlisted: bool = True) -> In
         ordered.append(groups[None])
     for group in ordered:
         group["clubs"].sort(key=lambda club: (club["joined_on"], club["organization_name"]))
+
+    imported: dict[str, InvolvementImport] = {}
+    if imported_clubs or imported_events:
+        labels = _import_source_labels(
+            [club for club, _row in imported_clubs] + [event for event, _row in imported_events]
+        )
+
+        def import_for(target: Organization | Event) -> InvolvementImport:
+            """Return the group of the system that a club or event came from.
+
+            Args:
+                target: The imported club or event.
+
+            Returns:
+                The group, created on first use.
+            """
+            label = labels.get(str(target.pk), "")
+            return imported.setdefault(
+                label, InvolvementImport(source_label=label, clubs=[], events=[])
+            )
+
+        for organization, club in sorted(
+            imported_clubs, key=lambda item: (item[1]["joined_on"], item[1]["organization_name"])
+        ):
+            import_for(organization)["clubs"].append(club)
+        for event, attended in imported_events:
+            import_for(event)["events"].append(attended)
     return InvolvementRecord(
         display_name=_shared_display_name(user),
         badges=badge_record_items(user, include_unlisted=include_unlisted),
         terms=ordered,
+        imported=[imported[label] for label in sorted(imported)],
     )
 
 

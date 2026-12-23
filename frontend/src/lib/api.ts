@@ -47,6 +47,12 @@ import type {
   EventStatus,
   EventUpdate,
   EventWrite,
+  ImportBatch,
+  ImportChoices,
+  ImportedSeat,
+  ImportRow,
+  ImportRowFilter,
+  ImportSeatDecision,
   InvolvementRecord,
   LoginProvider,
   MediaAsset,
@@ -168,6 +174,25 @@ export function apiFormErrors(
   return { fields, formError: formErrors.length > 0 ? formErrors.join(" ") : null };
 }
 
+/** What Django says to a request without a session. It sends 403 and not 401. */
+const NO_SESSION = "Authentication credentials were not provided.";
+
+/**
+ * Says what to do about a failed request: about the connection, the session or the server when one
+ * of them is the cause, otherwise what the server said.
+ *
+ * @param error - The error a query or mutation threw.
+ * @returns One or two short sentences.
+ */
+export function failureAdvice(error: unknown): string {
+  if (!(error instanceof ApiError)) return "Check your connection, then try again.";
+  if (error.status === 401 || error.message === NO_SESSION) {
+    return "You are signed out. Sign in again.";
+  }
+  if (error.status >= 500) return "The server cannot answer right now. Try again in a few minutes.";
+  return apiFormErrors(error, []).formError ?? error.message;
+}
+
 /**
  * Perform a typed HTTP request against the backend with automatic CSRF token injection,
  * credentials same-origin, error parsing, and 401 login redirection.
@@ -249,8 +274,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
     const isUnauthenticated =
       response.status === 401 ||
       (response.status === 403 &&
-        (errorData?.detail === "Authentication credentials were not provided." ||
-          errorData?.code === "not_authenticated"));
+        (errorData?.detail === NO_SESSION || errorData?.code === "not_authenticated"));
 
     // A framed picker has no login to go back to: the frame cannot show /login, and the redirect
     // would carry the picker URL (with its token) in `next`. The picker shows "expired" instead.
@@ -380,6 +404,38 @@ export async function fetchAttendanceCsv(
   const disposition = response.headers.get("Content-Disposition") ?? "";
   const match = disposition.match(/filename="?([^";]+)"?/);
   return { blob, filename: match?.[1] ?? `attendance-${eventId}.csv` };
+}
+
+/**
+ * Downloads a CSV file of the imports: a template, or the problems of one import.
+ *
+ * @param path - The path after `/api/v1/imports/`, for example `templates/clubs.csv`.
+ * @returns The CSV body and the filename the server suggests.
+ * @throws ApiError when the server refuses, or an Error when there is no connection. The message
+ *   says what to do.
+ */
+export async function fetchImportCsv(path: string): Promise<{ blob: Blob; filename: string }> {
+  const response = await fetch(`/api/v1/imports/${path}`, { credentials: "same-origin" }).catch(
+    (error: unknown) => {
+      throw new Error(failureAdvice(error));
+    },
+  );
+  if (!response.ok) {
+    const { status } = response;
+    // The refusal is a CSV file too, so the reason is only a part of it.
+    const hasNoSession = (await response.text()).includes(NO_SESSION);
+    let message = `Download failed (HTTP ${status}). Try again.`;
+    if (hasNoSession || status === 401 || status >= 500) {
+      message = failureAdvice(new ApiError(hasNoSession ? 401 : status));
+    } else if (status === 403) {
+      message = "Only campus staff can download this file.";
+    }
+    throw new ApiError(status, undefined, undefined, message);
+  }
+  const blob = await response.blob();
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const match = disposition.match(/filename="?([^";]+)"?/);
+  return { blob, filename: match?.[1] ?? "import.csv" };
 }
 
 /**
@@ -841,6 +897,81 @@ export const api = {
       return request<ClubRenewal>(`/api/v1/renewals/${id}/review/`, {
         method: "POST",
         body: JSON.stringify(data),
+      });
+    },
+  },
+
+  /** Bringing data over from another system with CSV or XLSX files. Campus staff only. */
+  imports: {
+    /** Imports, newest first. */
+    list: async (page: number): Promise<PaginatedResponse<ImportBatch>> => {
+      return request<PaginatedResponse<ImportBatch>>(`/api/v1/imports/?page=${page}`);
+    },
+
+    get: async (id: string): Promise<ImportBatch> => {
+      return request<ImportBatch>(`/api/v1/imports/${encodeURIComponent(id)}/`);
+    },
+
+    /** The kinds of file with their fields, the systems used before and the enabled sign-ins. */
+    choices: async (): Promise<ImportChoices> => {
+      return request<ImportChoices>("/api/v1/imports/choices/");
+    },
+
+    /** Uploads a file. The background worker then reads its columns. */
+    create: async (form: FormData): Promise<ImportBatch> => {
+      return request<ImportBatch>("/api/v1/imports/", { method: "POST", body: form });
+    },
+
+    /** Saves which column is which field and starts the check of the rows. */
+    setMapping: async (id: string, mapping: Record<string, string>): Promise<ImportBatch> => {
+      return request<ImportBatch>(`/api/v1/imports/${id}/mapping/`, {
+        method: "PUT",
+        body: JSON.stringify({ mapping }),
+      });
+    },
+
+    /**
+     * Imports the checked rows. `validatedAt` is the value of the import that staff reviewed, and
+     * the server refuses when the rows were checked again since.
+     */
+    apply: async (id: string, validatedAt: string | null): Promise<ImportBatch> => {
+      return request<ImportBatch>(`/api/v1/imports/${id}/apply/`, {
+        method: "POST",
+        body: JSON.stringify({ validated_at: validatedAt }),
+      });
+    },
+
+    /**
+     * Starts another step. `reread` tries to read a file again, and `cancel` ends an import that is
+     * not being applied and deletes its file.
+     */
+    act: async (id: string, action: "reread" | "cancel"): Promise<ImportBatch> => {
+      return request<ImportBatch>(`/api/v1/imports/${id}/${action}/`, { method: "POST" });
+    },
+
+    /** Rows in the order of the file, 50 at a time. */
+    rows: async (
+      id: string,
+      { filter, page }: { filter: ImportRowFilter | null; page: number },
+    ): Promise<PaginatedResponse<ImportRow>> => {
+      const query = new URLSearchParams({ page: String(page) });
+      if (filter === "remarks" || filter === "waiting") query.set(filter, "true");
+      else if (filter) query.set("action", filter);
+      return request<PaginatedResponse<ImportRow>>(
+        `/api/v1/imports/${id}/rows/?${query.toString()}`,
+      );
+    },
+
+    /** Officer seats from every import that wait for a decision. */
+    seats: async (page: number): Promise<PaginatedResponse<ImportedSeat>> => {
+      return request<PaginatedResponse<ImportedSeat>>(`/api/v1/imports/seats/?page=${page}`);
+    },
+
+    /** Approves or declines up to 200 seats and returns them as they are now. */
+    decideSeats: async (decision: ImportSeatDecision): Promise<ImportedSeat[]> => {
+      return request<ImportedSeat[]>("/api/v1/imports/seats/decide/", {
+        method: "POST",
+        body: JSON.stringify(decision),
       });
     },
   },

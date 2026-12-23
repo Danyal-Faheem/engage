@@ -7,9 +7,10 @@ from typing import Any
 
 import pytest
 from django.utils import timezone
+from rest_framework.test import APIClient
 
 from engage.accounts.models import User
-from engage.events.models import Event
+from engage.events.models import Attendance, Event, RecordSource, Registration
 from engage.events.services import (
     cancel_event,
     check_in_registration,
@@ -19,12 +20,14 @@ from engage.events.services import (
     restore_attendance,
     void_attendance,
 )
+from engage.imports.models import ImportBatch, ImportedRecord
 from engage.organizations.models import Membership, Organization, Term
 from engage.organizations.services import (
     approve_membership,
     build_involvement_record,
     create_membership_for_staff,
     create_organization,
+    create_record_share,
     decline_membership,
     leave_membership,
     remove_member,
@@ -527,3 +530,87 @@ def test_blank_display_name_is_never_the_email(staff: User) -> None:
 
     assert record["display_name"] == "A student"
     assert "@" not in record["display_name"]
+
+
+def _import_batch(staff: User, kind: str, label: str) -> ImportBatch:
+    """Create the finished batch that a club or event came from."""
+    return ImportBatch.objects.create(
+        kind=kind,
+        source_key=label.lower().replace(" ", "-"),
+        source_label=label,
+        status=ImportBatch.Status.APPLIED,
+        created_by=staff,
+    )
+
+
+def _imported(target: Organization | Event, batch: ImportBatch) -> None:
+    """Record that an import wrote a club or an event."""
+    ImportedRecord.objects.create(
+        source_key=batch.source_key,
+        kind=batch.kind,
+        source_id=str(target.pk),
+        target_model=target._meta.label,
+        target_pk=str(target.pk),
+        first_batch=batch,
+        last_batch=batch,
+    )
+
+
+@pytest.mark.django_db
+def test_imported_history_stands_apart_under_its_source(
+    staff: User, learner: User, fall: Term
+) -> None:
+    """A student's imported clubs and events never sit among the check-ins Engage verified."""
+    chess, robotics = _club(staff, "chess"), _club(staff, "robotics")
+    batch = _import_batch(staff, "clubs", "CampusGroups")
+    _imported(chess, batch)
+    joined = datetime(2026, 9, 1, 12, tzinfo=UTC)
+    for club, origin in (
+        (chess, Membership.Origin.IMPORTED),
+        (robotics, Membership.Origin.MANUAL),
+    ):
+        Membership.objects.create(
+            organization=club,
+            user=learner,
+            state=Membership.State.ACTIVE,
+            origin=origin,
+            decision_at=joined,
+        )
+    starts_at = datetime(2026, 10, 5, 18, tzinfo=UTC)
+    event = Event.objects.create(
+        organization=chess,
+        title="Open Board",
+        creator=staff,
+        status=Event.Status.PUBLISHED,
+        source=RecordSource.IMPORTED,
+        starts_at=starts_at,
+        ends_at=starts_at + timedelta(hours=2),
+    )
+    _imported(event, _import_batch(staff, "events", "CampusGroups"))
+    Attendance.objects.create(
+        registration=Registration.objects.create(event=event, user=learner),
+        source=RecordSource.IMPORTED,
+        checked_in_at=starts_at,
+    )
+
+    record = build_involvement_record(learner)
+
+    group = _group(record, "Fall 2026")
+    assert [club["organization_slug"] for club in group["clubs"]] == ["robotics"]
+    assert group["events"] == []
+    assert len(record["terms"]) == 1
+    (source,) = record["imported"]
+    assert source["source_label"] == "CampusGroups"
+    assert [club["organization_slug"] for club in source["clubs"]] == ["chess"]
+    assert source["clubs"][0]["joined_on"] == date(2026, 9, 1)
+    assert [row["title"] for row in source["events"]] == ["Open Board"]
+
+    # A shared record follows the same rules for imported items: no slugs, no unlisted clubs.
+    token, _share = create_record_share(learner, expires_in_days=30)
+    body = APIClient().get(f"/api/v1/record/{token}/").json()
+    (shared,) = body["imported"]
+    assert "organization_slug" not in shared["clubs"][0]
+    assert "club_slug" not in shared["events"][0]
+    Organization.objects.filter(pk=chess.pk).update(visibility=Organization.Visibility.UNLISTED)
+    assert APIClient().get(f"/api/v1/record/{token}/").json()["imported"] == []
+    assert build_involvement_record(learner)["imported"] != []

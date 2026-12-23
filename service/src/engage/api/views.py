@@ -51,6 +51,7 @@ from rest_framework.exceptions import (
     ValidationError,
 )
 from rest_framework.generics import ListAPIView, get_object_or_404
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import MultiPartParser
 from rest_framework.permissions import AllowAny, BasePermission, IsAuthenticated
 from rest_framework.renderers import BaseRenderer, JSONRenderer
@@ -149,10 +150,28 @@ from engage.health.services import (
     queue_test_email,
     request_network_checks,
 )
+from engage.identity.models import LoginProvider
+from engage.imports.files import MAX_UPLOAD_BYTES as IMPORT_MAX_BYTES
+from engage.imports.kinds import KINDS
+from engage.imports.matches import matches_of
+from engage.imports.models import ImportBatch, ImportedSeat, ImportKind, ImportRow
+from engage.imports.rows import import_fields
+from engage.imports.services import (
+    apply_batch,
+    cancel_batch,
+    create_batch,
+    decide_seats,
+    import_sources,
+    is_import_staff,
+    read_again,
+    rows_with_remarks,
+    set_mapping,
+    waiting_rows,
+)
 from engage.integrations.models import ApiScope
 from engage.lti.ags import can_create_lineitem_for_session, upsert_event_line_item_intent
 from engage.lti.deep_linking import DeepLinkNotConfiguredError, sign_deep_linking_response
-from engage.lti.models import DeepLinkSession, LaunchGrant
+from engage.lti.models import DeepLinkSession, LaunchGrant, LTIRegistration
 from engage.lti.services import _digest, grant_for_context, has_elevated_role, lms_course_url
 from engage.lti.tool_keys import MissingToolKeyError
 from engage.media.services import MAX_UPLOAD_BYTES, upload_media
@@ -306,6 +325,14 @@ from .serializers import (
     EventSeriesWriteSerializer,
     EventWriteSerializer,
     FollowStateSerializer,
+    ImportApplySerializer,
+    ImportBatchCreateSerializer,
+    ImportBatchSerializer,
+    ImportChoicesSerializer,
+    ImportedSeatSerializer,
+    ImportMappingSerializer,
+    ImportRowSerializer,
+    ImportSeatDecisionSerializer,
     InterestStateSerializer,
     InvolvementRecordSerializer,
     MediaAssetSerializer,
@@ -951,6 +978,7 @@ class PublicRecordView(APIView):
                     "display_name": record_data["display_name"],
                     "badges": record_data["badges"],
                     "terms": record_data["terms"],
+                    "imported": record_data["imported"],
                     "expires_on": share.expires_on,
                 }
             ).data
@@ -1315,7 +1343,8 @@ class EventAttendanceCsvView(APIView):
                 .order_by("registered_at", "id")
             )
         else:
-            columns = ["display_name", "registration_status", "checked_in_at", "voided"]
+            # An import never puts anyone in a course space, so only this file names the source.
+            columns = ["display_name", "registration_status", "checked_in_at", "voided", "source"]
             registrations = event.registrations.select_related("user", "attendance").order_by(
                 "registered_at", "id"
             )
@@ -1368,6 +1397,7 @@ class EventAttendanceCsvView(APIView):
                         _sanitize_csv_cell(reg.status),
                         _sanitize_csv_cell(checked_in_str),
                         _sanitize_csv_cell(voided_str),
+                        _sanitize_csv_cell(att.source if att else ""),
                     ]
                 row.extend(
                     _sanitize_csv_cell(_answer_text(answers.get((reg.pk, question.pk))))
@@ -5544,3 +5574,358 @@ class DeepLinkViewSet(viewsets.GenericViewSet):
                 {"form_action": session.return_url, "jwt": signed_jwt},
                 status=status.HTTP_200_OK,
             )
+
+
+class ImportStaffMixin(APIView):
+    """Refuse everyone but campus staff, also while ``DEBUG`` is on."""
+
+    permission_classes = [IsAuthenticated]
+
+    def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
+        """Check the account before anything else happens.
+
+        Args:
+            request: The incoming HTTP request.
+            *args: Variable arguments.
+            **kwargs: Keyword arguments.
+
+        Raises:
+            PermissionDenied: If the caller is not campus staff.
+        """
+        super().initial(request, *args, **kwargs)
+        if not is_import_staff(cast(User, request.user)):
+            raise PermissionDenied("Only campus staff can import data.")
+
+
+class ImportRowPagination(PageNumberPagination):
+    """Pages of rows that fit on a screen."""
+
+    page_size = 50
+
+
+class ImportBatchViewSet(
+    ImportStaffMixin,
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    viewsets.GenericViewSet,
+):
+    """Imports: upload a file, choose its columns, review the rows, then apply or cancel."""
+
+    queryset = ImportBatch.objects.select_related(
+        "login_provider", "lti_registration", "created_by"
+    ).order_by("-created_at", "id")
+    serializer_class = ImportBatchSerializer
+    filter_backends: list[Any] = []
+    lookup_value_regex = r"[0-9a-fA-F-]{36}"
+    # Only an upload is counted, by the handler itself.
+    throttle_scope = None
+
+    def _respond(self, batch: ImportBatch, http_status: int = status.HTTP_200_OK) -> Response:
+        """Serialize an import as it is now."""
+        fresh = self.get_queryset().get(pk=batch.pk)
+        return Response(ImportBatchSerializer(fresh).data, status=http_status)
+
+    @extend_schema(
+        request={"multipart/form-data": ImportBatchCreateSerializer},
+        responses={status.HTTP_201_CREATED: ImportBatchSerializer},
+    )
+    def create(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        """Store a CSV or XLSX file. A background job then reads its columns.
+
+        Args:
+            request: Multipart request with the file, its kind and the system it comes from.
+            *args: Variable arguments.
+            **kwargs: Keyword arguments.
+
+        Returns:
+            Response containing the new import, or 413 when the file is too large.
+        """
+        _limit_action(request, self, "imports")
+        declared = request.META.get("CONTENT_LENGTH", "")
+        if declared.isdigit() and int(declared) > IMPORT_MAX_BYTES + _MULTIPART_OVERHEAD_BYTES:
+            return Response(
+                {"detail": "This file is over 5 MB. Split it into smaller files."},
+                status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            )
+        serializer = ImportBatchCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        batch = create_batch(
+            cast(User, request.user),
+            kind=data["kind"],
+            upload=data["file"],
+            source_key=data["source_key"],
+            source_label=data["source_label"],
+            login_provider=data.get("login_provider_id"),
+            lti_registration=data.get("lti_registration_id"),
+        )
+        return self._respond(batch, status.HTTP_201_CREATED)
+
+    @extend_schema(request=ImportMappingSerializer, responses=ImportBatchSerializer)
+    @action(detail=True, methods=["put"])
+    def mapping(self, request: Request, pk: str | None = None) -> Response:
+        """Set which column is which field. A background job then checks the rows.
+
+        Args:
+            request: The incoming HTTP request; the body carries ``mapping``.
+            pk: The import.
+
+        Returns:
+            Response containing the import.
+        """
+        serializer = ImportMappingSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        batch = set_mapping(
+            cast(User, request.user), self.get_object(), serializer.validated_data["mapping"]
+        )
+        return self._respond(batch)
+
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                name="action",
+                type=str,
+                enum=list(ImportRow.Action.values),
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="Only rows with this result.",
+            ),
+            OpenApiParameter(
+                name="remarks",
+                type=OpenApiTypes.BOOL,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="Only the rows that ``counts.remarks`` counts.",
+            ),
+            OpenApiParameter(
+                name="waiting",
+                type=OpenApiTypes.BOOL,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="Only rows that are not errors and not applied yet.",
+            ),
+        ],
+        responses=ImportRowSerializer(many=True),
+    )
+    @action(detail=True, methods=["get"], pagination_class=ImportRowPagination)
+    def rows(self, request: Request, pk: str | None = None) -> Response:
+        """List the rows of an import, in the order of the file.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: The import.
+
+        Returns:
+            Response containing one page of rows.
+        """
+        batch = self.get_object()
+        rows = batch.rows.order_by("row_number")
+        wanted = request.query_params.get("action")
+        if wanted:
+            rows = rows.filter(action=wanted)
+        if _flag_param(request.query_params, "remarks"):
+            rows = rows_with_remarks(rows)
+        if _flag_param(request.query_params, "waiting"):
+            rows = waiting_rows(rows)
+        page = cast(list[ImportRow], self.paginate_queryset(rows))
+        context = {"matches": matches_of(batch, page)}
+        return self.get_paginated_response(
+            ImportRowSerializer(page, many=True, context=context).data
+        )
+
+    @extend_schema(
+        request=ImportApplySerializer,
+        responses={status.HTTP_202_ACCEPTED: ImportBatchSerializer},
+    )
+    @action(detail=True, methods=["post"])
+    def apply(self, request: Request, pk: str | None = None) -> Response:
+        """Import the checked rows, or the rest of them after a failure, in a background job.
+
+        Args:
+            request: The incoming HTTP request; the body carries ``validated_at``.
+            pk: The import.
+
+        Returns:
+            Response containing the import, with status 202.
+        """
+        serializer = ImportApplySerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        batch = apply_batch(
+            cast(User, request.user),
+            self.get_object(),
+            validated_at=serializer.validated_data["validated_at"],
+        )
+        return self._respond(batch, status.HTTP_202_ACCEPTED)
+
+    @extend_schema(request=None, responses=ImportBatchSerializer)
+    @action(detail=True, methods=["post"])
+    def cancel(self, request: Request, pk: str | None = None) -> Response:
+        """Stop an import that has not started writing, and delete its file.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: The import.
+
+        Returns:
+            Response containing the import.
+        """
+        return self._respond(cancel_batch(cast(User, request.user), self.get_object()))
+
+    @extend_schema(request=None, responses={status.HTTP_202_ACCEPTED: ImportBatchSerializer})
+    @action(detail=True, methods=["post"])
+    def reread(self, request: Request, pk: str | None = None) -> Response:
+        """Try again to read a file whose columns were never read.
+
+        Args:
+            request: The incoming HTTP request.
+            pk: The import.
+
+        Returns:
+            Response containing the import, with status 202.
+        """
+        batch = read_again(cast(User, request.user), self.get_object())
+        return self._respond(batch, status.HTTP_202_ACCEPTED)
+
+    @extend_schema(responses=ImportChoicesSerializer)
+    @action(detail=False, methods=["get"], pagination_class=None)
+    def choices(self, request: Request) -> Response:
+        """List what staff can choose: kinds of file with their fields, sources and sign-ins.
+
+        Args:
+            request: The incoming HTTP request.
+
+        Returns:
+            Response containing the choices.
+        """
+        return Response(
+            ImportChoicesSerializer(
+                {
+                    "kinds": [
+                        {
+                            "kind": kind,
+                            "columns": [
+                                {"name": name, "required": required}
+                                for name, required in import_fields(kind).items()
+                            ],
+                        }
+                        for kind in KINDS
+                    ],
+                    "sources": import_sources(),
+                    "login_providers": LoginProvider.objects.filter(enabled=True).order_by("name"),
+                    "lti_registrations": LTIRegistration.objects.filter(enabled=True).order_by(
+                        "issuer", "client_id"
+                    ),
+                    "campus_time_zone": settings.TIME_ZONE,
+                }
+            ).data
+        )
+
+
+class ImportedSeatViewSet(ImportStaffMixin, mixins.ListModelMixin, viewsets.GenericViewSet):
+    """Officer seats from imported files. Each one waits until campus staff approve it."""
+
+    queryset = ImportedSeat.objects.select_related(
+        "membership__organization__logo", "membership__user", "term"
+    ).order_by("membership__organization__name", "membership__user__display_name", "pk")
+    serializer_class = ImportedSeatSerializer
+    filter_backends: list[Any] = []
+
+    def get_queryset(self) -> QuerySet[ImportedSeat]:
+        """Return the seats that wait for a decision."""
+        return super().get_queryset().filter(outcome=ImportedSeat.Outcome.PENDING)
+
+    @extend_schema(
+        request=ImportSeatDecisionSerializer, responses=ImportedSeatSerializer(many=True)
+    )
+    @action(detail=False, methods=["post"], pagination_class=None)
+    def decide(self, request: Request) -> Response:
+        """Approve or decline seats. One that cannot be given is skipped, with the reason.
+
+        Args:
+            request: The incoming HTTP request; the body carries ``seat_ids`` and ``approve``.
+
+        Returns:
+            Response containing the seats as they are now.
+        """
+        serializer = ImportSeatDecisionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        decide_seats(cast(User, request.user), data["seat_ids"], approve=data["approve"])
+        seats = super().get_queryset().filter(pk__in=data["seat_ids"])
+        return Response(ImportedSeatSerializer(seats, many=True).data)
+
+
+class ImportErrorsView(ImportStaffMixin):
+    """The problems of an import as a file, for the person who made the original."""
+
+    renderer_classes = [ReportCsvRenderer]
+
+    @extend_schema(responses={(status.HTTP_200_OK, "text/csv"): OpenApiTypes.STR})
+    def get(self, request: Request, batch_id: uuid.UUID) -> Response:
+        """Return every problem and remark about the rows as CSV.
+
+        Args:
+            request: The incoming HTTP request.
+            batch_id: The import.
+
+        Returns:
+            CSV with one line for each problem.
+        """
+        batch = get_object_or_404(ImportBatch, pk=batch_id)
+        table = [
+            [
+                row.row_number,
+                row.action,
+                row.source_id,
+                row.person_source_id,
+                note["field"],
+                note["message"],
+            ]
+            for row in batch.rows.exclude(errors=[]).order_by("row_number")
+            for note in row.errors
+        ]
+        response = Response(
+            {
+                "columns": ["row", "result", "id", "person_id", "column", "message"],
+                "rows": table,
+            }
+        )
+        response["Content-Disposition"] = f'attachment; filename="import-{batch.kind}-errors.csv"'
+        response["Cache-Control"] = "no-store"
+        return response
+
+
+class ImportTemplateView(ImportStaffMixin):
+    """An empty file with the columns of a kind, for the person who fills it in."""
+
+    renderer_classes = [ReportCsvRenderer]
+
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                name="kind",
+                type=str,
+                enum=list(ImportKind.values),
+                location=OpenApiParameter.PATH,
+            )
+        ],
+        responses={(status.HTTP_200_OK, "text/csv"): OpenApiTypes.STR},
+    )
+    def get(self, request: Request, kind: str) -> Response:
+        """Return the column names as CSV.
+
+        Args:
+            request: The incoming HTTP request.
+            kind: What the rows describe.
+
+        Returns:
+            CSV with one line.
+
+        Raises:
+            NotFound: If there is no such kind of file.
+        """
+        if kind not in KINDS:
+            raise NotFound("There is no such kind of file.")
+        response = Response({"columns": list(import_fields(kind)), "rows": []})
+        response["Content-Disposition"] = f'attachment; filename="{kind}.csv"'
+        return response

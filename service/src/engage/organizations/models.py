@@ -9,7 +9,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxLengthValidator
 from django.db import models
-from django.db.models import Q
+from django.db.models import F, Q
 from django.db.models.functions import Lower
 from django.utils import timezone
 
@@ -233,6 +233,7 @@ class Membership(models.Model):
 
         MANUAL = "manual", "Manual"
         SYNC = "sync", "Sync"
+        IMPORTED = "imported", "Imported"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     organization = models.ForeignKey(
@@ -344,6 +345,19 @@ class Membership(models.Model):
         return self.is_active and self.role == self.Role.OFFICER
 
     @property
+    def is_imported_history(self) -> bool:
+        """Check whether this row is still history from another system, as STILL_IMPORTED does.
+
+        Returns:
+            True for an imported row whose person did not join again in Engage.
+        """
+        return (
+            self.origin == self.Origin.IMPORTED
+            and self.decision_at is not None
+            and self.decision_at <= self.created_at
+        )
+
+    @property
     def term_ends_on(self) -> date | None:
         """Return the last day of this officer's seat.
 
@@ -355,6 +369,12 @@ class Membership(models.Model):
         if self.term is not None:
             return self.term.ends_on
         return None
+
+
+# A membership that is history from another system. Someone who joins again in Engage keeps the row
+# and its origin, but then the join date is later than the row, so it is not history any more.
+# ``Membership.is_imported_history`` says the same about one row.
+STILL_IMPORTED = Q(origin=Membership.Origin.IMPORTED, decision_at__lte=F("created_at"))
 
 
 class ContextOrganization(models.Model):

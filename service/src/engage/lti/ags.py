@@ -26,7 +26,7 @@ from django.utils import timezone
 from engage.accounts.models import User
 from engage.connectors.http import _extract_next_link
 from engage.connectors.models import Enrollment
-from engage.events.models import Attendance, ContextEvent, Event
+from engage.events.models import Attendance, ContextEvent, Event, RecordSource
 from engage.http_guard import origin_of
 from engage.organizations.models import Membership
 
@@ -1515,6 +1515,7 @@ def backfill_ags_scores_for_registration(
 
     Covers attendance recorded while the registration was disabled, and grades that failed because
     the LTI signing key could not be decrypted. Runs when a disabled registration is enabled.
+    Imported attendance is never sent as a grade.
 
     Args:
         registration: Enabled ``LTIRegistration`` to back-fill.
@@ -1550,7 +1551,7 @@ def backfill_ags_scores_for_registration(
     event_ids = {li.event_id for li in line_items}
     attendances_by_event: dict[uuid.UUID, list[Attendance]] = {}
     attendance_qs = (
-        Attendance.objects.filter(registration__event_id__in=event_ids)
+        Attendance.objects.filter(registration__event_id__in=event_ids, source=RecordSource.ENGAGE)
         .filter(Q(checked_in_at__isnull=False) | Q(voided_at__isnull=False))
         .select_related("registration")
         .order_by("pk")

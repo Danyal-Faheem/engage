@@ -21,6 +21,10 @@ from .views import (
     EventAttendanceCsvView,
     EventSeriesViewSet,
     EventViewSet,
+    ImportBatchViewSet,
+    ImportedSeatViewSet,
+    ImportErrorsView,
+    ImportTemplateView,
     MediaUploadView,
     MembershipViewSet,
     MyBadgesView,
@@ -62,6 +66,8 @@ router.register(r"terms", TermViewSet, basename="term")
 router.register(r"applications", ClubApplicationViewSet, basename="club-application")
 router.register(r"renewals", ClubRenewalViewSet, basename="club-renewal")
 router.register(r"content-reports", ContentReportViewSet, basename="content-report")
+router.register(r"imports/seats", ImportedSeatViewSet, basename="imported-seat")
+router.register(r"imports", ImportBatchViewSet, basename="import")
 
 urlpatterns = [
     path("theme/", ThemeView.as_view(), name="theme"),
@@ -137,6 +143,8 @@ urlpatterns = [
         OrganizationReportView.as_view(),
         name="reports-organization",
     ),
+    path("imports/<uuid:batch_id>/errors.csv", ImportErrorsView.as_view(), name="import-errors"),
+    path("imports/templates/<str:kind>.csv", ImportTemplateView.as_view(), name="import-template"),
     path("staff/setup/", SetupHealthView.as_view(), name="setup-health"),
     path(
         "staff/setup/network-checks/",

@@ -8,7 +8,7 @@ from typing import Any
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 
 from engage.accounts.models import User
-from engage.accounts.privacy import erase_user
+from engage.accounts.privacy import accounts_still_joined, erase_user
 
 
 class Command(BaseCommand):
@@ -83,3 +83,10 @@ class Command(BaseCommand):
         self.stdout.write(
             f"User {user.pk} erased (status={erasure_req.status}, request_id={erasure_req.pk})."
         )
+        for other in accounts_still_joined([user.pk]):
+            self.stdout.write(
+                self.style.WARNING(
+                    f"This account belonged to the same person as account {other}, which is not "
+                    "erased. If the person asked to be erased, erase that one too."
+                )
+            )

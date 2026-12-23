@@ -25,7 +25,7 @@ from engage.badges.services import (
     run_daily_badge_evaluation,
     save_badge_class,
 )
-from engage.events.models import Attendance, Event
+from engage.events.models import Attendance, Event, RecordSource
 from engage.events.services import (
     check_in_registration,
     create_event,
@@ -500,6 +500,154 @@ def test_officer_rule_issuer_scope_ignores_other_clubs(
 
     assert evaluate_badges(today=TODAY) == 0
     assert _awards(badge, learner) == []
+
+
+# ---------------------------------------------------------------------------
+# Imported history
+# ---------------------------------------------------------------------------
+
+
+def _mark_imported(membership: Membership, *, on: datetime) -> None:
+    """Make a membership look like an import created it on a day."""
+    Membership.objects.filter(pk=membership.pk).update(
+        origin=Membership.Origin.IMPORTED, created_at=on, updated_at=on
+    )
+
+
+@pytest.mark.django_db
+def test_imported_check_ins_count_only_when_the_setting_is_on(
+    staff: User, learner: User, robotics: Organization, settings: Any
+) -> None:
+    _badge(rule_type=BadgeClass.RuleType.ATTENDED_EVENTS, rule_count=1)
+    attendance = _attend(
+        staff, robotics, learner, title="Old", starts=datetime(2026, 9, 5, 18, tzinfo=UTC)
+    )
+    Attendance.objects.filter(pk=attendance.pk).update(source=RecordSource.IMPORTED)
+
+    assert evaluate_badges(today=TODAY) == 0
+    settings.ENGAGE_IMPORT_COUNTS_FOR_BADGES = True
+    assert evaluate_badges(today=TODAY) == 1
+
+
+@pytest.mark.django_db
+def test_an_imported_membership_counts_from_the_first_term_after_the_import(
+    learner: User, robotics: Organization, fall: Term, spring: Term, settings: Any
+) -> None:
+    """Imported in fall with a join date before it: spring counts, and fall only by setting."""
+    badge = _badge(rule_type=BadgeClass.RuleType.MEMBER_TERMS, rule_count=1)
+    both = _badge(rule_type=BadgeClass.RuleType.MEMBER_TERMS, rule_count=2, name="Both")
+    membership = _member(robotics, learner, joined=datetime(2026, 8, 1, 12, tzinfo=UTC))
+    _mark_imported(membership, on=datetime(2026, 9, 20, 12, tzinfo=UTC))
+
+    assert evaluate_badges(today=fall.ends_on) == 0
+    assert evaluate_badges(today=PAST_SPRING_MIDPOINT) == 1
+    assert _awards(badge, learner)[0].evidence == {"term_ids": [str(spring.pk)]}
+
+    settings.ENGAGE_IMPORT_COUNTS_FOR_BADGES = True
+    assert evaluate_badges(today=PAST_SPRING_MIDPOINT) == 1
+    assert _awards(both, learner)[0].evidence == {"term_ids": [str(fall.pk), str(spring.pk)]}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("counts", [False, True])
+def test_a_member_imported_as_left_never_earns_a_term(
+    learner: User, robotics: Organization, fall: Term, spring: Term, settings: Any, counts: bool
+) -> None:
+    """The row says when it was imported, not when the student left, so no term is covered."""
+    settings.ENGAGE_IMPORT_COUNTS_FOR_BADGES = counts
+    _badge(rule_type=BadgeClass.RuleType.MEMBER_TERMS, rule_count=1)
+    membership = _member(
+        robotics,
+        learner,
+        joined=datetime(2024, 1, 10, 12, tzinfo=UTC),
+        state=Membership.State.LEFT,
+    )
+    _mark_imported(membership, on=datetime(2027, 1, 5, 12, tzinfo=UTC))
+
+    assert evaluate_badges(today=PAST_SPRING_MIDPOINT) == 0
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("past", [False, True])
+def test_a_seat_on_an_imported_membership_counts_from_the_first_term_after_the_import(
+    learner: User, robotics: Organization, fall: Term, spring: Term, settings: Any, past: bool
+) -> None:
+    badge = _badge(rule_type=BadgeClass.RuleType.OFFICER_TERM, rule_count=1)
+
+    def seat(term: Term) -> None:
+        """Give the student a seat in a term, current or already ended."""
+        Membership.objects.filter(user=learner).delete()
+        OfficerTermRecord.objects.all().delete()
+        membership = _seat(robotics, learner, term)
+        if past:
+            Membership.objects.filter(pk=membership.pk).update(
+                role=Membership.Role.MEMBER, term=None, officer_title=""
+            )
+            OfficerTermRecord.objects.create(
+                user=learner,
+                organization=robotics,
+                title="President",
+                started_on=term.starts_on + timedelta(days=5),
+                ended_on=term.starts_on + timedelta(days=20),
+            )
+        _mark_imported(membership, on=datetime(2026, 9, 20, 12, tzinfo=UTC))
+
+    seat(fall)
+    assert evaluate_badges(today=TODAY) == 0
+    seat(spring)
+    assert evaluate_badges(today=TODAY) == 1
+    assert _awards(badge, learner)[0].evidence == {"term_ids": [str(spring.pk)]}
+
+    BadgeAward.objects.all().delete()
+    settings.ENGAGE_IMPORT_COUNTS_FOR_BADGES = True
+    seat(fall)
+    assert evaluate_badges(today=TODAY) == 1
+
+
+@pytest.mark.django_db
+def test_a_member_who_joined_again_in_engage_earns_terms_like_anyone(
+    learner: User, robotics: Organization, fall: Term
+) -> None:
+    """Imported in fall, but in the club through Engage from before the middle of the term."""
+    _badge(rule_type=BadgeClass.RuleType.MEMBER_TERMS, rule_count=1, name="Member")
+    _badge(rule_type=BadgeClass.RuleType.OFFICER_TERM, rule_count=1, name="Officer")
+    membership = _seat(robotics, learner, fall)
+    _mark_imported(membership, on=datetime(2026, 9, 20, 12, tzinfo=UTC))
+    assert evaluate_badges(today=fall.ends_on) == 0
+
+    Membership.objects.filter(pk=membership.pk).update(
+        decision_at=datetime(2026, 10, 1, 12, tzinfo=UTC)
+    )
+
+    assert evaluate_badges(today=fall.ends_on) == 2
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("started", "earned"), [(date(2026, 9, 25), 0), (date(2026, 10, 1), 1), (date(2026, 10, 5), 1)]
+)
+@pytest.mark.parametrize("waits", [False, True])
+def test_a_past_seat_counts_as_imported_when_it_is_from_before_the_member_joined_again(
+    learner: User, robotics: Organization, fall: Term, started: date, earned: int, waits: bool
+) -> None:
+    _badge(rule_type=BadgeClass.RuleType.OFFICER_TERM, rule_count=1)
+    membership = _member(robotics, learner, joined=datetime(2026, 10, 1, 12, tzinfo=UTC))
+    _mark_imported(membership, on=datetime(2026, 9, 20, 12, tzinfo=UTC))
+    if waits:
+        # They left once more, and asked to join. That request has no date yet.
+        Membership.objects.filter(pk=membership.pk).update(
+            state=Membership.State.PENDING, decision_at=None
+        )
+        earned = 0
+    OfficerTermRecord.objects.create(
+        user=learner,
+        organization=robotics,
+        title="President",
+        started_on=started,
+        ended_on=started + timedelta(days=5),
+    )
+
+    assert evaluate_badges(today=fall.ends_on) == earned
 
 
 # ---------------------------------------------------------------------------

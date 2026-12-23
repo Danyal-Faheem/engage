@@ -129,7 +129,8 @@ export interface CsvDownloadButtonProps {
 }
 
 /**
- * Button that downloads one report table as CSV. A failure is shown under the button.
+ * Button that downloads one report table as CSV. In a row of buttons it is as tall as the others,
+ * and a failure is shown under the row.
  *
  * @param props - Button label and the download function.
  * @returns The button and an error message when the download fails.
@@ -152,15 +153,15 @@ export const CsvDownloadButton: React.FC<CsvDownloadButtonProps> = ({ label, onD
   };
 
   return (
-    <div className="space-y-1">
-      <Button variant="outline" isLoading={isLoading} onClick={download}>
+    <>
+      <Button type="button" variant="outline" isLoading={isLoading} onClick={download}>
         {label}
       </Button>
       {error && (
-        <p role="alert" className="text-small text-danger-text">
+        <p role="alert" className="order-last basis-full text-small text-danger-text">
           {error}
         </p>
       )}
-    </div>
+    </>
   );
 };

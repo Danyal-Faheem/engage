@@ -14,7 +14,7 @@ import { useEvents } from "../../hooks/useEvents";
 import { useInvolvement } from "../../hooks/useInvolvement";
 import { useNow } from "../../hooks/useNow";
 import { type EventDiscoveryFilters, hasDiscoveryFilters } from "../../lib/eventFilters";
-import { groupEventsByDay, pickNextUp } from "../../lib/eventList";
+import { attendanceSources, groupEventsByDay, pickNextUp } from "../../lib/eventList";
 import { EVENT_CATEGORY_LABELS } from "../../lib/labels";
 import type { CampusEvent, EventCategory } from "../../types";
 import { Alert } from "../common/Alert";
@@ -145,13 +145,9 @@ export const EventsFeed: React.FC = () => {
   const upcoming = useEvents({ tab: "upcoming", context: contextId });
   const nextUp = pickNextUp(upcoming.data?.pages.flatMap((page) => page.results) ?? [], now);
 
-  // Attendance records say which events the student has already checked in to.
+  // Attendance records say which events the student was at.
   const { data: involvement } = useInvolvement();
-  const checkedInIds = new Set(
-    (involvement?.attendances ?? [])
-      .filter((attendance) => !attendance.is_voided)
-      .map((attendance) => attendance.registration.event.id),
-  );
+  const attended = attendanceSources(involvement?.attendances ?? []);
 
   const events = data?.pages.flatMap((page) => page.results) ?? [];
   const groups = searching ? [] : groupEventsByDay(events, now);
@@ -169,7 +165,7 @@ export const EventsFeed: React.FC = () => {
           event={nextUp}
           to={eventPath(nextUp)}
           now={now}
-          checkedIn={checkedInIds.has(nextUp.id)}
+          checkedIn={attended.has(nextUp.id)}
           onOpenCheckIn={setCheckInEvent}
         />
       )}
@@ -271,7 +267,7 @@ export const EventsFeed: React.FC = () => {
                     key={evt.id}
                     event={evt}
                     now={now}
-                    checkedIn={checkedInIds.has(evt.id)}
+                    attendance={attended.get(evt.id)}
                     onOpenCheckIn={setCheckInEvent}
                     onOpenOfficerRoster={setOfficerRosterEvent}
                   />
@@ -289,7 +285,7 @@ export const EventsFeed: React.FC = () => {
                       key={evt.id}
                       event={evt}
                       now={now}
-                      checkedIn={checkedInIds.has(evt.id)}
+                      attendance={attended.get(evt.id)}
                       onOpenCheckIn={setCheckInEvent}
                       onOpenOfficerRoster={setOfficerRosterEvent}
                     />

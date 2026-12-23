@@ -26,6 +26,7 @@ tutor local exec engage python service/manage.py engage_doctor
 - **Secrets Encryption Key**: Fails unless `ENGAGE_SECRETS_KEY` holds a valid Fernet key. Event check-in, LTI signing and the Moodle connect wizard need it, and the check reads no database.
 - **Public Address**: `ENGAGE_PUBLIC_BASE_URL` must be set and must not be the `http://testserver` placeholder, because Deep Linking launch URLs are built from it. Plain `http://` is a warning outside `DJANGO_DEBUG`.
 - **Campus Time Zone**: Shows the campus time zone. Warns when `ENGAGE_TIME_ZONE` is not set but the most common event time zone is not UTC, because reports, badges, officer seats and renewals then change day at midnight UTC. Set it to the campus time zone, or to `UTC` to keep UTC without the warning.
+- **Imports**: Warns when `ENGAGE_IMPORT_RETENTION_DAYS` is above 365 or `ENGAGE_IMPORT_UNCLAIMED_DAYS` is above 3650, because Engage then keeps personal data from import files for very long. Notes when `ENGAGE_IMPORT_COUNTS_FOR_BADGES` is on.
 - **Insecure Local Mode**: Warns when `ENGAGE_INSECURE_LOCAL` is enabled, noting that session, CSRF, and LTI cookies omit `Secure` over plain `http://` and must only be used for local testing.
 - **Debug Mode**: Warns when `DJANGO_DEBUG=1` and `ENGAGE_PUBLIC_BASE_URL` is not a local address, and names any `ENGAGE_TEST_FAKE_*` or `ENGAGE_DEMO_MODE` switch that is on. `localhost`, loopback addresses and `*.local.openedx.io` (Tutor dev) count as local. A private network address does not.
 - **Dynamic Registration**: Warns when `ENGAGE_PUBLIC_BASE_URL` is plain `http://` outside `DJANGO_DEBUG` (registration needs `https`), and whenever `ENGAGE_DR_ALLOW_PRIVATE_HOSTS` is on.
@@ -87,6 +88,8 @@ docker compose exec engage python service/manage.py engage_purge_expired --dry-r
 - `OAuthAttempt`: Purged if expired or consumed > 1 hour ago.
 - `CheckInAttempt`: Purged if the 24-hour rate-limiting window has passed or the associated event has ended.
 - `Job` & `OutboundEmail`: Terminal rows (`succeeded`/`failed` jobs after `finished_at`, `sent`/`failed` emails after `updated_at`) are purged after `ENGAGE_SYNC_RETENTION_DAYS` (30 days by default).
+- `ImportUpload` & `ImportRow`: An import file is purged 7 days after the upload, and an import that is still waiting then is cancelled. The rows are purged `ENGAGE_IMPORT_RETENTION_DAYS` (30 days by default) after the import ended. An import that is being applied is left alone.
+- `User` & `ImportedPerson`: An account from an import that nobody has signed in to is erased `ENGAGE_IMPORT_UNCLAIMED_DAYS` (400 days by default) after the last file that had the person, at most 500 in each run. When a club loses an officer this way, the log has a warning with the club's address, so staff can appoint someone. The link between a person's id in the other system and their sign-in is deleted after the same time.
 - `AuditEvent`: Append-only audit log rows are purged `ENGAGE_AUDIT_RETENTION_DAYS` (730 days by default) after `at`.
 
 Deletions run in batches of 500 records per transaction.

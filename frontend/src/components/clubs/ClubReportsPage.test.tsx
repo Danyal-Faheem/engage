@@ -39,6 +39,7 @@ const REPORT: OrganizationReport = {
     unique_attendees: 2,
     repeat_attendees: 0,
   },
+  imported_history: { events: 0, attendances: 0 },
   series: [
     {
       start: "2026-10-05",
@@ -124,6 +125,25 @@ describe("ClubReportsPage", () => {
     ).toBeInTheDocument();
     expect(await screen.findByRole("table", { name: "People by day" })).toBeInTheDocument();
     expect(document.body).not.toHaveTextContent(/learners|club/i);
+  });
+
+  it("says in words what was imported, apart from the other numbers", async () => {
+    stubApi(CLUB, { imported_history: { events: 1, attendances: 45 } });
+    openReport(CLUB);
+
+    expect(
+      await screen.findByText(
+        "This range also has 1 imported event and 45 imported attendance records from another system. The other numbers do not include them.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("does not mention imports when there are none", async () => {
+    stubApi(CLUB);
+    openReport(CLUB);
+
+    expect(await screen.findByText("Events held")).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/import/i);
   });
 
   it("dates the count of people, because today's joiners are not in it yet", async () => {

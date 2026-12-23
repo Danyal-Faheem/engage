@@ -7,6 +7,7 @@ import { useEvents } from "../../hooks/useEvents";
 import { useInvolvement } from "../../hooks/useInvolvement";
 import { useNow } from "../../hooks/useNow";
 import { pickNextUp } from "../../lib/eventList";
+import { formatRecordDay } from "../../lib/record";
 import { pluralize } from "../../lib/utils";
 import type { Attendance, CampusEvent } from "../../types";
 import { Alert } from "../common/Alert";
@@ -15,7 +16,7 @@ import { EmptyState } from "../common/EmptyState";
 import { ListRow } from "../common/ListRow";
 import { OrganizationLogo } from "../common/OrganizationLogo";
 import { Skeleton } from "../common/Skeleton";
-import { StatusBadge } from "../common/StatusBadge";
+import { attendanceStatusKind, StatusBadge } from "../common/StatusBadge";
 import { CheckInModal } from "../events/CheckInModal";
 import { NextUpStrip } from "../events/NextUpStrip";
 import { CalendarFeedSection } from "./CalendarFeedSection";
@@ -187,7 +188,9 @@ export const MyInvolvementView: React.FC = () => {
                 to={`${base}/clubs/${membership.organization.slug}`}
                 meta={[
                   membership.role === "officer" ? membership.officer_title || "Officer" : "Member",
-                  `Since ${shortDate(membership.created_at)}`,
+                  ...(membership.joined_on
+                    ? [`Since ${formatRecordDay(membership.joined_on)}`]
+                    : []),
                 ]}
                 status={
                   membership.state === "pending" ? <StatusBadge status="request_pending" /> : null
@@ -238,7 +241,7 @@ export const MyInvolvementView: React.FC = () => {
                     shortDate(attendance.checked_in_at),
                     event.organization?.name ?? event.location,
                   ]}
-                  status={<StatusBadge status="checked_in" />}
+                  status={<StatusBadge status={attendanceStatusKind(attendance.source)} />}
                 />
               );
             })}

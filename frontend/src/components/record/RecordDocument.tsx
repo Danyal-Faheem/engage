@@ -21,18 +21,18 @@ import { EmptyState } from "../common/EmptyState";
 
 /** Props for {@link RecordDocument}. */
 export interface RecordDocumentProps {
-  /** The record to show: its badges, then its terms. A shared record has no club slugs. */
-  record: Pick<PublicInvolvementRecord, "badges" | "terms">;
+  /** The record: its badges, its terms, then its imports. A shared record has no club slugs. */
+  record: Pick<PublicInvolvementRecord, "badges" | "terms" | "imported">;
 }
 
 /**
- * Lists a record's badges and terms, or an empty state when there is nothing on it yet.
+ * Lists a record's badges, terms and imported history, or an empty state when it has none.
  *
  * @param props - The record to show.
  * @returns The record body.
  */
 export const RecordDocument: React.FC<RecordDocumentProps> = ({ record }) => {
-  if (record.terms.length === 0 && record.badges.length === 0) {
+  if (record.terms.length === 0 && record.badges.length === 0 && record.imported.length === 0) {
     return (
       <EmptyState
         title="Nothing on the record yet"
@@ -45,6 +45,13 @@ export const RecordDocument: React.FC<RecordDocumentProps> = ({ record }) => {
       {record.badges.length > 0 && <RecordBadgesSection badges={record.badges} />}
       {record.terms.map((term) => (
         <RecordTermSection key={term.id ?? "other"} term={term} />
+      ))}
+      {record.imported.map((history, index) => (
+        <RecordImportSection
+          key={history.source_label}
+          headingId={`record-import-${index}`}
+          history={history}
+        />
       ))}
     </div>
   );
@@ -123,21 +130,7 @@ const RecordTermSection: React.FC<RecordTermSectionProps> = ({ term }) => {
         </p>
       </div>
 
-      {term.clubs.length > 0 && (
-        <div className="space-y-2">
-          <h3 className="text-small font-semibold text-text">Clubs</h3>
-          <ul className="divide-y divide-border border-y border-border">
-            {term.clubs.map((club) => (
-              <li key={`${club.organization_name}-${club.joined_on}`} className="py-2.5">
-                <p className="text-body font-semibold text-text">{club.organization_name}</p>
-                <p className="text-small text-muted">
-                  {clubRoleLabel(club)} · {clubSpanLabel(club)}
-                </p>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+      <RecordClubs clubs={term.clubs} />
 
       {term.officer_roles.length > 0 && (
         <div className="space-y-2">
@@ -158,21 +151,86 @@ const RecordTermSection: React.FC<RecordTermSectionProps> = ({ term }) => {
         </div>
       )}
 
-      {term.events.length > 0 && (
-        <div className="space-y-2">
-          <h3 className="text-small font-semibold text-text">Events attended</h3>
-          <ul className="divide-y divide-border border-y border-border">
-            {term.events.map((event) => (
-              <li key={`${event.club_name}-${event.starts_on}-${event.title}`} className="py-2.5">
-                <p className="text-body font-semibold text-text">{event.title}</p>
-                <p className="text-small text-muted">
-                  {event.club_name} · {formatRecordDay(event.starts_on)}
-                </p>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+      <RecordEvents events={term.events} />
     </section>
+  );
+};
+
+/** Props for {@link RecordImportSection}. */
+interface RecordImportSectionProps {
+  headingId: string;
+  /** Clubs and events that came from one other system. */
+  history: PublicInvolvementRecord["imported"][number];
+}
+
+/**
+ * Clubs and events from another system. They are apart from the terms, because Engage did not see
+ * them happen.
+ *
+ * @param props - The history from one system.
+ * @returns The section, with a note that Engage did not verify it.
+ */
+const RecordImportSection: React.FC<RecordImportSectionProps> = ({ headingId, history }) => (
+  <section aria-labelledby={headingId} className="space-y-4">
+    <div className="space-y-1">
+      <h2 id={headingId} className="text-heading text-text">
+        Imported from {history.source_label || "another system"}
+      </h2>
+      <p className="text-small text-muted">
+        This history comes from another system. Engage did not verify it.
+      </p>
+    </div>
+    <RecordClubs clubs={history.clubs} />
+    <RecordEvents events={history.events} />
+  </section>
+);
+
+/**
+ * Clubs with the role and the day of joining.
+ *
+ * @param props - The clubs to list.
+ * @returns The list with its heading, or nothing without clubs.
+ */
+const RecordClubs: React.FC<{ clubs: PublicInvolvementTerm["clubs"] }> = ({ clubs }) => {
+  if (clubs.length === 0) return null;
+  return (
+    <div className="space-y-2">
+      <h3 className="text-small font-semibold text-text">Clubs</h3>
+      <ul className="divide-y divide-border border-y border-border">
+        {clubs.map((club) => (
+          <li key={`${club.organization_name}-${club.joined_on}`} className="py-2.5">
+            <p className="text-body font-semibold text-text">{club.organization_name}</p>
+            <p className="text-small text-muted">
+              {clubRoleLabel(club)} · {clubSpanLabel(club)}
+            </p>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+};
+
+/**
+ * Attended events with the club and the day.
+ *
+ * @param props - The events to list.
+ * @returns The list with its heading, or nothing without events.
+ */
+const RecordEvents: React.FC<{ events: PublicInvolvementTerm["events"] }> = ({ events }) => {
+  if (events.length === 0) return null;
+  return (
+    <div className="space-y-2">
+      <h3 className="text-small font-semibold text-text">Events attended</h3>
+      <ul className="divide-y divide-border border-y border-border">
+        {events.map((event) => (
+          <li key={`${event.club_name}-${event.starts_on}-${event.title}`} className="py-2.5">
+            <p className="text-body font-semibold text-text">{event.title}</p>
+            <p className="text-small text-muted">
+              {event.club_name} · {formatRecordDay(event.starts_on)}
+            </p>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 };

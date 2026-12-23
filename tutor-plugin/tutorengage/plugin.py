@@ -81,6 +81,12 @@ hooks.Filters.CONFIG_DEFAULTS.add_items(
         ("ENGAGE_AUDIT_RETENTION_DAYS", 730),
         ("ENGAGE_EVENT_ANSWER_RETENTION_DAYS", 90),
         ("ENGAGE_SYNC_RETENTION_DAYS", 30),
+        ("ENGAGE_IMPORT_RETENTION_DAYS", 30),
+        ("ENGAGE_IMPORT_UNCLAIMED_DAYS", 400),
+        # The most rows one import file may have, 1 or more.
+        ("ENGAGE_IMPORT_MAX_ROWS", 20000),
+        # Whether imported attendance, officer seats and memberships earn badges.
+        ("ENGAGE_IMPORT_COUNTS_FOR_BADGES", False),
         ("ENGAGE_LOG_LEVEL", "INFO"),
         # "text" or "json".
         ("ENGAGE_LOG_FORMAT", "text"),

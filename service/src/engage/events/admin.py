@@ -104,6 +104,8 @@ class EventAdmin(ServiceErrorAdminMixin):
         "series_detached",
         # Covers are attached through the API, which checks they belong to the hosting club.
         "cover",
+        # Only an import sets it. Reports and badges depend on it.
+        "source",
         "created_at",
         "updated_at",
     )
@@ -279,6 +281,7 @@ class AttendanceAdmin(NamelessLogAdminMixin):
     list_display = ("registration", "checked_in_at", "voided_at")
     readonly_fields = (
         "registration",
+        "source",
         "checked_in_at",
         "checked_in_by",
         "voided_at",

@@ -355,6 +355,10 @@ class LaunchGrant(models.Model):
         return self.revoked_at is not None
 
 
+# The display name of a launch that says nothing about the learner's name.
+NAMELESS_LEARNER = "LTI user"
+
+
 class PendingLaunch(models.Model):
     """Short-lived pending LTI resource launch awaiting navigation or identity completion."""
 

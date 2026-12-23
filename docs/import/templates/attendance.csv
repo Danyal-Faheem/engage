@@ -1,0 +1,7 @@
+event_source_id,person_source_id,checked_in_at
+event-9001,S-0001,2023-10-17 17:52
+event-9001,S-0002,2023-10-17 18:05
+event-9001,S-0003,
+event-9002,S-0002,
+event-9003,S-0002,2024-03-12T16:10:00-04:00
+event-9003,S-0004,

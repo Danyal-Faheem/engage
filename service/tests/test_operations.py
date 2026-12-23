@@ -203,6 +203,26 @@ def test_doctor_checks_the_public_base_url(
 @pytest.mark.django_db
 @pytest.mark.usefixtures("doctor_ready")
 @pytest.mark.parametrize(
+    ("name", "quiet", "loud", "line"),
+    [
+        ("ENGAGE_IMPORT_RETENTION_DAYS", 365, 366, "[WARN] ENGAGE_IMPORT_RETENTION_DAYS keeps"),
+        ("ENGAGE_IMPORT_UNCLAIMED_DAYS", 3650, 3651, "[WARN] ENGAGE_IMPORT_UNCLAIMED_DAYS keeps"),
+        ("ENGAGE_IMPORT_COUNTS_FOR_BADGES", False, True, "[INFO] ENGAGE_IMPORT_COUNTS_FOR_BADGES"),
+    ],
+)
+def test_doctor_says_when_imported_data_is_kept_long_or_earns_badges(
+    settings: Any, name: str, quiet: Any, loud: Any, line: str
+) -> None:
+    for value, shown in ((quiet, False), (loud, True)):
+        setattr(settings, name, value)
+        out = io.StringIO()
+        call_command("engage_doctor", skip_network=True, no_color=True, stdout=out)
+        assert (line in out.getvalue()) == shown
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("doctor_ready")
+@pytest.mark.parametrize(
     ("campus_zone", "event_zones", "warned_zone"),
     [
         ("", ["UTC", "Asia/Dubai", "Asia/Dubai"], "Asia/Dubai"),

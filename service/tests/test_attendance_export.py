@@ -261,7 +261,7 @@ def test_formula_injection_guard(
     reader = csv.reader(io.StringIO(content))
     rows = list(reader)
     header = rows[0]
-    assert header == ["display_name", "registration_status", "checked_in_at", "voided"]
+    assert header == ["display_name", "registration_status", "checked_in_at", "voided", "source"]
 
     names = [row[0] for row in rows[1:]]
     assert "'=CMD|' /C calc'!A0" in names
@@ -320,7 +320,13 @@ def test_lms_username_column_course_space_vs_regular_club(
     resp_club = api_client.get(f"/api/v1/events/{club_event.id}/attendance.csv")
     content_club = b"".join(resp_club.streaming_content).decode("utf-8")
     header_club = list(csv.reader(io.StringIO(content_club)))[0]
-    assert header_club == ["display_name", "registration_status", "checked_in_at", "voided"]
+    assert header_club == [
+        "display_name",
+        "registration_status",
+        "checked_in_at",
+        "voided",
+        "source",
+    ]
 
     # 2. On course space: lms_username column present with Subquery value
     create_membership_for_staff(staff_user, space, member_user, state=Membership.State.ACTIVE)

@@ -12,10 +12,12 @@ from django.db import transaction
 from django.db.models import Q, QuerySet
 from django.utils import timezone
 
+from engage.accounts.privacy import purge_joined_accounts
 from engage.audit.models import AuditEvent
 from engage.connectors.models import Course, Enrollment, ExternalUser, SyncJob
 from engage.events.models import CheckInAttempt, RegistrationAnswer
 from engage.identity.models import OAuthAttempt, SAMLAttempt, SAMLReplay
+from engage.imports.purge import purge_import_data, purge_unclaimed_accounts
 from engage.jobs.models import Job
 from engage.lti.models import (
     AgsScoreJob,
@@ -40,7 +42,8 @@ class Command(BaseCommand):
 
     help = (
         "Purge expired or consumed transient records (sessions, OAuth, LTI, CheckIn, Connectors, "
-        "unreferenced media)."
+        "import files and rows, unreferenced media). Erase imported accounts that nobody signed in "
+        "to, and accounts that were joined to one that is erased."
     )
 
     def add_arguments(self, parser: CommandParser) -> None:
@@ -206,6 +209,15 @@ class Command(BaseCommand):
                     model_count += len(pks)
                 total_count += model_count
                 self.stdout.write(f"{name}: {model_count} row(s) purged.")
+
+        imports = purge_import_data(now=now, dry_run=dry_run)
+        imports |= purge_unclaimed_accounts(now=now, dry_run=dry_run)
+        imports["User (joined to an erased one)"] = purge_joined_accounts(dry_run=dry_run)
+        for name, count in imports.items():
+            total_count += count
+            self.stdout.write(
+                f"{prefix}{name}: {count} row(s) {'would be purged' if dry_run else 'purged'}."
+            )
 
         media_count = purge_unreferenced_media(now=now, dry_run=dry_run)
         total_count += media_count

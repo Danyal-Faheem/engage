@@ -35,7 +35,13 @@ from engage.connectors.services import note_launch
 from engage.http_guard import _DEFAULT_PORTS, _HOST_PATTERN, _is_ip_literal, ascii_host
 from engage.identity.flows import initiate_provider_login, render_identity_error
 from engage.identity.models import LoginProvider
-from engage.identity.services import InactiveUserError, resolve_lti_only_user
+from engage.identity.services import (
+    InactiveUserError,
+    UnclaimedAccountError,
+    complete_first_launch,
+    lock_launch_account,
+    resolve_lti_only_user,
+)
 
 from .ags import bind_coupled_event_line_item
 from .models import (
@@ -477,7 +483,33 @@ def continue_view(request: HttpRequest, token: str) -> HttpResponse:
         HttpResponse redirect to the target course context or external OAuth provider.
     """
     token_hash = _digest(token)
+    try:
+        return _consume_launch(request, token_hash)
+    except UnclaimedAccountError:
+        # The launch passed every check, and its transaction is rolled back. The account has to be
+        # locked before the launch row, the order an erasure uses, so it is completed on its own.
+        pending = PendingLaunch.objects.filter(token_hash=token_hash).first()
+        if pending is not None:
+            complete_first_launch(pending)
+    return _consume_launch(request, token_hash)
+
+
+@sensitive_variables("token_hash")
+def _consume_launch(request: HttpRequest, token_hash: str) -> HttpResponse:
+    """Check a pending launch, sign its user in and mark it used, in one transaction.
+
+    Args:
+        request: Incoming HTTP GET request.
+        token_hash: Digest of the token from the launch redirection URL.
+
+    Returns:
+        HttpResponse redirect to the target course context or external OAuth provider.
+
+    Raises:
+        UnclaimedAccountError: If this is the first sign-in to an imported account.
+    """
     with transaction.atomic():
+        lock_launch_account(token_hash)
         pending = (
             PendingLaunch.objects.select_for_update(of=("self",))
             .select_related(

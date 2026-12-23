@@ -39,6 +39,10 @@ from engage.feedback.models import COMMENT_MAX
 from engage.health.checklist import ITEM_STATES, MANUAL_KEYS, ItemStatus
 from engage.health.models import RUN_STATES, HealthCheckRun
 from engage.health.services import doc_url
+from engage.identity.models import LoginProvider
+from engage.imports.models import ImportBatch, ImportedSeat, ImportKind, ImportRow
+from engage.imports.people import closed_sign_in
+from engage.lti.models import LTIRegistration
 from engage.media.models import MediaAsset
 from engage.moderation.models import (
     REPORT_DETAILS_MAX_LENGTH,
@@ -571,6 +575,12 @@ class MembershipSerializer(serializers.ModelSerializer):
     organization = OrganizationShortSerializer(read_only=True)
     user = UserMeSerializer(read_only=True)
     term_ends_on = serializers.DateField(read_only=True, allow_null=True)
+    joined_on = serializers.SerializerMethodField(
+        help_text="The day the person joined. Null for a request that waits."
+    )
+    has_signed_in = serializers.SerializerMethodField(
+        help_text="False for a member whose account came from an import and is not used yet."
+    )
 
     class Meta:
         model = Membership
@@ -582,9 +592,22 @@ class MembershipSerializer(serializers.ModelSerializer):
             "state",
             "officer_title",
             "term_ends_on",
+            "joined_on",
+            "has_signed_in",
             "created_at",
         )
         read_only_fields = fields
+
+    @extend_schema_field(serializers.DateField(allow_null=True))
+    def get_joined_on(self, obj: Membership) -> str | None:
+        """Return the join date on the campus calendar, as the involvement record shows it."""
+        if obj.state == Membership.State.PENDING:
+            return None
+        return timezone.localdate(obj.decision_at or obj.created_at).isoformat()
+
+    def get_has_signed_in(self, obj: Membership) -> bool:
+        """Return whether anyone has used the member's account."""
+        return obj.user.unclaimed_since is None
 
 
 class PublicMemberSerializer(serializers.ModelSerializer):
@@ -1111,6 +1134,7 @@ class EventDetailSerializer(EventViewerSerializer):
             "description",
             "category",
             "status",
+            "source",
             "audience",
             "starts_at",
             "ends_at",
@@ -1514,6 +1538,7 @@ class AttendanceSerializer(serializers.ModelSerializer):
             "checked_in_at",
             "checked_in_by",
             "is_voided",
+            "source",
             "created_at",
         )
         read_only_fields = fields
@@ -1619,6 +1644,16 @@ class InvolvementBadgeSerializer(serializers.Serializer):
     awarded_on = serializers.DateField()
 
 
+class InvolvementImportSerializer(serializers.Serializer):
+    """Clubs and events imported from another system. Engage verified none of them."""
+
+    source_label = serializers.CharField(
+        help_text="Name of the system they came from. Empty when it is not known."
+    )
+    clubs = InvolvementClubSerializer(many=True)
+    events = InvolvementEventSerializer(many=True)
+
+
 class InvolvementRecordSerializer(serializers.Serializer):
     """A student's involvement record: badges, then the clubs and events grouped by term."""
 
@@ -1626,6 +1661,7 @@ class InvolvementRecordSerializer(serializers.Serializer):
     campus_name = serializers.SerializerMethodField()
     badges = InvolvementBadgeSerializer(many=True)
     terms = InvolvementTermSerializer(many=True)
+    imported = InvolvementImportSerializer(many=True)
 
     @extend_schema_field(str)
     def get_campus_name(self, obj: Any) -> str:
@@ -1679,10 +1715,18 @@ class PublicInvolvementTermSerializer(serializers.Serializer):
     officer_roles = PublicInvolvementOfficerRoleSerializer(many=True)
 
 
+class PublicInvolvementImportSerializer(InvolvementImportSerializer):
+    """Imported clubs and events on a shared record. The clubs' slugs are left out."""
+
+    clubs = PublicInvolvementClubSerializer(many=True)  # type: ignore[assignment]
+    events = PublicInvolvementEventSerializer(many=True)  # type: ignore[assignment]
+
+
 class PublicInvolvementRecordSerializer(InvolvementRecordSerializer):
     """A shared record, with the day its link stops working. It names clubs but not their slugs."""
 
     terms = PublicInvolvementTermSerializer(many=True)  # type: ignore[assignment]
+    imported = PublicInvolvementImportSerializer(many=True)
     expires_on = serializers.DateField()
 
 
@@ -2675,6 +2719,13 @@ class OrganizationTotalsSerializer(serializers.Serializer[dict[str, Any]]):
     repeat_attendees = serializers.IntegerField()
 
 
+class ImportedHistorySerializer(serializers.Serializer[dict[str, Any]]):
+    """Imported past events and their attendance in the range. No other count includes them."""
+
+    events = serializers.IntegerField()
+    attendances = serializers.IntegerField()
+
+
 class ReportOrganizationSerializer(serializers.Serializer[dict[str, Any]]):
     """The organization a report is about."""
 
@@ -2704,6 +2755,7 @@ class OrganizationReportSerializer(serializers.Serializer[dict[str, Any]]):
     data_through = serializers.DateField(allow_null=True)
     days_missing = serializers.IntegerField()
     totals = OrganizationTotalsSerializer()
+    imported_history = ImportedHistorySerializer()
     series = ReportSeriesPointSerializer(many=True)
     events = OrganizationEventSerializer(many=True)
 
@@ -2881,3 +2933,235 @@ class SetupAcknowledgeSerializer(serializers.Serializer[dict[str, Any]]):
 
     key = serializers.ChoiceField(choices=MANUAL_KEYS)
     note = serializers.CharField(required=False, allow_blank=True, default="", max_length=300)
+
+
+class ImportBatchSerializer(serializers.ModelSerializer):
+    """An import: its file, where it stands, and how many rows had which result.
+
+    ``mapping`` is a suggestion until staff save it. A column that staff left out has an empty
+    field, also in the suggestion for the next file of the same system. ``counts`` says what is
+    expected once the rows are checked, and what happened once they are applied.
+    ``counts.written`` is how many rows the import has created or updated so far, or connected to
+    an account that existed, also when it failed or was cancelled after that. ``counts.remarks``
+    is how many rows that create or update something have a remark that staff should read. Before
+    the first check ``counts`` is empty.
+    """
+
+    mapping = serializers.DictField(child=serializers.CharField(), read_only=True)
+    headers = serializers.ListField(child=serializers.CharField(), read_only=True)
+    counts = serializers.DictField(child=serializers.IntegerField(), read_only=True)
+    sign_in_name = serializers.SerializerMethodField(
+        help_text="The sign-in that the people of the file use. Empty for other kinds of file."
+    )
+    created_by_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ImportBatch
+        fields = (
+            "id",
+            "kind",
+            "source_key",
+            "source_label",
+            "sign_in_name",
+            "original_filename",
+            "status",
+            "headers",
+            "mapping",
+            "counts",
+            "error_message",
+            "created_by_name",
+            "created_at",
+            "validated_at",
+            "applied_at",
+            "finished_at",
+        )
+        read_only_fields = fields
+
+    def get_sign_in_name(self, obj: ImportBatch) -> str:
+        """Return the name of the login provider or LTI platform."""
+        return str(obj.login_provider or obj.lti_registration or "")
+
+    def get_created_by_name(self, obj: ImportBatch) -> str:
+        """Return who uploaded the file. An erased account has no name."""
+        return str(obj.created_by or "")
+
+
+class ImportBatchCreateSerializer(serializers.Serializer[dict[str, Any]]):
+    """Multipart fields for uploading a file to import."""
+
+    file = serializers.FileField(allow_empty_file=False)
+    kind = serializers.ChoiceField(choices=ImportKind.choices)
+    source_key = serializers.SlugField(
+        max_length=64, help_text="Short name of the other system. Its ids are unique within it."
+    )
+    source_label = serializers.CharField(
+        max_length=200, help_text="Name of the other system, shown on imported history."
+    )
+    login_provider_id = serializers.PrimaryKeyRelatedField(
+        queryset=LoginProvider.objects.all(), required=False, allow_null=True
+    )
+    lti_registration_id = serializers.PrimaryKeyRelatedField(
+        queryset=LTIRegistration.objects.all(), required=False, allow_null=True
+    )
+
+    def validate_login_provider_id(self, value: LoginProvider | None) -> LoginProvider | None:
+        """Refuse a login provider that is turned off."""
+        if problem := closed_sign_in(value):
+            raise serializers.ValidationError(problem)
+        return value
+
+    def validate_lti_registration_id(self, value: LTIRegistration | None) -> LTIRegistration | None:
+        """Refuse an LTI registration that is turned off or waits for approval."""
+        if problem := closed_sign_in(value):
+            raise serializers.ValidationError(problem)
+        return value
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        """Require one sign-in for a file of people, and none for other files."""
+        chosen = [name for name in ("login_provider_id", "lti_registration_id") if attrs.get(name)]
+        if attrs["kind"] == ImportKind.PEOPLE and len(chosen) != 1:
+            raise serializers.ValidationError(
+                {"login_provider_id": "Choose the one sign-in that these people use."}
+            )
+        if attrs["kind"] != ImportKind.PEOPLE and chosen:
+            raise serializers.ValidationError({chosen[0]: "Only a file of people needs a sign-in."})
+        return attrs
+
+
+class ImportMappingSerializer(serializers.Serializer[dict[str, Any]]):
+    """Which column is which field."""
+
+    mapping = serializers.DictField(
+        child=serializers.CharField(allow_blank=True),
+        help_text="Column name to field name. An empty field leaves the column out.",
+    )
+
+
+class ImportApplySerializer(serializers.Serializer[dict[str, Any]]):
+    """Which check of the rows is applied."""
+
+    validated_at = serializers.DateTimeField(
+        help_text="The value of the import that was reviewed. A later check is refused."
+    )
+
+
+class ImportRowNoteSerializer(serializers.Serializer[dict[str, str]]):
+    """One problem or remark about a row. An empty ``field`` means the whole row."""
+
+    field = serializers.CharField(read_only=True)
+    code = serializers.CharField(read_only=True)
+    message = serializers.CharField(read_only=True)
+
+
+class ImportRowSerializer(serializers.ModelSerializer):
+    """A row of an import, with what it does. This is the only place that shows ``email_hint``."""
+
+    values = serializers.DictField(read_only=True)
+    errors = ImportRowNoteSerializer(many=True, read_only=True)  # type: ignore[assignment]
+    changed = serializers.ListField(
+        child=serializers.CharField(),
+        read_only=True,
+        help_text="The fields that an update changes. Empty for other rows.",
+    )
+    matches = serializers.SerializerMethodField(
+        help_text=(
+            "Names of what Engage has now for the IDs in the row, as ``club``, ``person`` and "
+            "``event``. One that was not found is left out."
+        )
+    )
+
+    class Meta:
+        model = ImportRow
+        fields = ("row_number", "action", "values", "errors", "changed", "matches", "applied_at")
+        read_only_fields = fields
+
+    @extend_schema_field(serializers.DictField(child=serializers.CharField()))
+    def get_matches(self, obj: ImportRow) -> dict[str, str]:
+        """Return the names for this row. The view looks up those of a whole page at once."""
+        matches: dict[int, dict[str, str]] = self.context["matches"]
+        return matches[obj.pk]
+
+
+class ImportedSeatSerializer(serializers.ModelSerializer):
+    """An officer seat from a file, with the decision of campus staff."""
+
+    organization = OrganizationShortSerializer(source="membership.organization", read_only=True)
+    member_name = serializers.CharField(source="membership.user.display_name", read_only=True)
+    has_signed_in = serializers.SerializerMethodField()
+    term_name = serializers.CharField(source="term.name", default="", read_only=True)
+    ends_on = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ImportedSeat
+        fields = (
+            "id",
+            "organization",
+            "member_name",
+            "has_signed_in",
+            "source_label",
+            "officer_title",
+            "term_name",
+            "ends_on",
+            "outcome",
+            "skip_reason",
+        )
+        read_only_fields = fields
+
+    def get_has_signed_in(self, obj: ImportedSeat) -> bool:
+        """Return whether anyone has used the member's account."""
+        return obj.membership.user.unclaimed_since is None
+
+    @extend_schema_field(serializers.DateField(allow_null=True))
+    def get_ends_on(self, obj: ImportedSeat) -> str | None:
+        """Return the last day of the seat: its own, or that of its term."""
+        day = obj.ends_on or (obj.term.ends_on if obj.term is not None else None)
+        return day.isoformat() if day is not None else None
+
+
+class ImportSeatDecisionSerializer(serializers.Serializer[dict[str, Any]]):
+    """Request body that approves or declines officer seats."""
+
+    seat_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1), allow_empty=False, max_length=200
+    )
+    approve = serializers.BooleanField()
+
+
+class ImportColumnSerializer(serializers.Serializer[dict[str, Any]]):
+    """A field that a column can be set to."""
+
+    name = serializers.CharField(read_only=True)
+    required = serializers.BooleanField(read_only=True)  # type: ignore[assignment]
+
+
+class ImportKindOptionSerializer(serializers.Serializer[dict[str, Any]]):
+    """A kind of file and its fields."""
+
+    kind = serializers.ChoiceField(choices=ImportKind.choices, read_only=True)
+    columns = ImportColumnSerializer(many=True, read_only=True)
+
+
+class ImportSourceSerializer(serializers.Serializer[dict[str, Any]]):
+    """A system that something was imported from before."""
+
+    source_key = serializers.CharField(read_only=True)
+    source_label = serializers.CharField(read_only=True)
+
+
+class ImportSignInSerializer(serializers.Serializer[Any]):
+    """A sign-in that the people of a file can use."""
+
+    id = serializers.UUIDField(read_only=True)
+    name = serializers.CharField(source="__str__", read_only=True)
+
+
+class ImportChoicesSerializer(serializers.Serializer[dict[str, Any]]):
+    """What staff can choose when they upload a file and set its columns."""
+
+    kinds = ImportKindOptionSerializer(many=True, read_only=True)
+    sources = ImportSourceSerializer(many=True, read_only=True)
+    login_providers = ImportSignInSerializer(many=True, read_only=True)
+    lti_registrations = ImportSignInSerializer(many=True, read_only=True)
+    campus_time_zone = serializers.CharField(
+        read_only=True, help_text="The zone of a time that has neither an offset nor a zone."
+    )

@@ -150,6 +150,12 @@ def all_checks(*, network: bool, retry: bool = True) -> tuple[Check, ...]:
         ),
         Check("staticfiles", "Static files", static, install_checks.check_staticfiles),
         Check("public_url", "Public address", course_data, install_checks.check_public_base_url),
+        Check(
+            "imports",
+            "Imports",
+            "configuration.md#audit-observability--rate-limiting",
+            install_checks.check_imports,
+        ),
         Check("insecure_local", "Secure cookies", core, install_checks.check_insecure_local),
         Check("debug_exposed", "Debug mode", core, install_checks.check_debug_exposed),
         Check(

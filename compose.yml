@@ -11,12 +11,16 @@ x-engage-build: &engage-build
   dockerfile: service/Dockerfile
 
 # Settings that engage-init, engage and engage-worker all read. An empty value means the default in
-# service/src/engage/project/settings.py. The three retention settings must be the same everywhere:
+# service/src/engage/project/settings.py. The four retention settings must be the same everywhere:
 # engage_purge_expired runs in engage-init and engage-worker, and operators run it in engage.
 x-engage-shared: &engage-shared
   ENGAGE_AUDIT_RETENTION_DAYS: ${ENGAGE_AUDIT_RETENTION_DAYS:-}
   ENGAGE_EVENT_ANSWER_RETENTION_DAYS: ${ENGAGE_EVENT_ANSWER_RETENTION_DAYS:-}
   ENGAGE_SYNC_RETENTION_DAYS: ${ENGAGE_SYNC_RETENTION_DAYS:-}
+  ENGAGE_IMPORT_RETENTION_DAYS: ${ENGAGE_IMPORT_RETENTION_DAYS:-}
+  ENGAGE_IMPORT_UNCLAIMED_DAYS: ${ENGAGE_IMPORT_UNCLAIMED_DAYS:-}
+  ENGAGE_IMPORT_MAX_ROWS: ${ENGAGE_IMPORT_MAX_ROWS:-}
+  ENGAGE_IMPORT_COUNTS_FOR_BADGES: ${ENGAGE_IMPORT_COUNTS_FOR_BADGES:-}
   ENGAGE_LOG_FORMAT: ${ENGAGE_LOG_FORMAT:-}
   ENGAGE_LOG_LEVEL: ${ENGAGE_LOG_LEVEL:-}
   # An invalid value in one of these stops Engage at start-up. engage-init reads them too, so an upgrade
@@ -172,6 +176,9 @@ services:
     build: *engage-build
     restart: unless-stopped
     stop_signal: SIGTERM
+    # Compose kills after 10 seconds. The worker finishes its job first, and a piece of an import
+    # takes up to a minute.
+    stop_grace_period: 90s
     environment:
       <<: [*engage-shared, *engage-sync]
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?set DJANGO_SECRET_KEY}

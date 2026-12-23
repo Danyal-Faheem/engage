@@ -57,6 +57,7 @@ from .models import (
     EventQuestion,
     EventReview,
     EventSeries,
+    RecordSource,
     Registration,
     RegistrationAnswer,
 )
@@ -112,6 +113,12 @@ _LIVE_STATUSES: tuple[str, ...] = (
 
 # Frontend keypad length mirrors this in frontend/src/lib/checkin.ts; change both together.
 CHECKIN_PIN_LENGTH = 6
+UPCOMING_EVENT_REFUSAL = "Create upcoming events in Engage so members are notified."
+# Reports, badges and feedback leave an imported event out, so it stays in the past.
+IMPORTED_EVENT_REFUSAL = (
+    "This event was imported from another system, so it cannot end in the future. Create a new "
+    "event instead."
+)
 
 # What an officer sees when no usable ENGAGE_SECRETS_KEY is set on the server.
 CHECKIN_KEY_NEEDS_ADMIN = (
@@ -1080,6 +1087,216 @@ def create_event(
     return event
 
 
+def lock_shared_events(user: User, joined: User) -> list[Event]:
+    """Lock the events that two accounts are both registered for, before any club row.
+
+    Args:
+        user: The account that stays when the two are joined.
+        joined: The launch-only account that goes.
+
+    Returns:
+        The locked events, in primary key order.
+    """
+    return list(
+        Event.objects.select_for_update()
+        .filter(
+            pk__in=Registration.objects.filter(user=user).values("event_id"),
+        )
+        .filter(pk__in=Registration.objects.filter(user=joined).values("event_id"))
+        .order_by("pk")
+    )
+
+
+def _says_more(attendance: Attendance, current: Attendance | None) -> bool:
+    """Check whether an attendance has to replace another one of the same person at an event.
+
+    Args:
+        attendance: The attendance of the account that goes.
+        current: The attendance of the account that stays, if it has one.
+
+    Returns:
+        True when there is no other one. Otherwise a check-in that a person voided comes first,
+        then one that counts because its registration was not cancelled, then a recorded time.
+    """
+
+    def weight(row: Attendance) -> tuple[bool, bool, bool]:
+        is_registered = row.registration.status == Registration.Status.REGISTERED
+        return row.is_voided, is_registered, not row.time_is_assumed
+
+    return current is None or weight(attendance) > weight(current)
+
+
+def join_registrations(user: User, joined: User, shared: Sequence[Event]) -> None:
+    """Give every registration of a launch-only account to the account it is joined to.
+
+    An import can register both accounts for one past event. The registration of the account that
+    stays is kept. When it has no attendance, or the one of the other account says more, it takes
+    that one, with the status it belongs to.
+
+    Args:
+        user: The account that stays.
+        joined: The account that goes.
+        shared: The locked events both accounts are registered for. All of them are imported.
+    """
+    registrations = {
+        (registration.user_id, registration.event_id): registration
+        for registration in Registration.objects.select_for_update(of=("self",))
+        .select_related("attendance")
+        .filter(event__in=shared, user__in=(user, joined))
+        .order_by("pk")
+    }
+    for event in shared:
+        own = registrations[user.pk, event.pk]
+        other = registrations[joined.pk, event.pk]
+        attendance = getattr(other, "attendance", None)
+        current = getattr(own, "attendance", None)
+        if attendance is not None and _says_more(attendance, current):
+            if current is not None:
+                current.delete()
+            for field in ("status", "cancelled_by_id", "cancelled_at"):
+                setattr(own, field, getattr(other, field))
+            own.save(update_fields=["status", "cancelled_by", "cancelled_at", "updated_at"])
+            attendance.registration = own
+            attendance.save(update_fields=["registration", "updated_at"])
+        elif attendance is not None:
+            attendance.delete()
+        # An attendance protects its registration, so this comes after it.
+        other.delete()
+    Registration.objects.filter(user=joined).update(user=user)
+
+
+def _move_assumed_check_ins(event: Event, old_start: datetime) -> None:
+    """Move the check-ins that an import put at the start of an event, when the start moves.
+
+    Args:
+        event: The locked event, with its new times saved.
+        old_start: When the event started before.
+    """
+    if event.source == RecordSource.IMPORTED and event.starts_at != old_start:
+        Attendance.objects.filter(registration__event=event, time_is_assumed=True).update(
+            checked_in_at=event.starts_at, updated_at=timezone.now()
+        )
+
+
+@transaction.atomic
+def import_past_event(
+    actor: User, organization: Organization, event: Event | None, fields: Mapping[str, Any]
+) -> Event:
+    """Record an event that another system ran, or write new values to one recorded before.
+
+    The event is published at once, because it is history. No one is told, and it gets no check-in
+    PIN. A club that is inactive or archived today can still have past events.
+
+    Args:
+        actor: Campus staff member who runs the import.
+        organization: The club that ran the event.
+        event: The imported event to change, or None to record a new one.
+        fields: The values to write. A new event needs ``title``, ``starts_at`` and ``ends_at``.
+
+    Returns:
+        The saved event.
+
+    Raises:
+        PermissionDenied: If the actor is not campus staff.
+        ValidationError: If a value is refused or the event has not ended yet.
+    """
+    if not _is_staff(actor):
+        raise PermissionDenied("Only campus staff can import events.")
+    if event is None:
+        locked = Event(
+            organization=organization,
+            creator=actor,
+            source=RecordSource.IMPORTED,
+            status=Event.Status.PUBLISHED,
+            audience=_audience_for(organization, None),
+            timezone=settings.TIME_ZONE,
+        )
+    else:
+        locked = Event.objects.select_for_update().get(pk=event.pk)
+        locked.calendar_sequence += 1
+    old_start = locked.starts_at
+    for field, value in fields.items():
+        setattr(locked, field, value)
+    locked.full_clean()
+    if locked.ends_at > timezone.now():
+        raise ValidationError({"ends_at": UPCOMING_EVENT_REFUSAL})
+    locked.save()
+    if event is not None:
+        _move_assumed_check_ins(locked, old_start)
+    return locked
+
+
+@transaction.atomic
+def import_attendance(
+    actor: User, event: Event, arrivals: Mapping[UUID, datetime | None]
+) -> dict[UUID, tuple[Attendance | None, bool]]:
+    """Record that people were at an imported event. No one is told, and no grade is sent.
+
+    A check-in that is there already stays as it is, also when it was voided.
+
+    Args:
+        actor: Campus staff member who runs the import.
+        event: The imported event.
+        arrivals: When each person arrived, by the primary key of their account. None means the
+            start of the event.
+
+    Returns:
+        For each person the attendance, and whether it was created. The attendance is None when
+        the person's registration was cancelled in Engage.
+
+    Raises:
+        PermissionDenied: If the actor is not campus staff, or an account is closed.
+        ValidationError: If the event was not imported, or is not published any more.
+    """
+    if not _is_staff(actor):
+        raise PermissionDenied("Only campus staff can import attendance.")
+    users = User.objects.select_for_update(no_key=True).filter(pk__in=arrivals).order_by("pk")
+    if sum(user.is_active and user.deleted_at is None for user in users) != len(arrivals):
+        raise PermissionDenied("This account is closed.")
+    event = Event.objects.select_for_update().get(pk=event.pk)
+    if event.source != RecordSource.IMPORTED:
+        raise ValidationError("Only an imported event can get imported attendance.")
+    if event.status != Event.Status.PUBLISHED:
+        raise ValidationError("This event was cancelled in Engage.")
+    registrations = {
+        registration.user_id: registration
+        for registration in Registration.objects.select_for_update()
+        .filter(event=event, user__in=arrivals)
+        .order_by("pk")
+    }
+    for registration in Registration.objects.bulk_create(
+        Registration(event=event, user_id=user_id)
+        for user_id in arrivals
+        if user_id not in registrations
+    ):
+        registrations[registration.user_id] = registration
+    existing = {
+        attendance.registration_id: attendance
+        for attendance in Attendance.objects.filter(registration__in=registrations.values())
+    }
+    created = {
+        attendance.registration_id: attendance
+        for attendance in Attendance.objects.bulk_create(
+            Attendance(
+                registration=registration,
+                source=RecordSource.IMPORTED,
+                checked_in_at=arrivals[user_id] or event.starts_at,
+                time_is_assumed=arrivals[user_id] is None,
+            )
+            for user_id, registration in registrations.items()
+            if registration.pk not in existing
+            and registration.status == Registration.Status.REGISTERED
+        )
+    }
+    return {
+        user_id: (
+            existing.get(registration.pk) or created.get(registration.pk),
+            registration.pk in created,
+        )
+        for user_id, registration in registrations.items()
+    }
+
+
 def _transition_status(locked: Event, actor: User, requested: str, *, audience: str) -> None:
     """Move an event through its lifecycle: draft, waiting for review, published, cancelled.
 
@@ -1136,8 +1353,9 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
 
     Raises:
         PermissionDenied: If actor lacks management rights, or may not change the cover.
-        ValidationError: If event is cancelled, organization is archived, capacity negative, or
-            the cover is not an event cover uploaded for the hosting club.
+        ValidationError: If event is cancelled, organization is archived, capacity negative, an
+            imported event would end in the future, or the cover is not an event cover uploaded for
+            the hosting club.
     """
     locked = Event.objects.select_for_update().select_related("organization").get(pk=event.pk)
     if not can_manage_event(actor, locked):
@@ -1204,6 +1422,8 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
     # calendar sequence, because the calendar never carries the link.
     join_link_changed = locked.online_url != old_online_url
     locked.full_clean()
+    if locked.source == RecordSource.IMPORTED and locked.ends_at > timezone.now():
+        raise ValidationError({"ends_at": IMPORTED_EVENT_REFUSAL})
     if locked.capacity is not None:
         _check_capacity(locked)
     if calendar_changed and requested_status != Event.Status.CANCELLED:
@@ -1213,6 +1433,7 @@ def update_event(actor: User, event: Event, **changes: Any) -> Event:
     if locked.starts_at != old_schedule["starts_at"]:
         # A reminder sent for the old time must not stop the one for the new time.
         ReminderDispatch.objects.filter(registration__event=locked).delete()
+        _move_assumed_check_ins(locked, old_schedule["starts_at"])
     if locked.status == Event.Status.PUBLISHED:
         # A larger capacity, or a waitlist turned on, can open seats. Promotion is a no-op when no
         # seat is free, so a capacity decrease never moves anyone off the waitlist.
@@ -2686,6 +2907,7 @@ def check_in_registration(
     now = timezone.now()
     first_check_in = created or attendance.checked_in_at is None
     attendance.checked_in_at = checked_in_at or now
+    attendance.time_is_assumed = False
     attendance.checked_in_by = actor
     attendance.save()
     if first_check_in:

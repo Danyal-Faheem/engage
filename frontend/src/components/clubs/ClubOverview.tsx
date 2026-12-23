@@ -150,6 +150,9 @@ export const ClubOverview: React.FC<ClubOverviewProps> = ({
                       {termEndLabel(officer.term_ends_on)}
                     </span>
                   )}
+                  {officer.has_signed_in === false && (
+                    <span className="text-small text-muted">Not signed in yet</span>
+                  )}
                 </li>
               ))}
             </ul>

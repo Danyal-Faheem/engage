@@ -594,6 +594,21 @@ def _first_attr(attrs: dict[str, list[str]], names: tuple[str, ...]) -> str:
     return ""
 
 
+def identifies_by_mail_attribute(config: SAMLProviderConfig) -> bool:
+    """Check whether the attribute that identifies people is the one with their email address.
+
+    Args:
+        config: The SAML settings of a login provider.
+
+    Returns:
+        True when the subject attribute is the email attribute, or a usual name of one.
+    """
+    usual = (*_FALLBACK_EMAIL_ATTRS, "emailAddress")
+    names = {name.casefold() for name in (config.email_attribute.strip(), *usual)}
+    subject = config.subject_attribute.strip().casefold()
+    return bool(subject) and subject in names
+
+
 def verify_saml_response(
     config: SAMLProviderConfig,
     *,

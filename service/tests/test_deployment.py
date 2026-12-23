@@ -13,6 +13,8 @@ from django.test import override_settings
 from gunicorn import glogging as gunicorn_glogging
 from gunicorn.util import load_class
 
+from engage.imports.jobs import APPLY_SECONDS
+
 _SCRIPTS_DIR = str(Path(__file__).resolve().parents[1] / "scripts")
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
@@ -971,6 +973,16 @@ def test_compose_passes_the_club_and_event_policies_to_every_service() -> None:
         assert env_vars["ENGAGE_EVENT_APPROVAL"] == "${ENGAGE_EVENT_APPROVAL:-none}"
 
 
+def test_compose_lets_the_worker_finish_a_piece_of_an_import_before_it_stops_it() -> None:
+    """Compose kills a container after 10 seconds, and an import works longer than that at once."""
+    yaml = pytest.importorskip("yaml")
+    services = yaml.safe_load((_REPO_ROOT / "compose.yml").read_text("utf-8"))["services"]
+
+    grace = services["engage-worker"].get("stop_grace_period", "10s")
+
+    assert int(grace.removesuffix("s")) >= APPLY_SECONDS + 30
+
+
 def test_compose_requires_the_secrets_key_for_every_service_that_reads_it() -> None:
     """Compose must refuse to start without ENGAGE_SECRETS_KEY, not run with an empty key.
 
@@ -1021,9 +1033,14 @@ _COMPOSE_ENGAGE_SERVICES = {"engage-init", "engage", "engage-worker"}
                 "ENGAGE_AUDIT_RETENTION_DAYS",
                 "ENGAGE_EVENT_ANSWER_RETENTION_DAYS",
                 "ENGAGE_SYNC_RETENTION_DAYS",
+                "ENGAGE_IMPORT_RETENTION_DAYS",
+                "ENGAGE_IMPORT_UNCLAIMED_DAYS",
             ),
             _COMPOSE_ENGAGE_SERVICES,
         ),
+        # The worker gives badges, and the web service checks them again for a shared record.
+        (("ENGAGE_IMPORT_COUNTS_FOR_BADGES",), _COMPOSE_ENGAGE_SERVICES),
+        (("ENGAGE_IMPORT_MAX_ROWS",), _COMPOSE_ENGAGE_SERVICES),
         (
             (
                 "ENGAGE_LOG_FORMAT",
@@ -1092,6 +1109,8 @@ def test_an_empty_s3_region_is_left_to_boto3() -> None:
         "ENGAGE_AUDIT_RETENTION_DAYS",
         "ENGAGE_EVENT_ANSWER_RETENTION_DAYS",
         "ENGAGE_SYNC_RETENTION_DAYS",
+        "ENGAGE_IMPORT_RETENTION_DAYS",
+        "ENGAGE_IMPORT_UNCLAIMED_DAYS",
     ],
 )
 @pytest.mark.parametrize("value", ["0", "-1"])

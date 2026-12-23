@@ -465,6 +465,8 @@ def test_engage_compose_patches_render_worker_service(tutor_config):
     assert worker["image"] == config["ENGAGE_DOCKER_IMAGE"]
     assert worker["restart"] == "unless-stopped"
     assert worker["stop_signal"] == "SIGTERM"
+    # Longer than a piece of an import, which works for up to a minute at once.
+    assert worker["stop_grace_period"] == "90s"
     assert worker["command"] == [
         "python",
         "service/manage.py",
@@ -1034,6 +1036,10 @@ def test_retention_and_logging_reach_every_engage_service(tutor_config, template
         "ENGAGE_AUDIT_RETENTION_DAYS": "730",
         "ENGAGE_EVENT_ANSWER_RETENTION_DAYS": "90",
         "ENGAGE_SYNC_RETENTION_DAYS": "30",
+        "ENGAGE_IMPORT_RETENTION_DAYS": "30",
+        "ENGAGE_IMPORT_UNCLAIMED_DAYS": "400",
+        "ENGAGE_IMPORT_MAX_ROWS": "20000",
+        "ENGAGE_IMPORT_COUNTS_FOR_BADGES": "0",
         "ENGAGE_LOG_LEVEL": "INFO",
         "ENGAGE_LOG_FORMAT": "text",
     }
@@ -1041,6 +1047,10 @@ def test_retention_and_logging_reach_every_engage_service(tutor_config, template
         "ENGAGE_AUDIT_RETENTION_DAYS": 3650,
         "ENGAGE_EVENT_ANSWER_RETENTION_DAYS": 14,
         "ENGAGE_SYNC_RETENTION_DAYS": 60,
+        "ENGAGE_IMPORT_RETENTION_DAYS": 7,
+        "ENGAGE_IMPORT_UNCLAIMED_DAYS": 200,
+        "ENGAGE_IMPORT_MAX_ROWS": 5000,
+        "ENGAGE_IMPORT_COUNTS_FOR_BADGES": 1,
         "ENGAGE_LOG_LEVEL": "WARNING",
         "ENGAGE_LOG_FORMAT": "json",
     }

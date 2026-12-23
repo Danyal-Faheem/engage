@@ -113,6 +113,7 @@ INSTALLED_APPS = [
     "engage.lti",
     "engage.organizations",
     "engage.events",
+    "engage.imports",
     "engage.feedback",
     "engage.connectors",
     "engage.jobs",
@@ -559,6 +560,8 @@ REST_FRAMEWORK = {
         "club_founder": "30/hour",
         # Filing a report is cheap, so each account gets a small hourly budget against abuse.
         "content_report": "10/hour",
+        # Reading a file is work for the background jobs. A campus uploads a handful of them.
+        "imports": "30/hour",
         "feedback": ENGAGE_THROTTLE_FEEDBACK,
         "calendar_token": ENGAGE_THROTTLE_CALENDAR_TOKEN,
         "push_subscribe": ENGAGE_THROTTLE_PUSH_SUBSCRIBE,
@@ -578,6 +581,7 @@ SPECTACULAR_SETTINGS = {
         "OrganizationStatusEnum": "engage.organizations.models.Organization.Status",
         "OrganizationKindEnum": "engage.organizations.models.Organization.Kind",
         "EventStatusEnum": "engage.events.models.Event.Status",
+        "RecordSourceEnum": "engage.events.models.RecordSource",
         "EventReviewDecisionEnum": "engage.events.models.EventReview.Decision",
         "NotificationKindEnum": "engage.notifications.models.NotificationKind",
         "ContentReportTargetTypeEnum": "engage.moderation.models.ContentReport.TargetType",
@@ -591,6 +595,8 @@ SPECTACULAR_SETTINGS = {
         "StateEnum": "engage.organizations.models.Membership.State",
         "SetupItemStateEnum": "engage.health.checklist.ITEM_STATES",
         "SetupRunStateEnum": "engage.health.models.RUN_STATES",
+        "ImportKindEnum": "engage.imports.models.ImportKind",
+        "ImportedSeatOutcomeEnum": "engage.imports.models.ImportedSeat.Outcome",
     },
 }
 
@@ -649,6 +655,14 @@ ENGAGE_AUDIT_RETENTION_DAYS: int = _validated_positive_int("ENGAGE_AUDIT_RETENTI
 ENGAGE_EVENT_ANSWER_RETENTION_DAYS: int = _validated_positive_int(
     "ENGAGE_EVENT_ANSWER_RETENTION_DAYS", 90
 )
+# The most rows one import file may have.
+ENGAGE_IMPORT_MAX_ROWS: int = _validated_positive_int("ENGAGE_IMPORT_MAX_ROWS", 20000)
+# Days to keep the rows of a finished import, which hold what the file says about people.
+ENGAGE_IMPORT_RETENTION_DAYS: int = _validated_positive_int("ENGAGE_IMPORT_RETENTION_DAYS", 30)
+# Days after the last import of a person before an account they never signed in to is erased.
+ENGAGE_IMPORT_UNCLAIMED_DAYS: int = _validated_positive_int("ENGAGE_IMPORT_UNCLAIMED_DAYS", 400)
+# Whether check-ins, seats and memberships from an import earn badges for the time before it.
+ENGAGE_IMPORT_COUNTS_FOR_BADGES: bool = _env_bool("ENGAGE_IMPORT_COUNTS_FOR_BADGES", False)
 # Which officer-published events wait for a staff review before they go live. Staff publishing
 # always skips review. ``campus_audience`` reviews campus events only; ``all`` reviews every event.
 ENGAGE_EVENT_APPROVAL: str = _env("ENGAGE_EVENT_APPROVAL", "none").lower()

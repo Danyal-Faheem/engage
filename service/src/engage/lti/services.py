@@ -21,6 +21,7 @@ from django.contrib.auth import login as auth_login
 from django.contrib.auth import logout as auth_logout
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
+from django.db.models import Exists, OuterRef
 from django.http import HttpRequest, HttpResponse
 from django.urls import reverse
 from django.utils import timezone
@@ -36,8 +37,10 @@ from engage.http_guard import (
     url_is_under_site,
 )
 from engage.identity.models import LoginProvider
+from engage.imports.models import ImportBatch, ImportedPerson
 
 from .models import (
+    NAMELESS_LEARNER,
     DeepLinkSession,
     LaunchGrant,
     LTIDeployment,
@@ -1563,7 +1566,7 @@ def validate_launch_claims(
         given = _optional_string(claims.get("given_name"), max_length=255)
         family = _optional_string(claims.get("family_name"), max_length=255)
         name = " ".join(part for part in (given, family) if part)
-    display_name = _optional_string(name, max_length=255) or "LTI user"
+    display_name = _optional_string(name, max_length=255) or NAMELESS_LEARNER
     subject = _required_string(claims, "sub", max_length=512)
     email = _optional_string(claims.get("email"), max_length=254) or None
     nrps_memberships_url, nrps_versions = (
@@ -1896,6 +1899,22 @@ def same_issuer_registrations(registration: LTIRegistration) -> list[LTIRegistra
     return [other for other in others if registration_supersede_key(other) == target_key]
 
 
+def _move_imported_people(old: LTIRegistration, new: LTIRegistration) -> None:
+    """Point imports and the people they brought in at the registration that replaces theirs.
+
+    A person whose identifier one source already has at the new registration stays where they are.
+
+    Args:
+        old: The registration that is superseded.
+        new: The registration that replaces it.
+    """
+    known = ImportedPerson.objects.filter(
+        lti_registration=new, source_key=OuterRef("source_key"), subject=OuterRef("subject")
+    )
+    ImportedPerson.objects.filter(~Exists(known), lti_registration=old).update(lti_registration=new)
+    ImportBatch.objects.filter(lti_registration=old).update(lti_registration=new)
+
+
 def approve_registration(
     registration: LTIRegistration,
     *,
@@ -1914,7 +1933,8 @@ def approve_registration(
         approved_by: The staff user approving it.
         supersede_same_issuer: When True, disable other registrations for the same normalized
             issuer site and move their login provider (if compatible and unset), connectors,
-            and non-conflicting LTI identities to this registration.
+            imports with the people in them, and non-conflicting LTI identities to this
+            registration.
         nrps_auto_mirror: Optional override for ``nrps_auto_mirror`` set from the approval
             confirmation form. ``None`` preserves the registration's existing value.
 
@@ -1935,12 +1955,27 @@ def approve_registration(
         if supersede_same_issuer:
             candidates = same_issuer_registrations(registration)
             lock_ids = sorted({registration.pk, *(c.pk for c in candidates)})
-            locked_rows = list(
-                LTIRegistration.objects.select_for_update(of=("self",))
-                .select_related("login_provider")
-                .filter(pk__in=lock_ids)
-                .order_by("pk")
-            )
+            imports = ImportBatch.objects.filter(lti_registration__in=lock_ids)
+            while True:
+                with transaction.atomic():
+                    # An import holds its batch while it locks people and adds them to a
+                    # registration, so take these first.
+                    locked_imports = set(
+                        imports.select_for_update(no_key=True)
+                        .order_by("pk")
+                        .values_list("pk", flat=True)
+                    )
+                    locked_rows = list(
+                        LTIRegistration.objects.select_for_update(of=("self",))
+                        .select_related("login_provider")
+                        .filter(pk__in=lock_ids)
+                        .order_by("pk")
+                    )
+                    # A locked registration gets no new imports. One that was uploaded between
+                    # the two locks has to come first as well, so let go and start again.
+                    if locked_imports.issuperset(imports.values_list("pk", flat=True)):
+                        break
+                    transaction.set_rollback(True)
             by_pk = {row.pk: row for row in locked_rows}
             locked = by_pk[registration.pk]
             if locked.enabled:
@@ -1979,6 +2014,7 @@ def approve_registration(
                 ):
                     conn.registration = locked
                     conn.save(update_fields=["registration", "updated_at"])
+                _move_imported_people(old, locked)
                 existing_subjects = set(
                     LTIIdentity.objects.filter(registration=locked).values_list(
                         "subject", flat=True
@@ -2079,7 +2115,9 @@ def create_framed_deep_link_session(pending: PendingLaunch) -> tuple[DeepLinkSes
 
     No Django session and no launch grant are written. The user is resolved only from an existing
     ``LTIIdentity`` on this registration (never from email or username), so an unknown subject
-    gets a session with no user. The raw token is returned once and only its SHA-256 is stored.
+    gets a session with no user. An imported account that nobody has signed in to counts as
+    unknown too, because the framed picker is no sign-in. The raw token is returned once and only
+    its SHA-256 is stored.
 
     Args:
         pending: A validated, unconsumed framed Deep Linking launch.
@@ -2098,6 +2136,8 @@ def create_framed_deep_link_session(pending: PendingLaunch) -> tuple[DeepLinkSes
     user = identity.user if identity is not None else None
     if user is not None and not user.is_active:
         raise FramedDeepLinkInactiveUserError
+    if user is not None and user.unclaimed_since is not None:
+        user = None
     token = secrets.token_hex(32)
     dl_settings = pending.deep_linking or {}
     session = DeepLinkSession.objects.create(

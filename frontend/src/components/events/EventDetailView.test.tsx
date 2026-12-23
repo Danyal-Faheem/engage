@@ -51,6 +51,54 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("EventDetailView of an imported event", () => {
+  it("asks the officers for no feedback, because nobody can rate it", async () => {
+    vi.spyOn(api.auth, "getMe").mockResolvedValue({ is_staff: false } as UserMe);
+    vi.spyOn(api.events, "getDetail").mockResolvedValue({
+      ...ENDED_EVENT,
+      source: "imported",
+      can_manage: true,
+    });
+    vi.spyOn(api.involvement, "get").mockResolvedValue({
+      memberships: [],
+      registrations: [],
+      attendances: [],
+    });
+    const summary = vi.spyOn(api.events, "feedbackSummary");
+    openEventPage();
+
+    expect(await screen.findByRole("button", { name: "Officer tools" })).toBeVisible();
+    expect(summary).not.toHaveBeenCalled();
+  });
+
+  it("says that the event and the attendance were imported, and claims no check-in", async () => {
+    vi.spyOn(api.auth, "getMe").mockResolvedValue({ is_staff: false } as UserMe);
+    vi.spyOn(api.events, "getDetail").mockResolvedValue({ ...ENDED_EVENT, source: "imported" });
+    vi.spyOn(api.events, "feedback").mockResolvedValue({
+      can_give: false,
+      closes_at: "2025-03-18T15:00:00Z",
+      rating: null,
+      comment: "",
+    });
+    vi.spyOn(api.involvement, "get").mockResolvedValue({
+      memberships: [],
+      registrations: [],
+      attendances: [
+        {
+          is_voided: false,
+          source: "imported",
+          registration: { event: ENDED_EVENT },
+        } as Attendance,
+      ],
+    });
+    openEventPage();
+
+    expect(await screen.findByText(/4 March.* · Imported$/)).toBeVisible();
+    expect(await screen.findByText("Attendance imported")).toBeVisible();
+    expect(screen.queryByText("Checked in")).toBeNull();
+  });
+});
+
 describe("EventDetailView feedback form", () => {
   /** Opens the event page for a student whose check-in was voided. */
   function openWithVoidedCheckIn(

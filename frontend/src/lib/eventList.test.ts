@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { CampusEvent } from "../types";
+import type { Attendance, CampusEvent } from "../types";
 import { isCheckInOpen } from "./checkin";
 import {
+  attendanceSources,
   canCheckInFromNextUp,
   deriveEventRowState,
   groupEventsByDay,
@@ -119,11 +120,30 @@ describe("isCheckInOpen", () => {
   });
 });
 
+describe("attendanceSources", () => {
+  it("keeps where each attendance was recorded, and leaves out voided ones", () => {
+    const attended = (id: string, source: string, is_voided = false) =>
+      ({ source, is_voided, registration: { event: { id } } }) as Attendance;
+    const sources = attendanceSources([
+      attended("a", "engage"),
+      attended("b", "imported"),
+      attended("c", "engage", true),
+    ]);
+
+    expect([...sources]).toEqual([
+      ["a", "engage"],
+      ["b", "imported"],
+    ]);
+    const ended = makeEvent({ is_registered: true }, -600);
+    expect(deriveEventRowState(ended, "imported", NOW).status).toBe("attendance_imported");
+  });
+});
+
 describe("deriveEventRowState", () => {
   it("offers RSVP and a going count to an unregistered student", () => {
     const state = deriveEventRowState(
       makeEvent({ capacity: 40, active_registrations_count: 12, spots_left: 28 }),
-      false,
+      null,
       NOW,
     );
     expect(state).toMatchObject({
@@ -135,24 +155,24 @@ describe("deriveEventRowState", () => {
   });
 
   it("shows nothing for an empty uncapped event except RSVP", () => {
-    const state = deriveEventRowState(makeEvent(), false, NOW);
+    const state = deriveEventRowState(makeEvent(), null, NOW);
     expect(state.goingLabel).toBeNull();
     expect(state.primary).toBe("rsvp");
   });
 
   it("offers walk-in check-in as the quieter action once the window is open", () => {
-    const state = deriveEventRowState(makeEvent({}, -10), false, NOW);
+    const state = deriveEventRowState(makeEvent({}, -10), null, NOW);
     expect(state.primary).toBe("rsvp");
     expect(state.secondary).toBe("check_in");
   });
 
   it("makes Check in the primary action for a registered student when the window is open", () => {
-    const state = deriveEventRowState(makeEvent({ is_registered: true }, -10), false, NOW);
+    const state = deriveEventRowState(makeEvent({ is_registered: true }, -10), null, NOW);
     expect(state).toMatchObject({ status: "going", primary: "check_in", secondary: "cancel_rsvp" });
   });
 
   it("disables Check in until the window opens for a registered student", () => {
-    const state = deriveEventRowState(makeEvent({ is_registered: true }, 120), false, NOW);
+    const state = deriveEventRowState(makeEvent({ is_registered: true }, 120), null, NOW);
     expect(state.status).toBe("going");
     expect(state.primary).toBeNull();
     expect(state.checkInDisabledUntil?.toISOString()).toBe("2026-11-04T13:30:00.000Z");
@@ -161,7 +181,7 @@ describe("deriveEventRowState", () => {
   it("shows Full with a reason and no RSVP at capacity", () => {
     const state = deriveEventRowState(
       makeEvent({ capacity: 40, active_registrations_count: 40, spots_left: 0 }),
-      false,
+      null,
       NOW,
     );
     expect(state).toMatchObject({ status: "full", primary: null, full: true });
@@ -170,7 +190,7 @@ describe("deriveEventRowState", () => {
   it("does not call a registered student's own event Full", () => {
     const state = deriveEventRowState(
       makeEvent({ capacity: 40, spots_left: 0, is_registered: true }),
-      false,
+      null,
       NOW,
     );
     expect(state.status).toBe("going");
@@ -178,25 +198,25 @@ describe("deriveEventRowState", () => {
   });
 
   it("shows Checked in with no further action", () => {
-    const state = deriveEventRowState(makeEvent({ is_registered: true }, -10), true, NOW);
+    const state = deriveEventRowState(makeEvent({ is_registered: true }, -10), "engage", NOW);
     expect(state).toMatchObject({ status: "checked_in", primary: null, secondary: null });
   });
 
   it("shows Ended for a finished event and Checked in when the student attended", () => {
     const ended = makeEvent({}, -300);
-    expect(deriveEventRowState(ended, false, NOW)).toMatchObject({
+    expect(deriveEventRowState(ended, null, NOW)).toMatchObject({
       status: "ended",
       primary: null,
     });
-    expect(deriveEventRowState(ended, true, NOW).status).toBe("checked_in");
+    expect(deriveEventRowState(ended, "engage", NOW).status).toBe("checked_in");
   });
 
   it("shows Cancelled and Draft with no actions", () => {
-    expect(deriveEventRowState(makeEvent({ status: "cancelled" }), false, NOW)).toMatchObject({
+    expect(deriveEventRowState(makeEvent({ status: "cancelled" }), null, NOW)).toMatchObject({
       status: "cancelled",
       primary: null,
     });
-    expect(deriveEventRowState(makeEvent({ status: "draft" }), false, NOW)).toMatchObject({
+    expect(deriveEventRowState(makeEvent({ status: "draft" }), null, NOW)).toMatchObject({
       status: "draft",
       primary: null,
       secondary: null,
@@ -228,7 +248,7 @@ describe("deriveEventRowState for waitlists", () => {
   };
 
   it("shows a Waitlist status and no RSVP on a full event with a waitlist", () => {
-    const state = deriveEventRowState(makeEvent({ ...full, waitlist_count: 1 }), false, NOW);
+    const state = deriveEventRowState(makeEvent({ ...full, waitlist_count: 1 }), null, NOW);
     expect(state.status).toBe("waitlist");
     expect(state.primary).toBeNull();
     expect(state.secondary).toBeNull();
@@ -236,7 +256,7 @@ describe("deriveEventRowState for waitlists", () => {
   });
 
   it("keeps the Full status and text for a full event without a waitlist", () => {
-    const state = deriveEventRowState(makeEvent({ ...full, waitlist_enabled: false }), false, NOW);
+    const state = deriveEventRowState(makeEvent({ ...full, waitlist_enabled: false }), null, NOW);
     expect(state.status).toBe("full");
     expect(state.full).toBe(true);
   });
@@ -244,7 +264,7 @@ describe("deriveEventRowState for waitlists", () => {
   it("shows Waitlist for a viewer waiting for a seat, even when a spot has opened", () => {
     const state = deriveEventRowState(
       makeEvent({ ...full, spots_left: 1, registration_status: "waitlisted" }),
-      false,
+      null,
       NOW,
     );
     expect(state.status).toBe("waitlist");
@@ -255,7 +275,7 @@ describe("deriveEventRowState for waitlists", () => {
   it("shows Waitlist for a viewer holding an offer, and offers no RSVP", () => {
     const state = deriveEventRowState(
       makeEvent({ ...full, registration_status: "offered" }),
-      false,
+      null,
       NOW,
     );
     expect(state.status).toBe("waitlist");
@@ -265,7 +285,7 @@ describe("deriveEventRowState for waitlists", () => {
   it("lets a seated viewer keep their going status on a full event", () => {
     const state = deriveEventRowState(
       makeEvent({ ...full, is_registered: true, registration_status: "registered" }),
-      false,
+      null,
       NOW,
     );
     expect(state.status).toBe("going");
@@ -275,7 +295,7 @@ describe("deriveEventRowState for waitlists", () => {
   it("reports an ended event as ended, not Waitlist", () => {
     const state = deriveEventRowState(
       makeEvent({ ...full, registration_status: "waitlisted" }, -180, 60),
-      false,
+      null,
       NOW,
     );
     expect(state.status).toBe("ended");
@@ -301,7 +321,7 @@ describe("spots left", () => {
   it("says 1 spot left in the singular", () => {
     const state = deriveEventRowState(
       makeEvent({ capacity: 40, active_registrations_count: 39, spots_left: 1 }),
-      false,
+      null,
       NOW,
     );
     expect(state.goingLabel).toBe("1 spot left");
@@ -311,12 +331,12 @@ describe("spots left", () => {
   it("says the plural at 3 spots left and at the top of the range, 5 spots left", () => {
     const three = deriveEventRowState(
       makeEvent({ capacity: 40, active_registrations_count: 37, spots_left: 3 }),
-      false,
+      null,
       NOW,
     );
     const five = deriveEventRowState(
       makeEvent({ capacity: 40, active_registrations_count: 35, spots_left: 5 }),
-      false,
+      null,
       NOW,
     );
     expect(three.goingLabel).toBe("3 spots left");
@@ -326,21 +346,21 @@ describe("spots left", () => {
   it("keeps the going count at 6 spots left", () => {
     const state = deriveEventRowState(
       makeEvent({ capacity: 40, active_registrations_count: 34, spots_left: 6 }),
-      false,
+      null,
       NOW,
     );
     expect(state.goingLabel).toBe("34 of 40 going");
   });
 
   it("keeps the going count for an uncapped event, which has no spots left", () => {
-    const state = deriveEventRowState(makeEvent({ active_registrations_count: 4 }), false, NOW);
+    const state = deriveEventRowState(makeEvent({ active_registrations_count: 4 }), null, NOW);
     expect(state.goingLabel).toBe("4 going");
   });
 
   it("shows Full, not a spots-left label, when no spot is left", () => {
     const state = deriveEventRowState(
       makeEvent({ capacity: 40, active_registrations_count: 40, spots_left: 0 }),
-      false,
+      null,
       NOW,
     );
     expect(state.status).toBe("full");
@@ -355,7 +375,7 @@ describe("spots left", () => {
         spots_left: 2,
         is_registered: true,
       }),
-      false,
+      null,
       NOW,
     );
     expect(state.status).toBe("going");

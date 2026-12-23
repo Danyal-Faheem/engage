@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 from typing import Any, cast
+from uuid import UUID
 
 from django.contrib import admin, messages
 from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin
 from django.db.models import QuerySet
+from django.forms import ModelForm
 from django.http import HttpRequest
 
 from engage.admin_log import NamelessLogAdminMixin
 
 from .models import ErasureRequest, User
-from .privacy import erase_user
+from .privacy import accounts_still_joined, erase_user
 
 
 @admin.register(User)
@@ -30,16 +32,19 @@ class UserAdmin(NamelessLogAdminMixin, DjangoUserAdmin):
     )
     list_filter = ("is_staff", "is_active", "share_course_signals")
     search_fields = ("email", "display_name")
-    readonly_fields = ("date_joined", "deleted_at")
+    readonly_fields = ("date_joined", "deleted_at", "unclaimed_since", "joined_into")
     actions = ("erase_selected_users",)
     fieldsets = (
         (None, {"fields": ("email", "password")}),
-        ("Profile", {"fields": ("display_name", "share_course_signals")}),
+        ("Profile", {"fields": ("display_name", "share_course_signals", "joined_into")}),
         (
             "Permissions",
             {"fields": ("is_active", "is_staff", "is_superuser", "groups", "user_permissions")},
         ),
-        ("Important dates", {"fields": ("last_login", "date_joined", "deleted_at")}),
+        (
+            "Important dates",
+            {"fields": ("last_login", "date_joined", "unclaimed_since", "deleted_at")},
+        ),
     )
     add_fieldsets = (
         (
@@ -50,6 +55,14 @@ class UserAdmin(NamelessLogAdminMixin, DjangoUserAdmin):
             },
         ),
     )
+
+    def save_model(
+        self, request: HttpRequest, obj: User, form: ModelForm[User], change: bool
+    ) -> None:
+        """Save the account. An open one does not belong to the account it was joined to."""
+        if obj.is_active:
+            obj.joined_into = None
+        super().save_model(request, obj, form, change)
 
     def has_delete_permission(self, request: HttpRequest, obj: object = None) -> bool:
         """Disallow raw user deletion so accounts are always tombstoned safely."""
@@ -65,7 +78,7 @@ class UserAdmin(NamelessLogAdminMixin, DjangoUserAdmin):
     def erase_selected_users(self, request: HttpRequest, queryset: QuerySet[User]) -> None:
         """Anonymize selected non-superuser accounts into tombstones."""
         actor = cast(User, request.user)
-        erased_count = 0
+        erased: list[UUID] = []
         skipped_self = 0
         skipped_superuser = 0
         skipped_erased = 0
@@ -81,13 +94,20 @@ class UserAdmin(NamelessLogAdminMixin, DjangoUserAdmin):
                 skipped_erased += 1
                 continue
             erase_user(target, requested_by=actor, reason="admin_action")
-            erased_count += 1
+            erased.append(target.pk)
 
-        if erased_count:
+        if erased:
             self.message_user(
                 request,
-                f"Erased and anonymized {erased_count} user account(s).",
+                f"Erased and anonymized {len(erased)} user account(s).",
                 level=messages.SUCCESS,
+            )
+        for other in accounts_still_joined(erased):
+            self.message_user(
+                request,
+                f"An erased account belonged to the same person as account {other}, which is not "
+                "erased. If the person asked to be erased, erase that one too.",
+                level=messages.WARNING,
             )
         if skipped_erased:
             self.message_user(

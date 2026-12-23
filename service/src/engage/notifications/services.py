@@ -227,6 +227,7 @@ def notify_many(
     """Write in-app rows and queue emails for many recipients, honouring their preferences.
 
     Runs inside the caller's transaction. Preferences are read in one query for all recipients.
+    An imported account that nobody has signed in to yet gets nothing on any channel.
 
     Args:
         users: Recipients. The same title, body and URL go to each.
@@ -247,7 +248,7 @@ def notify_many(
     """
     if kind not in NotificationKind.values:
         raise ValueError(f"Unknown notification kind: {kind}")
-    recipients = list(users)
+    recipients = [user for user in users if user.unclaimed_since is None]
     if not recipients:
         return
     prefs = channel_preferences_for([u.pk for u in recipients], kind)

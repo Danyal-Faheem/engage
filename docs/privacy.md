@@ -130,6 +130,11 @@ Retention is enforced by `engage_purge_expired` (`service/src/engage/accounts/ma
 | RSVP answers (`RegistrationAnswer`) | Answers to an event's RSVP questions, deleted 90 days after the event ends. Erasure deletes them at once. | `ENGAGE_EVENT_ANSWER_RETENTION_DAYS` (default `90`) |
 | Event review decisions (`EventReview`) | The staff decision (approved or changes requested) and its comment on an event that waited for review, with the reviewer. Erasure keeps the decision, and the reviewer shows as a former member. | Kept with the event. Removed with it when an unpublished draft is deleted. |
 | Content report (`ContentReport`) | The reporter's reason, optional details text, and status, plus the staff note and who handled it, kept as the record of each decision. Nothing purges reports automatically yet. Erasing the reporter clears the link and the details text. | None |
+| Import file (`ImportUpload`) | The file that staff uploaded, kept in the database and never in media storage. Deleted when the import is applied or cancelled, and 7 days after the upload at the latest. | Fixed in code (7 days), or `ENGAGE_IMPORT_RETENTION_DAYS` when that is shorter |
+| Import rows (`ImportRow`) | What the chosen columns of a file say, one row each, for staff to review. The rows, the column names and the chosen columns are deleted 30 days after the import was applied, failed or was cancelled. Who imported which kind of file, when, and how many rows it had is kept. | `ENGAGE_IMPORT_RETENTION_DAYS` (default `30`) |
+| Imported account nobody used (`User`) | An account from an import file, until its person signs in. It is erased 400 days after the last file that had the person, like any other erasure, but a later file can bring the person back. An account that staff closed stays until someone erases it. | `ENGAGE_IMPORT_UNCLAIMED_DAYS` (default `400`) |
+| Joined account (`User.joined_into`) | The older of two accounts of one person ([6.5](#65-personal-data-export-and-engage-account-erasure-tombstone)). It is closed and stays until the person is erased. When that happened before v0.4.0, `engage_purge_expired` erases it now, at most 500 accounts in each run. | Kept with the account |
+| Imported person (`ImportedPerson`) | Which sign-in belongs to a person's id in the other system, so a later file of memberships or attendance finds the account. Deleted 400 days after the last file that had the person, and at once by an erasure. `engage_purge_expired` also deletes any that has no sign-in left. | `ENGAGE_IMPORT_UNCLAIMED_DAYS` (default `400`) |
 | Audit log (`AuditEvent`) | Append-only action records (with keyed HMAC-SHA256 `ip_hash` instead of raw IP, and sensitive keys redacted in `changes`) deleted after `at`. | `ENGAGE_AUDIT_RETENTION_DAYS` (default `730`) |
 | Django admin log (`LogEntry`) | Which staff account added, changed or deleted which record in Django admin, when, and the names of the changed fields. A record about a person is logged by its type and id, never by name, email or LMS username. Erasure keeps the entries. | None |
 | Uploaded club image (`MediaAsset`) | Logo or cover file, its dimensions, size, hash, alt text and the uploader. The image is kept while a club uses it. Once no club uses it, it is deleted 30 days after the club replaced it (or 30 days after upload, if it was never used), with its file. The uploader link is cleared when the uploader's account is erased, and the image itself is kept. | Fixed in code (30 days) |
@@ -198,6 +203,12 @@ Engage supports both self-service personal data export/deletion and operator era
 - **Self-service account deletion (`POST /api/v1/me/delete/` and `/me/settings` → "Delete my account"):** Requires typed `"DELETE"` confirmation. Refuses with a 400 while the caller is the only active officer of a club that is not archived, and the message names those clubs: appoint another officer, or ask campus staff, first. Otherwise runs `erase_user(user)` atomically with that check, logs out the caller, and redirects to `/login`.
 - **Operator CLI (`manage.py engage_erase_user`):** `python service/manage.py engage_erase_user (--email <addr> | --user-id <uuid>) [--reason <text>] --yes`. Staff erasure has no officer check, so erasing the only officer of a club leaves that club without an active officer until staff appoint one. The Django Admin action behaves the same way.
 - **Django Admin:** Staff can run the `"Erase selected users (anonymize)"` action on `UserAdmin` (self and superusers are skipped) and inspect `ErasureRequestAdmin` (read-only). Raw `User` deletion in Django admin is disabled.
+- **Two accounts that became one:** someone who first came through an LTI launch and later signs in through a login provider can have two accounts. Engage then joins them: memberships, registrations and course data move to the account they sign in to, and the older one is closed. `User.joined_into` says which account it was joined to. What does not move stays there under the person's name, such as posts, feedback, follows and past officer roles.
+  - The export has the older account under `joined_accounts`, with the same sections.
+  - Erasing the account that the person uses erases both. Erasing only the older one leaves the other, and Django admin and `engage_erase_user` then say which account that is.
+  - An account that staff open again in Django admin is a separate account from then on, also when they close it later. It is not erased or exported with the other one. Erase it separately.
+  - When the accounts of two different people were joined, for example on a shared computer, open the older account again after you unlink the LTI identity. Until then, the other person's export has that account's data, and their erasure erases it.
+  - Accounts that were joined before v0.4.0 are linked by the upgrade, from the audit log. When the audit entry was already deleted (Section 5), Engage does not know that the two belong together. Such an account is closed, with a name, without an email address and without a sign-in. Look for the person's name in Django admin and erase it separately.
 - **Tombstone behavior (`erase_user`):**
   - Anonymizes `User` in place: `email=None`, `display_name="Former member"`, `is_active=False`, `is_staff=False`, `is_superuser=False`, `share_course_signals=False`, `deleted_at=<timestamp>`, unusable password, and cleared groups/permissions.
   - Deletes `ProviderAccount`, `LTIIdentity`, `CalendarFeedToken`, `Follow`, `EventInterest`, `EventFeedback`, `RegistrationAnswer`, `RecordShare`, `OfficerTermRecord`, `BadgeAward`, `LaunchGrant`, `DeepLinkSession`, `AgsScoreJob`, `CheckInAttempt`, `OutboundEmail`, `Notification`, `NotificationPreference`, `PushSubscription`, `ReminderDispatch`, the jobs that hold the user's push notices, and matched `PendingLaunch` / `OAuthAttempt` / `SAMLAttempt` rows. Because `ProviderAccount` and `LTIIdentity` are deleted, any future SSO or LTI login creates a brand-new `User` instead of reviving the tombstone.
@@ -209,6 +220,7 @@ Engage supports both self-service personal data export/deletion and operator era
     python service/manage.py shell -c 'from engage.organizations.models import OrganizationApplication; print(OrganizationApplication.objects.filter(advisor_email__iexact="advisor@example.edu").update(advisor_name="", advisor_email=""))'
     ```
 
+  - **Imported clubs:** a club's contact address can come from an import file. An erasure clears it on the club and in the stored import data, so the same source ID never gets it again. The file itself is out of reach. Before staff import a file again, they must remove the address of an erased person from it, or a new club in the file gets that address.
   - **Accounts erased before v0.4.0** have no address left to compare with, so an address they left in these fields is still there. This lists the contact emails of all clubs. Clear the ones that belonged to an erased person, on the club's page in Django admin. For advisors, look through the club applications there, which show the advisor's name and address, and clear one with the command above.
 
     ```bash
@@ -232,6 +244,7 @@ Engage supports both self-service personal data export/deletion and operator era
 - **Institutional history:** `Membership`, `Registration`, `Attendance`, and authored `Organization`/`Event` foreign keys remain linked to the anonymized `"Former member"` tombstone so club counts, attendance logs, and audit trails stay consistent. Memberships and registrations are kept in the states that section 6.5 gives them, so past club history and attendance remain.
 - **Audit events (`AuditEvent`)**: Append-only operational records retain `actor` (resolving to `"Former member"` for erased users, or `NULL` if deleted), `actor_kind`, `action`, `object_type`, `object_id`, `organization`, `request_id`, sanitized `changes` (secrets/tokens/PINs redacted), and an HMAC-SHA256 `ip_hash` keyed with `DJANGO_SECRET_KEY` (never the raw client IP) until `ENGAGE_AUDIT_RETENTION_DAYS` (730 days) elapses and `engage_purge_expired` removes them. Officer API responses (`GET /api/v1/organizations/{id}/audit-events/`) omit `ip_hash` and user email addresses.
 - **Django admin log (`LogEntry`)**: Entries about the person's records stay, with the record's type and id only. Entries for changes the person made as staff show `"Former member"`.
+- **A keyed hash of each sign-in ID** (`ErasedImportKey`), so that a later import file cannot bring the person back ([8.3](#83-imports)). It has no end date and is used for nothing else.
 - Database backups. Deleted or anonymized rows stay in backups until those backups expire under your backup policy. Restoring one brings erased accounts back, so [repeat the later erasures](operations.md#after-a-restore-repeat-erasures-and-turned-off-links).
 - The connector row, until you delete it.
 - Logs. The HTTP client logs URLs without their query strings, so usernames sent as query parameters are not logged by it. The sync logs use job IDs and course keys, and `SensitiveDataFilter` scrubs bearer tokens, cookies, secrets, and PINs.
@@ -316,6 +329,23 @@ The page does not say that anything was left out. Some hints remain. Badge names
 - **Export and erasure:** the student's own rows are in their personal data export, under `event_feedback`, with the event title, rating, comment and times. Erasing the account deletes them.
 - **Not in reports:** feedback does not appear in the campus or club reports or in their CSV files.
 
+### 8.3 Imports
+
+Campus staff can import clubs, people, memberships, officers, past events and attendance from the files of another system. [Imports](features/imports.md) says what an import does.
+
+- **People get an account before they know about Engage.** They appear in the member lists of their clubs at once, with the name from the file. Section 7 says who sees those lists. The club's officers and campus staff also see that someone has not signed in yet. Engage sends them nothing before their first sign-in, so tell them yourself before you import them.
+- **What an account from a file holds:** the name and the sign-in ID. It has no email address, no password and no rights. The first sign-in with exactly that ID opens it, and replaces the name and adds the address with those of the sign-in.
+- **Email addresses in a file** never match anyone to an account and are never stored on one. Staff see them while they review the rows, with a warning when someone already has an account with that address. They are deleted with the rows. A club's contact address is imported as it is.
+- **How long it is kept:** Section 5 lists the file, the rows, the sign-in links and the accounts that nobody used. The other records stay like any other club record.
+- **Who can see a file or its rows:** campus staff only. The file is in the database and never in media storage. The audit log says who imported what kind of file and when, with counts and without anyone's name.
+- **Export:** a person's data export has the rows about them that are still kept, their ID in the other system, their officer seats from a file and, when they came back after an erasure, the date of that erasure.
+- **Erasure works before a first sign-in too,** because the person has an account. It also deletes the rows about them and the link to the other system. Then no later file can bring them back: Engage keeps a hash of each of their sign-in IDs, keyed with `DJANGO_SECRET_KEY`, and refuses a row with the same ID. The row says "This person can't be imported", without a reason, and its values are emptied. Someone who signs in again has an account again, and later files work for it.
+- **What the hash cannot do:**
+  - Accounts that were erased before v0.4.0 left no hash, so a file can bring those people back. Take them out of the file first.
+  - It is a hash of each sign-in ID that the account had. A file that names the person by another sign-in creates a new account.
+  - Another `DJANGO_SECRET_KEY` makes every stored hash useless, and nothing warns about it. If you change the key, take erased people out of your files yourself.
+- **What an erasure cannot reach:** the uploaded file, for up to 7 days when its import is never applied, a row of a membership or attendance file when Engage cannot tell whose it is, and backups, which can hold a whole file. Such a row names the person only by their ID in the other system. Engage cannot tell when no people file gave that ID to anyone, or when two rows give it to different people. The person's data export leaves these rows out too. They have no name and are deleted with the other rows (Section 5).
+
 ## 9. Your obligations as the operator
 
 - You are the data controller for your installation. You decide the purposes and means of processing the LMS data.
@@ -336,8 +366,9 @@ The page does not say that anything was left out. Some hints remain. Badge names
 7. Run `engage_doctor` with network checks after setup and after each upgrade.
 8. Confirm a sync worker is running: `engage-worker` under Tutor, or your own process elsewhere.
 9. Run `engage_purge_expired` regularly. The hourly cron entry in [operations](operations.md#periodic-maintenance-engage_purge_expired) does this.
-10. When someone asks for erasure, follow [6.4](#64-lms-user-erasure-path) for the copied LMS data and [6.5](#65-personal-data-export-and-engage-account-erasure-tombstone) for the Engage account. Do 6.4 first, because it needs the link that 6.5 removes.
-11. When you decommission an LMS, run `engage_connector_purge` with `--dry-run`, then without it, then remove the LMS application and user.
-12. Review untracked courses and disabled connectors yourself. No retention rule removes their rows.
+10. Before you import a file of people, tell them, and take people who asked to be erased out of it ([8.3](#83-imports)).
+11. When someone asks for erasure, follow [6.4](#64-lms-user-erasure-path) for the copied LMS data and [6.5](#65-personal-data-export-and-engage-account-erasure-tombstone) for the Engage account. Do 6.4 first, because it needs the link that 6.5 removes.
+12. When you decommission an LMS, run `engage_connector_purge` with `--dry-run`, then without it, then remove the LMS application and user.
+13. Review untracked courses and disabled connectors yourself. No retention rule removes their rows.
 13. Limit who can download attendance. Course-space exports include LMS usernames.
 14. Put the gaps from Sections 5 to 8 into your own user notice and privacy records.

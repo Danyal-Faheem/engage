@@ -11,7 +11,7 @@ from typing import Any
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
-from django.db.models import ProtectedError, Q
+from django.db.models import ProtectedError, Q, RestrictedError
 from django.utils import timezone
 
 from engage.accounts.models import User
@@ -162,9 +162,14 @@ class Command(BaseCommand):
                         {DEMO_LMS_URL, f"{base_url}{FAKE_LMS_PATH}"},
                         {DEMO_LMS_URL, f"{base_url}{FAKE_OPENEDX_PATH}"},
                     )
-                except ProtectedError as exc:
+                except (ProtectedError, RestrictedError) as exc:
                     # Raised inside the atomic block, so nothing above is committed.
-                    names = ", ".join(sorted({type(row).__name__ for row in exc.protected_objects}))
+                    rows = (
+                        exc.protected_objects
+                        if isinstance(exc, ProtectedError)
+                        else exc.restricted_objects
+                    )
+                    names = ", ".join(sorted({type(row).__name__ for row in rows}))
                     raise CommandError(
                         "Flush refused: records outside the demo data still reference demo "
                         f"records ({names}). Nothing was deleted; remove or re-own those "
