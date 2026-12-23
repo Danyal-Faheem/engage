@@ -212,6 +212,18 @@ def test_an_edit_between_the_check_and_the_import_is_kept(staff: User) -> None:
     assert Organization.objects.get().description == "From an officer"
 
 
+def test_a_correction_is_imported_when_another_file_changed_nothing_meanwhile(staff: User) -> None:
+    run(staff, "clubs", CLUB)
+    same = check(staff, "clubs", CLUB)
+    corrected = check(staff, "clubs", {**CLUB, "description": "We play every Tuesday."})
+
+    apply(staff, same)
+    apply(staff, corrected)
+
+    assert (outcome(same), outcome(corrected)) == (("unchanged", []), ("update", []))
+    assert Organization.objects.get().description == "We play every Tuesday."
+
+
 def test_an_older_review_does_not_undo_a_newer_file(staff: User) -> None:
     run(staff, "clubs", CLUB)
     event = {**EVENT, "source_id": "e-7"}

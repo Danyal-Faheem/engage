@@ -213,10 +213,16 @@ def _locked_record(record: ImportedRecord) -> ImportedRecord:
 
 
 def _update_record(batch: ImportBatch, record: ImportedRecord, changes: Mapping[str, Any]) -> None:
-    """Store the values that were written and the batch that did it."""
-    record.imported_values = {**record.imported_values, **changes}
+    """Store the values that were written and the batch that did it.
+
+    Without changes the time of the last change stays, because ``_overtaken`` reads it.
+    """
     record.last_batch = batch
-    record.save(update_fields=["imported_values", "last_batch", "updated_at"])
+    if changes:
+        record.imported_values = {**record.imported_values, **changes}
+        record.save(update_fields=["imported_values", "last_batch", "updated_at"])
+    else:
+        record.save(update_fields=["last_batch"])
 
 
 # Clubs
