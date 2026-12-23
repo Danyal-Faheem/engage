@@ -194,7 +194,9 @@ def test_only_the_check_that_staff_reviewed_can_be_applied(staff: User, api: API
     assert api.post(f"{one}apply/", reviewed, format="json").json() == refusal
     started = api.post(f"{one}apply/", {"validated_at": now["validated_at"]}, format="json")
     assert started.status_code == 202
-    assert api.post(f"{one}apply/", reviewed, format="json").json() == refusal
+    assert api.post(f"{one}apply/", reviewed, format="json").json() == [
+        "This import has already started."
+    ]
 
 
 def test_an_import_can_be_cancelled_and_a_broken_file_read_again(api: APIClient) -> None:

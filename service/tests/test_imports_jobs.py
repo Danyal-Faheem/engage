@@ -426,7 +426,7 @@ def test_an_import_that_started_cannot_be_cancelled_or_applied_twice(staff: User
     for _ in range(2):
         with pytest.raises(ValidationError, match="already started"):
             cancel_batch(staff, batch)
-        with pytest.raises(ValidationError, match="checked again"):
+        with pytest.raises(ValidationError, match="already started"):
             start_apply(staff, batch)
         with pytest.raises(ValidationError, match="cannot be changed"):
             set_mapping(staff, batch, batch.mapping)

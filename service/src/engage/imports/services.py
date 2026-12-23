@@ -55,6 +55,7 @@ _PARTLY_IMPORTED = (
     "Some rows are imported already, so the columns cannot change. Import the rest, or upload the "
     "file again."
 )
+_ALREADY_STARTED = "This import has already started."
 _CHECKED_AGAIN = "This import was checked again. Review it first."
 _TIMED_OUT = "Nobody finished this import in time, so Engage cancelled it."
 
@@ -314,7 +315,7 @@ def apply_batch(actor: User, batch: ImportBatch, *, validated_at: datetime | Non
     Args:
         actor: Campus staff member. The records are created in their name.
         batch: A validated batch, or one that failed while it was applied.
-        validated_at: When the check ended that the actor reviewed. A colleague can have chosen
+        validated_at: The time of the check that the actor reviewed. A colleague can have chosen
             other columns since, and nobody has looked at those rows.
 
     Returns:
@@ -327,6 +328,8 @@ def apply_batch(actor: User, batch: ImportBatch, *, validated_at: datetime | Non
     """
     _require_staff(actor)
     locked = locked_batch(batch.pk)
+    if locked.status in (_Status.APPLYING, _Status.APPLIED):
+        raise ValidationError(_ALREADY_STARTED)
     if (
         locked.status not in (_Status.VALIDATED, _Status.FAILED)
         or locked.validated_at is None
