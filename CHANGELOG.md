@@ -10,6 +10,7 @@ All notable changes to Engage are listed here, in [Keep a Changelog](https://kee
 
 **Before you upgrade**
 
+- **Coming from v0.3.0?** You can upgrade directly. Read the upgrade notes of v0.3.1 as well, because they apply too: PostgreSQL changes from 16.4 to 16.16, and some certificate authorities are no longer trusted.
 - **Back up the database, the uploaded files and `ENGAGE_SECRETS_KEY`.** Three migrations cannot be undone. Two remove personal names from old founder notices and from the Django admin log, for everyone, so export the admin log first if you need its old text. One moves the event ratings of accounts that were joined to another one, and deletes a second rating of the same person.
 - **Stop the web service and the worker before `migrate`.** The site is down until the new version has started. The [Compose](docs/operations.md#standard-upgrade-procedure-docker-compose) and [Tutor](docs/operations.md#standard-upgrade-procedure-tutor) procedures have the commands in order.
 - **`ENGAGE_SECRETS_KEY` must be set before `migrate`.** With Tutor, run `tutor config save` first. If `migrate` stops because the key is missing, set it and run `migrate` again. Do not start v0.3.1 on that database.
@@ -47,9 +48,9 @@ All notable changes to Engage are listed here, in [Keep a Changelog](https://kee
 - The clubs report file says `Hidden` where it said `<5`, and the clubs and events files can have more than 20 rows. The course attendance summary lists published events only.
 - Send an offset when you filter by a date without a time.
 
-**Going back to v0.3.1**
+**Going back to v0.3.1 or v0.3.0**
 
-- **Restore the backup you made before the upgrade,** as described in [Operations](docs/operations.md#database-restoration-pg_restore). Do not start v0.3.1 on the upgraded database: it cannot read the encrypted signing key, and it cannot save some new records.
+- **Restore the backup you made before the upgrade,** as described in [Operations](docs/operations.md#database-restoration-pg_restore). Do not start the earlier version on the upgraded database: it cannot read the encrypted signing key, and it cannot save some new records. For v0.3.0, keep PostgreSQL 16.16, as the guide describes.
 - Everything that people did after the upgrade is lost, and accounts erased since the backup come back. The guide says how to repeat the erasures. Shared records then show unlisted clubs and members-only events again.
 
 ### Added

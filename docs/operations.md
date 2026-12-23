@@ -428,7 +428,7 @@ docker compose exec -T postgres psql -U engage_admin -d postgres --single-transa
 
 # 4. Only to go back to the previous release: check out its version and set its image in .env.
 #    If you build the image yourself, run `docker compose build engage engage-init` again.
-#    To go back from v0.3.1 to v0.3.0, also keep PostgreSQL 16.16, as described below.
+#    To go back to v0.3.0, also keep PostgreSQL 16.16, as described below.
 #    Without this step, step 5 migrates the restored database to the new release.
 
 # 5. Align the database role and the migrations, then start Engage
@@ -442,7 +442,7 @@ docker compose up -d engage engage-worker
 - `database "engage_replaced" already exists` in step 3: it is left from an earlier restore. Nothing was changed. Remove it if you no longer need it, then repeat step 3.
 - When the restored site works, [repeat the erasures and turned-off links](#after-a-restore-repeat-erasures-and-turned-off-links) since the backup. Then remove the replaced database with `docker compose exec postgres dropdb -U engage_admin engage_replaced`. Until then, it is your way back.
 
-**Going back from v0.3.1 to v0.3.0: keep PostgreSQL 16.16.** The `compose.yml` of v0.3.0 starts PostgreSQL 16.4. Backups that 16.4 makes of a database created on 16.16 cannot be loaded into 16.4 again (`unrecognized parameter "pg_attver"`). Before step 5, create `compose.override.yml` next to `compose.yml`, and delete it when you upgrade again:
+**Going back to v0.3.0, from v0.3.1 or a later version: keep PostgreSQL 16.16.** The `compose.yml` of v0.3.0 starts PostgreSQL 16.4. Backups that 16.4 makes of a database created on 16.16 cannot be loaded into 16.4 again (`unrecognized parameter "pg_attver"`). Before step 5, create `compose.override.yml` next to `compose.yml`, and delete it when you upgrade again:
 
 ```yaml
 services:
@@ -481,7 +481,7 @@ tutor local exec engage-postgres psql -U engage_admin -d postgres --single-trans
 pip install /path/to/previous/checkout/tutor-plugin
 install -m 600 ./config.yml.pre_upgrade "$(tutor config printroot)/config.yml"
 tutor config save
-#    To go back from v0.3.1 to v0.3.0, keep PostgreSQL 16.16 (see "Database Restoration" above):
+#    To go back to v0.3.0, keep PostgreSQL 16.16 (see "Database Restoration" above):
 #    tutor config save --set ENGAGE_POSTGRES_IMAGE=postgres:16.16-bookworm
 #    After you upgrade again: tutor config save --unset ENGAGE_POSTGRES_IMAGE
 
