@@ -193,7 +193,7 @@ def test_the_remark_about_a_made_up_web_address_blames_nobody(staff: User) -> No
 
     batch = run(staff, "clubs", {"source_id": "c-1", "name": "Chess Club", "slug": "chess"})
 
-    assert outcome(batch) == ("unchanged", [("slug", "kept")])
+    assert outcome(batch) == ("skip", [("slug", "kept")])
     assert batch.rows.get().errors[0]["message"] == (
         "Engage has a value here that did not come from a file, so the file does not change it."
     )
@@ -208,8 +208,33 @@ def test_an_edit_between_the_check_and_the_import_is_kept(staff: User) -> None:
 
     apply(staff, batch)
 
-    assert outcome(batch) == ("unchanged", [("description", "kept")])
+    assert outcome(batch) == ("skip", [("description", "kept")])
     assert Organization.objects.get().description == "From an officer"
+
+
+def test_an_older_review_does_not_undo_a_newer_file(staff: User) -> None:
+    run(staff, "clubs", CLUB)
+    event = {**EVENT, "source_id": "e-7"}
+    run(staff, "events", event)
+    older = [
+        check(staff, "clubs", CLUB),
+        check(staff, "events", event),
+        check(staff, "clubs", {**CLUB, "source_id": "c-2", "name": "Go", "slug": "go"}),
+    ]
+    assert [outcome(batch)[0] for batch in older] == ["unchanged", "unchanged", "create"]
+    run(staff, "clubs", {**CLUB, "name": "Chess and Go"})
+    run(staff, "events", {**event, "title": "The right title"})
+    run(staff, "clubs", {**CLUB, "source_id": "c-2", "name": "Go Club", "slug": "go"})
+
+    for batch in older:
+        apply(staff, batch)
+        assert outcome(batch) == ("skip", [("", "overtaken")])
+        assert batch.counts["written"] == 0
+
+    assert set(Organization.objects.values_list("name", flat=True)) == {"Chess and Go", "Go Club"}
+    assert Event.objects.get().title == "The right title"
+    # A file that is checked now can change them again.
+    assert outcome(run(staff, "events", {**event, "title": "Another one"})) == ("update", [])
 
 
 def test_a_club_deleted_in_engage_stays_deleted(staff: User) -> None:
@@ -241,7 +266,7 @@ def test_an_erased_contact_address_stays_away_in_later_files(staff: User) -> Non
     apply(staff, waiting)
     again = run(staff, "clubs", row)
 
-    assert again.counts["unchanged"] == 1
+    assert outcome(again) == ("skip", [("contact_email", "kept")])
     assert set(Organization.objects.values_list("contact_email", flat=True)) == {""}
 
 

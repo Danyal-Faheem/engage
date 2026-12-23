@@ -298,6 +298,7 @@ def validate_batch(payload: dict[str, Any]) -> None:
     except ImportFileError as exc:
         _fail(batch_id, attempt, _Status.VALIDATING, str(exc))
         return
+    checked_at = timezone.now()
     rows = _checked_rows(batch, sheet)
     with transaction.atomic():
         owned = _owned(batch_id, attempt, _Status.VALIDATING)
@@ -310,7 +311,8 @@ def validate_batch(payload: dict[str, Any]) -> None:
         ImportRow.objects.bulk_create(rows, batch_size=_ROWS_PER_INSERT)
         owned.counts = _counts(owned)
         owned.status = _Status.VALIDATED
-        owned.validated_at = timezone.now()
+        # Not the end of the check: what another import writes meanwhile may be missing in it.
+        owned.validated_at = checked_at
         owned.save(update_fields=["counts", "status", "validated_at"])
         record("import.validated", owned, actor=actor, changes=_audited(owned))
 

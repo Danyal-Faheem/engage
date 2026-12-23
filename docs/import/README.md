@@ -15,7 +15,7 @@ Import them in this order. Memberships need the clubs and people, events need th
 ## Before you start
 
 - **Set the campus time zone** (`ENGAGE_TIME_ZONE`) and check it before the first import. Event times without a time zone or an offset are read in it, and so are the check-in times of those events. A later file cannot correct a wrong check-in time.
-- **Tell the people in the file.** They are in the member lists of their clubs as soon as you apply it.
+- **Tell the people in the files.** They are in the member lists of their clubs as soon as you apply the memberships.
 - **Take out people who asked to be erased,** from every file. Engage refuses people it erased itself from v0.4.0 on, but only when the file names them by the same sign-in.
 - **Add the terms and officer positions** that the memberships file names. Terms are in Django admin, under **Organizations > Terms**, and positions are on the club page.
 - **Find the sign-in IDs.** This takes the longest. See [below](#sign-in-ids).
@@ -134,7 +134,7 @@ If people sign in through the login provider and also open Engage from the LMS, 
 | Create | A new record. |
 | Update | A club or event gets new values from the file. |
 | No change | Engage has this already. |
-| Skip | Engage has something else, and keeps it. The remark says what. |
+| Skip | Engage has something else, and keeps it. The remark says what. For example, somebody changed the club or event in Engage, or it changed after you checked this file. |
 | Error | The row is left out. The other rows are imported. |
 
 **Download errors** on the page of the import gives you every error and remark with its row number. Without errors, the button says **Download remarks**. Correct the rows with an error in your file and upload it again. The rows that were imported before then say **No change**.

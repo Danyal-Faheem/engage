@@ -155,8 +155,40 @@ def _compare(
         else:
             was_imported = name in record.imported_values
             kept.append(error(name, "kept", _KEPT if was_imported else _NOT_FROM_A_FILE))
-    action = ImportRow.Action.UPDATE if changes else ImportRow.Action.UNCHANGED
+    if changes:
+        action = ImportRow.Action.UPDATE
+    else:
+        # Staff look for the values that a file did not correct among the skipped rows.
+        action = ImportRow.Action.SKIP if kept else ImportRow.Action.UNCHANGED
     return changes, Outcome(action, target, kept, changed=list(changes))
+
+
+def _overtaken(batch: ImportBatch, record: ImportedRecord, target: Model | None) -> Outcome | None:
+    """Skip a row when its record has changed since the rows were checked.
+
+    Another import or an erasure did that. Staff reviewed the row against the older values, and it
+    could undo a newer correction.
+
+    Args:
+        batch: The import that is applied.
+        record: What the last import wrote, locked.
+        target: The live record.
+
+    Returns:
+        The outcome, or None when nothing has happened in between.
+    """
+    if (
+        record.last_batch_id == batch.pk
+        or batch.validated_at is None
+        or record.updated_at < batch.validated_at
+    ):
+        return None
+    note = error(
+        "",
+        "overtaken",
+        "This changed after these rows were checked. If this file is right, upload it again.",
+    )
+    return Outcome(ImportRow.Action.SKIP, target, [note])
 
 
 def _remember(
@@ -272,6 +304,8 @@ def apply_club(actor: User, batch: ImportBatch, values: Mapping[str, Any]) -> Ou
     record = _locked_record(record)
     changes, outcome = _compare(record, target, fields)
     if changes:
+        if overtaken := _overtaken(batch, record, target):
+            return overtaken
         import_organization(actor, target, changes)
     _update_record(batch, record, changes)
     return outcome
@@ -359,6 +393,8 @@ def apply_event(actor: User, batch: ImportBatch, values: Mapping[str, Any]) -> O
     record = _locked_record(record)
     changes, outcome = _compare(record, target, _event_fields(values, record.imported_values))
     if changes:
+        if overtaken := _overtaken(batch, record, target):
+            return overtaken
         write(target, changes)
     _update_record(batch, record, changes)
     return outcome
