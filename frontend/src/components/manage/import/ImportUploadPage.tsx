@@ -72,10 +72,12 @@ function serverMessages(error: Error | null): { fields: Messages; formError: str
     return { fields: { file: FILE_TOO_LARGE }, formError: null };
   }
   if (error && !(error instanceof ApiError)) {
-    // A browser refuses to send a file that was saved again after it was chosen.
+    // A browser refuses to send a file that was saved again after it was chosen. When only the
+    // answer was lost, a second try would make a second import.
     return {
       fields: {},
-      formError: "The file could not be sent. Check your connection, then choose the file again.",
+      formError:
+        "The file could not be sent, or the answer was lost. Check your connection. If the list of imports does not have the file, choose it again.",
     };
   }
   if (error && !error.fields) return { fields: {}, formError: failureAdvice(error) };
@@ -201,8 +203,14 @@ const UploadForm: React.FC<{ choices: ImportChoices }> = ({ choices }) => {
     if (!source) found.source = "Choose the system the file comes from.";
     if (isNewSource) {
       const taken = sources.find((item) => item.source_key === sourceKey);
-      if (!label.trim()) found.source_label = "Enter the name of the system.";
-      if (!SOURCE_KEY.test(sourceKey)) {
+      const name = label.trim().toLowerCase();
+      // The pages of an import show only the name, so two systems with one name look the same.
+      const isNameTaken = sources.some((item) => item.source_label.toLowerCase() === name);
+      if (!name) found.source_label = "Enter the name of the system.";
+      if (isNameTaken) {
+        found.source_label =
+          "There is a system with this name. Choose it above, or enter another name.";
+      } else if (!SOURCE_KEY.test(sourceKey)) {
         found.source_key = "Enter a short name with letters, numbers and hyphens.";
       } else if (taken) {
         found.source_key = `${taken.source_label} has this short name. Choose that system above, or enter another short name.`;

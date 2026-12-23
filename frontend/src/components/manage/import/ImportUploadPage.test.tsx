@@ -115,6 +115,22 @@ describe("ImportUploadPage", () => {
     expect(sent()).toMatchObject({ source_key: "campusgroups-2", source_label: "Campus Groups" });
   });
 
+  it("refuses a second system with the name of another one", async () => {
+    open();
+    await userEvent.click(await screen.findByRole("radio", { name: /Clubs/ }));
+    await userEvent.selectOptions(screen.getByLabelText("System"), "Another system");
+    await userEvent.type(screen.getByLabelText("Name of the system"), "campusgroups ");
+    await userEvent.clear(screen.getByLabelText("Short name"));
+    await userEvent.type(screen.getByLabelText("Short name"), "cg");
+    await userEvent.upload(screen.getByLabelText("File"), FILE);
+    await upload();
+
+    const name = screen.getByLabelText("Name of the system");
+    expect(name).toHaveFocus();
+    expect(name).toHaveAccessibleDescription(/There is a system with this name/);
+    expect(api.imports.create).not.toHaveBeenCalled();
+  });
+
   it("asks for a sign-in only for people, and puts a refusal of it next to it", async () => {
     vi.mocked(api.imports.create).mockRejectedValueOnce(
       new ApiError(400, undefined, {
@@ -239,7 +255,7 @@ describe("ImportUploadPage", () => {
     onlineManager.setOnline(false);
     await upload();
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("The file could not be sent.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("The file could not be sent");
   });
 
   it("downloads the template without sending the form", async () => {
