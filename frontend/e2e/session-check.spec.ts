@@ -110,15 +110,23 @@ test.describe("opening Engage when it cannot be reached", () => {
   test("an app opened offline loads by itself once the browser is back online", async ({
     page,
     context,
+    browserName,
   }) => {
     await signInAs(page, "Learner", "/");
-    // The dev server has no service worker, so the test serves the app's own files, as the worker
-    // does. Requests to the API go to the network, which is off.
-    await page.route(
-      (url) => !url.pathname.startsWith("/api/"),
-      async (route) => route.fulfill({ response: await route.fetch() }),
-    );
-    await context.setOffline(true);
+    // Firefox opens no page while it is offline, not even one that the test serves. There only the
+    // session check fails, and the test sends the event of the returning connection.
+    const isFirefox = browserName === "firefox";
+    if (isFirefox) {
+      await failSessionCheck(page, "offline");
+    } else {
+      // The dev server has no service worker, so the test serves the app's own files, as the worker
+      // does. Requests to the API go to the network, which is off.
+      await page.route(
+        (url) => !url.pathname.startsWith("/api/"),
+        async (route) => route.fulfill({ response: await route.fetch() }),
+      );
+      await context.setOffline(true);
+    }
     await page.goto("/events");
     await expectUnreachable(page);
     await expect(page).toHaveURL(/\/events$/);
@@ -127,7 +135,12 @@ test.describe("opening Engage when it cannot be reached", () => {
     await page.evaluate(() => {
       document.documentElement.dataset.sameDocument = "yes";
     });
-    await context.setOffline(false);
+    if (isFirefox) {
+      await page.unroute(SESSION_URL);
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    } else {
+      await context.setOffline(false);
+    }
     await expect(page.getByTestId("user-menu")).toBeVisible(AFTER_RETRIES);
     await expect(page.getByRole("heading", { level: 1, name: "Events" })).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("data-same-document", "yes");
