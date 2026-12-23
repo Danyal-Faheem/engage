@@ -1036,6 +1036,26 @@ class _MergedMembership:
     seat: Membership | None
 
 
+def _inactive_rank(row: Membership) -> int:
+    """Rank an inactive club membership by how much would be lost without it, the most first.
+
+    Args:
+        row: A membership that is not active.
+
+    Returns:
+        A lower number for a row to keep.
+    """
+    if row.state == Membership.State.PENDING:
+        # Officers would never see the request.
+        return 0
+    if row.state == Membership.State.DECLINED:
+        return 3
+    if row.decision_at is None:
+        # A request that was withdrawn. The person was never a member.
+        return 4
+    return 2 if row.is_imported_history else 1
+
+
 def _merge_club_memberships(
     own: Membership, other: Membership, *, left_by_choice: set[uuid.UUID]
 ) -> _MergedMembership | None:
@@ -1060,14 +1080,15 @@ def _merge_club_memberships(
         if row.state == Membership.State.REMOVED:
             return _MergedMembership(row, row.state, None)
     for row, rival in ((own, other), (other, own)):
-        # The file can say "left" too, and that says nothing about today.
+        # The file can say "left" too, and that says nothing about today. Neither does a request
+        # that was withdrawn, which has no join date.
         left = (
             row.state == Membership.State.LEFT
+            and row.decision_at is not None
             and (row.origin != imported or row.pk in left_by_choice)
-            # Somebody who joined again in Engage is a member, whenever the other one left.
-            and rival.is_imported_history
         )
-        only_listed = rival.origin == imported and rival.is_active and not rival.is_officer
+        # Somebody who joined again in Engage is a member, whatever happened to the other row.
+        only_listed = rival.is_imported_history and rival.is_active and not rival.is_officer
         if (left or row.state == Membership.State.DECLINED) and only_listed:
             return _MergedMembership(row, row.state, None)
     active = [row for row in (own, other) if row.is_active]
@@ -1076,7 +1097,8 @@ def _merge_club_memberships(
         source = next((row for row in active if not row.is_imported_history), active[0])
         seat = next((row for row in active if row.is_officer), None)
         return _MergedMembership(source, source.state, seat)
-    return _MergedMembership(own, own.state, None)
+    source = min(own, other, key=_inactive_rank)
+    return _MergedMembership(source, source.state, None)
 
 
 def _merge_space_memberships(
@@ -1128,6 +1150,10 @@ def _left_by_choice(rows: Iterable[Membership]) -> set[uuid.UUID]:
     """
     left: set[uuid.UUID] = set()
     for row in rows:
+        if row.state == Membership.State.LEFT and row.role_changed_by_id == row.user_id:
+            # The row says it as well, also when the audit entry is deleted after its time.
+            left.add(row.pk)
+            continue
         leaves = AuditEvent.objects.filter(
             action="membership.left",
             object_type="organizations.membership",
@@ -1204,11 +1230,13 @@ def _apply_membership_merge(own: Membership, other: Membership, result: _MergedM
             theirs.save(update_fields=["membership"])
 
     other_id = other.pk
+    # The save below sets the one of ``own``, which can be the source.
+    changed_at = result.source.updated_at
     other.delete()
     own.save()
     if own.state != Membership.State.ACTIVE:
         # Badges read the last change of such a row as the day the person left.
-        Membership.objects.filter(pk=own.pk).update(updated_at=result.source.updated_at)
+        Membership.objects.filter(pk=own.pk).update(updated_at=changed_at)
     record(
         "membership.merged",
         own,

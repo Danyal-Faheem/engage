@@ -33,7 +33,7 @@ from engage.audit.services import record
 from engage.connectors.models import Connector, Course, ExternalUser, SyncJob
 from engage.connectors.services import sync_course
 from engage.events.models import Attendance, Event, EventInterest, RecordSource, Registration
-from engage.events.services import cancel_registration
+from engage.events.services import cancel_registration, void_attendance
 from engage.feedback.models import EventFeedback
 from engage.identity.adapters.base import Profile
 from engage.identity.models import LoginProvider
@@ -207,7 +207,8 @@ def _past_event(club: Organization, source: str = RecordSource.IMPORTED) -> Even
 def _row(description: str) -> Membership:
     """Read ``"imported active officer"`` as an unsaved membership.
 
-    A file gives a join date before the row was made. Somebody who ``rejoined`` has a later one.
+    A file gives a join date before the row was made. Somebody who ``rejoined`` has a later one,
+    and somebody who has ``withdrawn`` a request has none.
     """
     origin, state, *rest = description.split()
     made = timezone.now() - timedelta(days=30)
@@ -218,7 +219,7 @@ def _row(description: str) -> Membership:
         role=Role.OFFICER if "officer" in rest else Role.MEMBER,
         removed_by_id=uuid.uuid4() if "by-officer" in rest else None,
         created_at=made,
-        decision_at=None if state == "pending" else joined,
+        decision_at=None if state == "pending" or "withdrawn" in rest else joined,
     )
 
 
@@ -237,7 +238,6 @@ def _row(description: str) -> Membership:
         # An imported "left" says nothing about today.
         ("manual active", "imported left", ("own", "active", None)),
         ("imported left", "manual active", ("other", "active", None)),
-        ("imported left", "manual pending", ("own", "left", None)),
         ("imported left", "imported active", ("other", "active", None)),
         # Both are members. A seat on either row is kept, and the own one wins.
         ("imported active", "imported active", ("own", "active", None)),
@@ -254,9 +254,19 @@ def _row(description: str) -> Membership:
         # A past member who joined again in Engage is in the club, whatever the other one did.
         ("imported active rejoined", "manual left", ("own", "active", None)),
         ("manual left", "imported active rejoined", ("other", "active", None)),
-        # Staff turned the person down, and that still holds.
-        ("manual declined", "imported active rejoined", ("own", "declined", None)),
-        ("imported active rejoined", "manual declined", ("other", "declined", None)),
+        ("manual declined", "imported active rejoined", ("other", "active", None)),
+        ("imported active rejoined", "manual declined", ("own", "active", None)),
+        # Somebody who only took a request back never left the club.
+        ("manual left withdrawn", "imported active", ("other", "active", None)),
+        ("imported active", "manual left withdrawn", ("own", "active", None)),
+        # Neither is a member now. The row stays without which the most would be lost.
+        ("imported left", "manual pending", ("other", "pending", None)),
+        ("manual declined", "imported pending", ("other", "pending", None)),
+        ("imported left", "manual left", ("other", "left", None)),
+        ("manual left", "imported left", ("own", "left", None)),
+        ("manual declined", "imported left", ("other", "left", None)),
+        ("manual left withdrawn", "imported left", ("other", "left", None)),
+        ("imported left", "imported left", ("own", "left", None)),
         # No import explains it, so they may be two people.
         ("manual active", "manual active", None),
         ("manual left", "manual removed", None),
@@ -586,6 +596,37 @@ def test_a_removed_member_stays_removed_with_who_removed_them(campus: Campus) ->
     assert kept.updated_at == row.updated_at
 
 
+@pytest.mark.parametrize("left_with", ["own", "other"])
+def test_the_day_a_person_left_does_not_move(campus: Campus, left_with: str) -> None:
+    """Badges and reports read it from the last change of the row."""
+    launched = campus.launch_only_account()
+    user = campus.sign_in()
+    club = _club()
+    left, listed = (user, launched) if left_with == "own" else (launched, user)
+    leave_membership(left, _member(left, club))
+    day = timezone.now() - timedelta(days=150)
+    Membership.objects.filter(user=left).update(updated_at=day)
+    _member(listed, club, Origin.IMPORTED)
+
+    attach_lti_identity(campus.launch(), user)
+
+    kept = Membership.objects.get()
+    assert (kept.user, kept.state, kept.updated_at) == (user, State.LEFT, day)
+
+
+def test_a_person_who_left_stays_out_after_the_audit_entry_is_deleted(campus: Campus) -> None:
+    launched = campus.launch_only_account()
+    user = campus.sign_in()
+    club = _club()
+    leave_membership(user, _member(user, club, Origin.IMPORTED))
+    _member(launched, club, Origin.IMPORTED)
+    AuditEvent.objects.filter(action="membership.left").delete()
+
+    attach_lti_identity(campus.launch(), user)
+
+    assert Membership.objects.get().state == State.LEFT
+
+
 def test_a_seat_moves_to_the_row_that_stays(campus: Campus) -> None:
     launched = campus.launch_only_account()
     user = campus.sign_in()
@@ -675,6 +716,51 @@ def test_an_imported_attendance_moves_unless_there_is_one(
     assert Registration.objects.get().pk == own.pk
     assert Attendance.objects.get().pk == moved.pk
     assert Attendance.objects.get().registration_id == own.pk
+
+
+@pytest.mark.parametrize(
+    ("own", "other", "kept"),
+    [
+        # Staff said that the person was not there, whichever account they looked at.
+        ("assumed", "voided", "other"),
+        ("voided", "assumed", "own"),
+        ("recorded", "voided", "other"),
+        # A recorded time says more than the start of the event.
+        ("assumed", "recorded", "other"),
+        ("recorded", "assumed", "own"),
+        ("assumed", "assumed", "own"),
+        # The registration agrees with the attendance.
+        ("cancelled", "assumed", "other"),
+        ("assumed", "cancelled", "own"),
+    ],
+)
+def test_which_of_two_imported_attendances_stays(
+    campus: Campus, own: str, other: str, kept: str
+) -> None:
+    launched = campus.launch_only_account()
+    user = campus.sign_in()
+    event = _past_event(_club())
+    attendances = {}
+    for name, account, kind in (("own", user, own), ("other", launched, other)):
+        row = Registration.objects.create(event=event, user=account)
+        if kind == "cancelled":
+            Registration.objects.filter(pk=row.pk).update(status=Registration.Status.CANCELLED)
+            continue
+        attendances[name] = Attendance.objects.create(
+            registration=row,
+            source=RecordSource.IMPORTED,
+            checked_in_at=event.starts_at,
+            time_is_assumed=kind != "recorded",
+        )
+        if kind == "voided":
+            void_attendance(campus.staff, attendances[name])
+
+    attach_lti_identity(campus.launch(), user)
+
+    attendance = Attendance.objects.get()
+    assert attendance.pk == attendances[kept].pk
+    assert attendance.registration.user == user
+    assert Registration.objects.get().status == Registration.Status.REGISTERED
 
 
 def test_accounts_that_share_an_event_from_engage_are_refused(campus: Campus) -> None:

@@ -1107,11 +1107,29 @@ def lock_shared_events(user: User, joined: User) -> list[Event]:
     )
 
 
+def _says_more(attendance: Attendance, current: Attendance | None) -> bool:
+    """Check whether an attendance has to replace another one of the same person at an event.
+
+    Args:
+        attendance: The attendance of the account that goes.
+        current: The attendance of the account that stays, if it has one.
+
+    Returns:
+        True when there is no other one, when only this one was voided by a person, or when only
+        this one has a recorded time.
+    """
+    return current is None or (attendance.is_voided, not attendance.time_is_assumed) > (
+        current.is_voided,
+        not current.time_is_assumed,
+    )
+
+
 def join_registrations(user: User, joined: User, shared: Sequence[Event]) -> None:
     """Give every registration of a launch-only account to the account it is joined to.
 
     An import can register both accounts for one past event. The registration of the account that
-    stays is kept, and it takes the attendance of the other one when it has none.
+    stays is kept. When it has no attendance, or the one of the other account says more, it takes
+    that one, with the status it belongs to.
 
     Args:
         user: The account that stays.
@@ -1129,11 +1147,17 @@ def join_registrations(user: User, joined: User, shared: Sequence[Event]) -> Non
         own = registrations[user.pk, event.pk]
         other = registrations[joined.pk, event.pk]
         attendance = getattr(other, "attendance", None)
-        if attendance is not None and hasattr(own, "attendance"):
-            attendance.delete()
-        elif attendance is not None:
+        current = getattr(own, "attendance", None)
+        if attendance is not None and _says_more(attendance, current):
+            if current is not None:
+                current.delete()
+            for field in ("status", "cancelled_by_id", "cancelled_at"):
+                setattr(own, field, getattr(other, field))
+            own.save(update_fields=["status", "cancelled_by", "cancelled_at", "updated_at"])
             attendance.registration = own
             attendance.save(update_fields=["registration", "updated_at"])
+        elif attendance is not None:
+            attendance.delete()
         # An attendance protects its registration, so this comes after it.
         other.delete()
     Registration.objects.filter(user=joined).update(user=user)
