@@ -4229,6 +4229,27 @@ def confirm_application_founder(
 
 
 @transaction.atomic
+def join_club_applications(user: User, joined: User) -> None:
+    """Give the club applications of a launch-only account to the account it is joined to.
+
+    A person who is a founder with both accounts counts once. The caller holds both User rows, as
+    everyone does who writes a founder.
+
+    Args:
+        user: The account that stays.
+        joined: The account that goes.
+    """
+    OrganizationApplication.objects.filter(submitted_by=joined).update(submitted_by=user)
+    theirs = ApplicationFounder.objects.filter(user=joined)
+    for twice in theirs.filter(application__founders__user=user):
+        if twice.confirmed_at is not None:
+            ApplicationFounder.objects.filter(
+                application=twice.application_id, user=user, confirmed_at=None
+            ).update(confirmed_at=twice.confirmed_at)
+        twice.delete()
+    theirs.update(user=user)
+
+
 def submit_club_application(
     actor: User, application: OrganizationApplication
 ) -> OrganizationApplication:
