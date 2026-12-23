@@ -896,6 +896,8 @@ def test_a_registration_that_staff_cancelled_stays_cancelled(
     kept = Registration.objects.get()
     assert (kept.user, kept.status) == (accounts["own"], Registration.Status.CANCELLED)
     assert (kept.cancelled_by, kept.cancelled_at is None) == (campus.staff, False)
+    # An import adds no check-in to a cancelled registration, so a join adds none either.
+    assert Attendance.objects.count() == (0 if cancelled == "own" else 1)
 
 
 def test_accounts_that_share_an_event_from_engage_are_refused(campus: Campus) -> None:
@@ -1199,6 +1201,21 @@ def test_the_migration_moves_ratings_of_accounts_that_were_joined_before(campus:
     assert (stranger.pk, alone.pk, "stranger") in rows
     assert rows.filter(user=user, event=alone).count() == 1
     assert len(rows) == 3
+
+
+def test_the_migration_leaves_ratings_that_the_purge_erases(campus: Campus) -> None:
+    """The purge erases an account that is left of an erased person, with everything on it."""
+    erased = campus.sign_in()
+    old = User.objects.create_user(display_name="Old", is_active=False, joined_into=erased)
+    EventFeedback.objects.create(user=old, event=_past_event(_club()), rating=1, comment="private")
+    User.objects.filter(pk=erased.pk).update(deleted_at=timezone.now(), is_active=False)
+
+    migration = importlib.import_module("engage.feedback.migrations.0002_one_rating_per_person")
+    migration.move_ratings(global_apps, None)
+    assert EventFeedback.objects.get().user == old
+
+    call_command("engage_purge_expired")
+    assert not EventFeedback.objects.exists()
 
 
 def test_a_club_application_stays_with_its_author_after_a_join(campus: Campus) -> None:

@@ -14,7 +14,8 @@ from django.db import migrations
 def move_ratings(apps: Any, schema_editor: Any) -> None:
     """Move each rating, or delete it when the person has rated the event with the open account too.
 
-    Rerunning changes nothing. The reverse is a no-op: the older release cannot use the rating of a
+    When the person was erased, their other account and its ratings are left for the daily purge,
+    which erases them. Rerunning changes nothing. The reverse is a no-op: the older release cannot use the rating of a
     closed account.
 
     Args:
@@ -23,7 +24,10 @@ def move_ratings(apps: Any, schema_editor: Any) -> None:
     """
     ratings = apps.get_model("feedback", "EventFeedback").objects
     left_behind = ratings.filter(
-        user__joined_into__isnull=False, user__is_active=False, user__deleted_at__isnull=True
+        user__joined_into__isnull=False,
+        user__joined_into__deleted_at__isnull=True,
+        user__is_active=False,
+        user__deleted_at__isnull=True,
     )
     for rating in left_behind.select_related("user").order_by("updated_at", "pk"):
         person_id = rating.user.joined_into_id
