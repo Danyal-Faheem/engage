@@ -4,6 +4,111 @@ All notable changes to Engage are listed here, in [Keep a Changelog](https://kee
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-23
+
+### Upgrade notes
+
+**Before you upgrade**
+
+- **Back up the database, the uploaded files and `ENGAGE_SECRETS_KEY`.** Three migrations cannot be undone. Two remove personal names from old founder notices and from the Django admin log, for everyone, so export the admin log first if you need its old text. One moves the event ratings of accounts that were joined to another one, and deletes a second rating of the same person.
+- **Stop the web service and the worker before `migrate`.** The site is down until the new version has started. The [Compose](docs/operations.md#standard-upgrade-procedure-docker-compose) and [Tutor](docs/operations.md#standard-upgrade-procedure-tutor) procedures have the commands in order.
+- **`ENGAGE_SECRETS_KEY` must be set before `migrate`.** With Tutor, run `tutor config save` first. If `migrate` stops because the key is missing, set it and run `migrate` again. Do not start v0.3.1 on that database.
+- **Compose: read your `.env` again before you upgrade.** v0.3.1 ignored these settings, and they take effect now:
+  - `ENGAGE_AUDIT_RETENTION_DAYS`, `ENGAGE_EVENT_ANSWER_RETENTION_DAYS` and `ENGAGE_SYNC_RETENTION_DAYS`. **A lower value than the default deletes older rows as soon as `engage-init` runs.** A value below 1 stops the start.
+  - `ENGAGE_EVENT_APPROVAL`, `ENGAGE_RECOMMENDATION_MIN_PEERS`, `ENGAGE_SPACE_ARCHIVE_AFTER_DAYS`, `ENGAGE_SYNC_MAX_ENROLLMENTS`, `ENGAGE_MOODLE_STAFF_ROLES`, `ENGAGE_MOODLE_LEARNER_ROLES`, `ENGAGE_LTI_VALIDATOR` and `LTI_FRAME_ANCESTORS`.
+  - The theme and brand settings, `ENGAGE_LOG_FORMAT`, `ENGAGE_LOG_LEVEL` and `ENGAGE_METRICS_TOKEN`, which switches `/metrics` on.
+  - An invalid value, such as `ENGAGE_LOG_LEVEL=warn`, stops the upgrade in `engage-init`.
+- **New migrations:** `accounts/0005_user_unclaimed_since`, `accounts/0006_user_joined_into`, `accounts/0007_fill_joined_into`, `audit/0002_remove_names_from_admin_log`, `events/0017_import_provenance`, `feedback/0002_one_rating_per_person`, `health/0001_initial`, `imports/0001_initial`, `imports/0002_erased_import_key`, `lti/0018_encrypt_tool_keys`, `notifications/0015_remove_names_from_founder_notices`, `organizations/0016_record_share_include_unlisted`, `organizations/0017_membership_origin_imported`.
+
+**After you upgrade**
+
+- **Run `engage_doctor`,** or open the new setup health page as campus staff. `engage_doctor --strict` can now fail where it passed before: failed grades in the last 7 days, no campus time zone while most events use another one, a private LMS or sign-in address without an internal URL, or an `http://` Open edX address without one.
+- **Rotate the LTI signing key once.** Old backups and disk snapshots still hold it unencrypted. Stop the worker, run `engage_rotate_tool_key`, wait until each LMS has the new key (paste it where you pasted the old one), then start the worker.
+- **LMS on a private address:** if your LMS's name resolves to a private address, set *Internal base URL* on its connector, then press **Sync now**. It can be the same as the base URL. Tutor installs need nothing.
+- **LMS behind a proxy:** course data sync no longer uses a proxy, and there is no setting to bring that back. Do not upgrade if your LMS can be reached only through one.
+- Remove user names, passwords and trailing dots from connector URLs.
+- **If a connector or a sign-in provider ever named one of Engage's own secrets** as its secret variable, above all `ENGAGE_SECRETS_KEY`, replace that secret. Engage now refuses this.
+- `REQUESTS_CA_BUNDLE` now also applies to LTI platforms registered by hand. It replaces the public list, so the file must contain the public authorities too.
+- **Set `ENGAGE_TIME_ZONE`** to your campus time zone, with the same value for the web service, the worker and init (Tutor does this). Without it everything stays in UTC. With it, officer seats and renewals change at campus midnight, and the Django admin shows and reads campus time. The worker recounts the last seven full days of reports. For older days run `engage_rollup_stats --from ... --to ...`.
+- **Open edX demo course (Tutor):** grades and Deep Linking of the demo component did not work, because it had no keyset URL. Run `tutor engage import-demo-course` again, which overwrites your edits to that course, or set the two fields in Studio as [described](docs/install/open-edx-tutor.md), publish, and run init.
+- **People erased before this version:** their address can still be in a club's contact field, and an import file can bring them back. Take them out of your files. See [privacy](docs/privacy.md), section 6.5.
+- If `engage_reencrypt_secrets` stops and names a webhook, add the old key back or make the webhook again.
+
+**What people will notice**
+
+- **Links to a shared record that exist already show less at once:** they leave out unlisted clubs, members-only events and badges that needed them. A link cannot be changed. A student who wants to show everything makes a new link and ticks the box.
+- **Feedback results of past events can change** or appear for the first time, because answers now count when the check-in was voided later or when the person became an officer. A person whose two accounts were joined counts once.
+- Some Canvas course officers can become members, and course counts can go down, because people who left are no longer counted.
+
+**For API clients**
+
+- `feedback-summary` answers 400 until the event has ended.
+- The event series API answers 404, not 403, for a series you cannot manage.
+- The clubs report file says `Hidden` where it said `<5`, and the clubs and events files can have more than 20 rows. The course attendance summary lists published events only.
+- Send an offset when you filter by a date without a time.
+
+**Going back to v0.3.1**
+
+- **Restore the backup you made before the upgrade,** as described in [Operations](docs/operations.md#database-restoration-pg_restore). Do not start v0.3.1 on the upgraded database: it cannot read the encrypted signing key, and it cannot save some new records.
+- Everything that people did after the upgrade is lost, and accounts erased since the backup come back. The guide says how to repeat the erasures. Shared records then show unlisted clubs and members-only events again.
+
+### Added
+
+- **Import data from another system.** Campus staff can bring in clubs, people, memberships, officers, past events and attendance from CSV or XLSX files, and review every row before it is written. [Imports](docs/features/imports.md) explains the steps, and [Import files](docs/import/README.md) has the templates.
+  - People have an account and are in their clubs at once, before they ever sign in. Engage sends them nothing until then.
+  - A file never makes anyone an officer. Campus staff approve each seat.
+  - Imported history is labelled. The attendance file of a club event has a new column, `source`. It earns no badges unless you set `ENGAGE_IMPORT_COUNTS_FOR_BADGES`, and it is never sent to the LMS as a grade.
+  - Accounts that nobody uses are erased after `ENGAGE_IMPORT_UNCLAIMED_DAYS` (400 days). Rows from the files are deleted after `ENGAGE_IMPORT_RETENTION_DAYS` (30 days).
+- **Setup health page** for campus staff: the checks of `engage_doctor` in plain words, a first-run checklist, a test of the LMS and sign-in connections, and a test email. The home page shows staff a banner when something fails.
+- **Officer appointments on the club page.** Staff see who holds each position, appoint someone and end a seat. `ENGAGE_OFFICER_APPOINTMENTS=primary_contact` also lets each club's primary contact do this. The list of members to appoint can be searched.
+- **Campus time zone:** `ENGAGE_TIME_ZONE` sets the day that reports, badges, officer seats and renewals use.
+- **Reports for course spaces:** course staff open the report of their space from inside the course.
+- **A choice for shared records:** a student can include unlisted clubs and members-only events. Each link in the list says what it shows.
+- Hourly limits for each account on feedback, calendar links, push devices, attendance corrections and co-host changes. Each has its own setting.
+- `engage_doctor` warns about grades that failed in the last 7 days, private or unencrypted LMS addresses, proxies that are ignored, a missing time zone, and debug mode on a public address.
+- Tutor settings for retention, logging and metrics. The Moodle plugin changes only its version number.
+- The audit log records changes to an event's time and audience, and feedback that staff delete.
+
+### Changed
+
+- **Shared records leave out unlisted clubs, members-only events and the badges that needed them,** unless the student includes them.
+- **Feedback:** a rating stays when the check-in is voided later. Someone who attended can rate an event that was hidden from them afterwards. The form says who can see an answer, and that officers may be able to work out whose it is.
+- Course data requests to Open edX, Canvas and Moodle ignore proxies, and each has a limit of 33 seconds.
+- `engage_reencrypt_secrets` also covers the LTI signing key and webhook secrets.
+- `engage_doctor` fails when the signing key cannot be decrypted or is stored as plain text.
+- Report presets use the campus day when a time zone is set.
+- Rate limit messages say in minutes when to try again.
+
+### Fixed
+
+- **A new student's first launch from a course no longer shows "Page not found".** Engage says that it is adding them, and opens the event by itself. Students who are on a recent course list get in at once, except in courses with more than 1,000 people.
+- A student who first opened Engage from a course and then signed in with the campus login could be refused. The two accounts are now joined, also when both are in the same course space. Event ratings, club applications and notification choices move along. Before, a rating stayed on the closed account, a club application was lost to its author, and notices that were turned off came back.
+- Engage no longer sends people to the sign-in page when it is offline or the server is down. It says "Can't reach Engage", offers **Try again**, and reconnects by itself.
+- A failed session check in the background no longer replaces an event form that someone is filling in.
+- Erasing an account also erases the launch-only account that was joined into it, and a data export includes that account. When staff erase only the older one, Engage names the one that is left. An account that staff open again is separate from then on. The daily purge erases old accounts that belong to someone who was erased before this version. A join that is no longer in the audit log cannot be found: see [privacy](docs/privacy.md).
+- **My activity** shows the day a person joined a club, not the day they asked to join.
+- Erasing an account also clears its address from club contact and advisor fields, its name from the Django admin log, and its push notices. Course sync no longer stores or keeps people who left a course.
+- The data export and account deletion cover SAML sign-ins that started outside a launch, and push notices.
+- Founder notices no longer name the person who sent them.
+- Opening a course link while the same account is erased or joined no longer ends in a server error in ordinary cases.
+- Grades that failed because the signing key could not be read are sent again when the registration is turned off and on.
+- Large member lists load without one query for each member.
+- An officer seat that ended before its term began no longer counts toward badges.
+- Campus reports show exact event counts by category, and report files include every row. Weekly rows in club reports are labelled as weeks.
+- Made-up calendar links and record links from one address share one limit, so they no longer block working ones.
+- `tutor engage import-demo-course` sets the keyset URL, so grades and Deep Linking work.
+- Compose passes on retention, logging, metrics, branding and sync settings from `.env`.
+- The attendance roster says why a void or a restore failed. The event form shows its Capacity label once. The course picker shows each event's time in the event's own time zone and names the zone.
+
+### Security
+
+- **The LTI signing key is encrypted with `ENGAGE_SECRETS_KEY`,** and old private keys are deleted.
+- **Course data requests refuse private addresses** unless the connector has an internal URL. LTI platforms registered by hand use the same guard. Engage's own secrets can no longer be sent to an LMS.
+- `engage_reencrypt_secrets` now covers webhook secrets. Before, removing the old key stopped webhook deliveries.
+- Error reports sent to Sentry no longer contain local variables.
+- The club report's total no longer gives away a count that is hidden because it is small.
+- Authlib 1.9.12, psycopg 3.3.10 and sqlparse 0.6.1. New are openpyxl and defusedxml, which read the import files.
+
 ## [0.3.1] - 2026-12-22
 
 This release contains security updates only. There are no feature changes.
@@ -33,11 +138,15 @@ This release contains security updates only. There are no feature changes.
 - oauthlib 4.0.1, from 4.0.0. Only the Tutor plugin's environment installs it.
 - Development and build tools, which the container image does not include: pytest 9.2.0, Vite 6.4.6 and semver 6.3.2.
 
+### Known issues
+
+- A student who first opens Engage from a course and later signs in with the campus login can be refused at the next launch, mostly with Moodle. v0.4.0 fixes this.
+
 ## [0.3.0] - 2026-12-02
 
 ### Upgrade notes
 
-- **Run `migrate` after upgrading.** The new migrations since v0.2.0 are `events/0015_event_covers`, `events/0016_event_details`, `organizations/0015_club_details`, `notifications/0013_interested_event_changed`, `notifications/0014_event_updated_label` and `feedback/0001_initial`.
+- **Run `migrate` after upgrading.** The new migrations since v0.2.0 are `media/0002_event_covers`, `events/0015_event_covers`, `events/0016_event_details`, `organizations/0015_club_details`, `notifications/0013_interested_event_changed`, `notifications/0014_event_updated_label` and `feedback/0001_initial`.
 
 ### Added
 
