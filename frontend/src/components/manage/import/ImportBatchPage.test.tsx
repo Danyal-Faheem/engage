@@ -472,16 +472,29 @@ describe("a colleague who was faster", () => {
     expect(screen.getByText(/^The rows were checked again/)).toBeVisible();
   });
 
-  it("does not ask for a review when the import is applied already", async () => {
+  it.each([
+    {
+      status: "applying" as const,
+      body: ["This import has already started."],
+      stage: "Importing",
+      reason: "This import has already started.",
+    },
+    {
+      status: "cancelled" as const,
+      body: REFUSED.body,
+      stage: "Cancelled",
+      reason: "Somebody else was faster. This is where the import stands now.",
+    },
+  ])("does not ask for a review when the import is $status already", async (now) => {
     open({});
     await userEvent.click(await screen.findByRole("button", { name: "Apply import" }));
-    batch = { ...batch, status: "applying" };
-    refusal = REFUSED;
+    batch = { ...batch, status: now.status };
+    refusal = { status: 400, body: now.body };
     const dialog = screen.getByRole("dialog");
     await userEvent.click(within(dialog).getByRole("button", { name: "Apply import" }));
 
-    expect(await screen.findByText("Importing")).toBeVisible();
-    expect(await screen.findByText(/^Somebody else was faster/)).toBeVisible();
+    expect(await screen.findByText(now.stage)).toBeVisible();
+    expect(await screen.findByText(now.reason)).toBeVisible();
     expect(screen.queryByText(/Review it first/)).toBeNull();
   });
 
