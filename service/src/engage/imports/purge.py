@@ -17,13 +17,12 @@ from django.db.models import Exists, OuterRef, Q
 from engage.accounts.models import User
 from engage.accounts.privacy import ACCOUNTS_PER_RUN, erase_user
 from engage.identity.models import ProviderAccount
-from engage.jobs.models import Job
 from engage.lti.models import LTIIdentity
 from engage.organizations.models import Membership
 
 from .jobs import fail_apply
 from .models import ImportBatch, ImportedPerson, ImportRow, ImportUpload
-from .services import cancel_locked, job_key, locked_batch
+from .services import cancel_locked, is_applying, locked_batch
 
 logger = logging.getLogger("engage.imports")
 
@@ -151,9 +150,8 @@ def _fail_lost_imports() -> None:
     The job marks it as it fails, but not when the database was away at that moment. Nobody can
     cancel or repeat a running import, so it would stay as it is, with its rows, for good.
     """
-    live = Job.objects.filter(status__in=[Job.Status.QUEUED, Job.Status.RUNNING])
     for pk, attempt in list(
         ImportBatch.objects.filter(status=_APPLYING).values_list("pk", "attempt")
     ):
-        if not live.filter(dedupe_key=job_key(_APPLYING, pk, attempt)).exists():
+        if not is_applying(pk, attempt):
             fail_apply({"batch_id": str(pk), "attempt": attempt})

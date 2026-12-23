@@ -103,7 +103,7 @@ One row is one person who was there. Leave out people who signed up and did not 
 
 ## Sign-in IDs
 
-The sign-in ID (`subject`) is what the sign-in sends to Engage for a person. **Whoever signs in with that ID gets the account,** with its clubs and officer seats. A wrong ID gives them to someone else, or to nobody. An email address or a username is not a sign-in ID.
+The sign-in ID (`subject`) is what the sign-in sends to Engage for a person. **Whoever signs in with that ID gets the account,** with its clubs and officer seats. A wrong ID gives them to someone else, or to nobody. An email address or a username is not a sign-in ID. Some sign-ins send a name such as `eduPersonPrincipalName` or a UPN, which looks like an address. Use it only if your campus never gives it to another person later.
 
 | Sign-in | The ID | Where to find it |
 | --- | --- | --- |

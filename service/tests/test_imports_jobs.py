@@ -520,6 +520,29 @@ def test_a_long_import_continues_in_the_next_job(
     assert Organization.objects.count() == 3
 
 
+def test_one_import_runs_at_a_time(staff: User) -> None:
+    """Two would take turns without a break, and nothing else would get one."""
+    checked = [
+        validated(staff),
+        validated(staff, "source_id,name\nother,Other\n", source_key="b"),
+    ]
+    first, later = [start_apply(staff, batch) for batch in checked]
+
+    jobs.run_apply({"batch_id": str(later.pk), "attempt": later.attempt})
+
+    waiting = ImportBatch.objects.get(pk=later.pk)
+    assert (waiting.status, waiting.attempt) == ("applying", later.attempt + 1)
+    assert Organization.objects.count() == 0
+    [again] = Job.objects.filter(payload__attempt=waiting.attempt, payload__batch_id=str(later.pk))
+    assert again.not_before > timezone.now()
+
+    jobs.run_apply({"batch_id": str(first.pk), "attempt": first.attempt})
+    jobs.run_apply(again.payload)
+
+    assert set(ImportBatch.objects.values_list("status", flat=True)) == {"applied"}
+    assert Organization.objects.count() == 4
+
+
 def test_a_waiting_email_is_sent_between_two_pieces_of_a_long_import(
     staff: User, monkeypatch: pytest.MonkeyPatch, mailoutbox: list[Any]
 ) -> None:

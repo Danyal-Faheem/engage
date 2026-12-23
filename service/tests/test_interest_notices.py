@@ -10,7 +10,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from engage.accounts.models import User
-from engage.events.models import Event, Registration
+from engage.events.models import Event, RecordSource, Registration
 from engage.events.services import (
     _notify_interested,
     cancel_event,
@@ -177,6 +177,28 @@ def test_a_join_link_change_to_all_events_in_a_series_sends_no_interest_notice(
     assert notice.title == "New join link: Weekly link"
     assert _interest_notices(learner) == []
     assert _interest_emails(learner) == []
+
+
+@pytest.mark.django_db
+def test_nobody_hears_about_the_cancellation_of_an_imported_event(
+    staff: User, club: Organization
+) -> None:
+    """Staff cancel it to correct the record, sometimes for thousands of people."""
+    event = _published(staff, club, "Old talk")
+    learner, registrant = _person("ni-old-a@example.edu"), _person("ni-old-b@example.edu")
+    mark_event_interest(learner, event)
+    register_for_event(event, registrant)
+    Event.objects.filter(pk=event.pk).update(
+        source=RecordSource.IMPORTED,
+        starts_at=timezone.now() - timedelta(days=2),
+        ends_at=timezone.now() - timedelta(days=1),
+    )
+    told = Notification.objects.count(), OutboundEmail.objects.count()
+
+    cancel_event(staff, event)
+
+    assert (Notification.objects.count(), OutboundEmail.objects.count()) == told
+    assert Registration.objects.get(user=registrant).status == Registration.Status.CANCELLED
 
 
 @pytest.mark.django_db

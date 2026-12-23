@@ -45,6 +45,8 @@ from engage.identity.services import (
 )
 from engage.imports.models import ImportedSeat
 from engage.lti.models import LTIDeployment, LTIIdentity, LTIRegistration, PendingLaunch
+from engage.notifications.models import NotificationKind, NotificationPreference
+from engage.notifications.services import set_channel_preference
 from engage.organizations.models import (
     STILL_IMPORTED,
     Announcement,
@@ -649,6 +651,35 @@ def test_a_person_who_left_stays_out_without_a_join_date(
     assert Membership.objects.get().state == State.LEFT
 
 
+@pytest.mark.parametrize("real", ["own", "other"])
+@pytest.mark.parametrize(
+    ("then", "state"),
+    [
+        ("", State.DECLINED),
+        ("asks again", State.PENDING),
+        ("asks again and takes it back", State.LEFT),
+    ],
+)
+def test_a_declined_person_does_not_get_in_through_a_join(
+    campus: Campus, then: str, state: str, real: str
+) -> None:
+    """The club turned the person down, and a file lists their other account as a member."""
+    launched = campus.launch_only_account()
+    rows = {"own": campus.sign_in(), "other": launched}
+    club = _club(membership_policy=Organization.MembershipPolicy.APPROVAL)
+    decline_membership(campus.staff, request_membership(club, rows[real]))
+    if then:
+        row = request_membership(club, rows[real])
+        if state == State.LEFT:
+            leave_membership(rows[real], row)
+    _member(rows["other" if real == "own" else "own"], club, Origin.IMPORTED)
+
+    attach_lti_identity(campus.launch(), rows["own"])
+
+    kept = Membership.objects.get()
+    assert (kept.user, kept.state) == (rows["own"], state)
+
+
 @pytest.mark.parametrize("used", ["own", "other"])
 def test_of_two_past_members_the_one_who_left_in_engage_stays(campus: Campus, used: str) -> None:
     """Both rows come from files. The file lists one as active, and the person left later."""
@@ -842,6 +873,29 @@ def test_which_of_two_imported_attendances_stays(
     assert attendance.pk == attendances[kept].pk
     assert attendance.registration.user == user
     assert Registration.objects.get().status == Registration.Status.REGISTERED
+
+
+@pytest.mark.parametrize("cancelled", ["own", "other"])
+def test_a_registration_that_staff_cancelled_stays_cancelled(
+    campus: Campus, cancelled: str
+) -> None:
+    launched = campus.launch_only_account()
+    accounts = {"own": campus.sign_in(), "other": launched}
+    event = _past_event(_club())
+    for name, account in accounts.items():
+        row = Registration.objects.create(event=event, user=account)
+        if name == cancelled:
+            cancel_registration(campus.staff, row)
+        else:
+            Attendance.objects.create(
+                registration=row, source=RecordSource.IMPORTED, checked_in_at=event.starts_at
+            )
+
+    attach_lti_identity(campus.launch(), accounts["own"])
+
+    kept = Registration.objects.get()
+    assert (kept.user, kept.status) == (accounts["own"], Registration.Status.CANCELLED)
+    assert (kept.cancelled_by, kept.cancelled_at is None) == (campus.staff, False)
 
 
 def test_accounts_that_share_an_event_from_engage_are_refused(campus: Campus) -> None:
@@ -1103,6 +1157,86 @@ def test_an_opt_out_of_course_signals_survives_the_join(
     assert user.share_course_signals is (own and old)
 
 
+@pytest.mark.parametrize("rated", ["own", "other", "both"])
+def test_a_person_has_one_rating_after_a_join(campus: Campus, rated: str) -> None:
+    """Two would let results show with four people, and the first one could not be changed."""
+    launched = campus.launch_only_account()
+    accounts = {"own": campus.sign_in(), "other": launched}
+    event = _past_event(_club())
+    for name, account in accounts.items():
+        if rated in (name, "both"):
+            EventFeedback.objects.create(user=account, event=event, rating=3, comment=name)
+
+    attach_lti_identity(campus.launch(), accounts["own"])
+
+    kept = EventFeedback.objects.get()
+    assert (kept.user, kept.comment) == (accounts["own"], "own" if rated == "both" else rated)
+
+
+def test_the_migration_moves_ratings_of_accounts_that_were_joined_before(campus: Campus) -> None:
+    user, stranger = campus.sign_in(), campus.launch_only_account("another-subject")
+    club = _club()
+    alone, both = _past_event(club), _past_event(club)
+    joined = [
+        User.objects.create_user(display_name="Old", is_active=False, joined_into=user)
+        for _ in range(2)
+    ]
+    for account, event, comment in (
+        (user, both, "kept"),
+        (joined[0], both, "older"),
+        (joined[0], alone, "moved"),
+        (joined[1], alone, "second"),
+        (stranger, alone, "stranger"),
+    ):
+        EventFeedback.objects.create(user=account, event=event, rating=3, comment=comment)
+
+    migration = importlib.import_module("engage.feedback.migrations.0002_one_rating_per_person")
+    for _ in range(2):
+        migration.move_ratings(global_apps, None)
+
+    rows = EventFeedback.objects.values_list("user", "event", "comment")
+    assert (user.pk, both.pk, "kept") in rows
+    assert (stranger.pk, alone.pk, "stranger") in rows
+    assert rows.filter(user=user, event=alone).count() == 1
+    assert len(rows) == 3
+
+
+def test_a_club_application_stays_with_its_author_after_a_join(campus: Campus) -> None:
+    launched = campus.launch_only_account()
+    user = campus.sign_in()
+    draft = OrganizationApplication.objects.create(
+        proposed_name="Go", proposed_slug="go", submitted_by=launched
+    )
+    day = timezone.now() - timedelta(days=2)
+    for account, confirmed_at in ((launched, day), (user, None)):
+        ApplicationFounder.objects.create(
+            application=draft, user=account, confirmed_at=confirmed_at
+        )
+
+    attach_lti_identity(campus.launch(), user)
+
+    draft.refresh_from_db()
+    assert draft.submitted_by == user
+    # One person counts as one founder.
+    founder = ApplicationFounder.objects.get()
+    assert (founder.user, founder.confirmed_at) == (user, day)
+
+
+def test_a_notice_that_was_turned_off_stays_off_after_a_join(campus: Campus) -> None:
+    launched = campus.launch_only_account()
+    user = campus.sign_in()
+    reminder, updated = NotificationKind.REMINDER_24H, NotificationKind.EVENT_UPDATED
+    set_channel_preference(launched, reminder, email=False)
+    set_channel_preference(launched, updated, push=False)
+    set_channel_preference(user, updated, email=False)
+
+    attach_lti_identity(campus.launch(), user)
+
+    assert set(
+        NotificationPreference.objects.values_list("user", "kind", "email", "in_app", "push")
+    ) == {(user.pk, reminder, False, True, True), (user.pk, updated, False, True, False)}
+
+
 def test_an_own_check_in_is_still_the_persons_own_after_a_join(campus: Campus) -> None:
     launched = campus.launch_only_account()
     user = campus.sign_in()
@@ -1117,6 +1251,12 @@ def test_an_own_check_in_is_still_the_persons_own_after_a_join(campus: Campus) -
 
     assert [row["method"] for row in export_user_data(user)["attendances"]] == ["self_checkin"]
 
+    # Staff open the old account again, for example for a person who uses only that one.
+    launched.refresh_from_db()
+    launched.is_active = True
+    launched.save()
+    assert [row["method"] for row in export_user_data(user)["attendances"]] == ["manager_override"]
+
 
 def test_an_export_covers_the_accounts_that_were_joined_into_this_one(campus: Campus) -> None:
     launched = _active_launch_only_account(campus)
@@ -1129,7 +1269,9 @@ def test_an_export_covers_the_accounts_that_were_joined_into_this_one(campus: Ca
     assert Announcement.objects.get().author == launched
     [old] = export_user_data(user)["joined_accounts"]
     assert old["profile"]["display_name"] == "Zoe Launched"
-    assert [answer["comment"] for answer in old["event_feedback"]] == ["Zoe was bored"]
+    assert old["event_feedback"] == []
+    new = export_user_data(user)["event_feedback"]
+    assert [answer["comment"] for answer in new] == ["Zoe was bored"]
     for section in ("follows", "event_interests", "announcements", "officer_term_records"):
         assert len(old[section]) == 1, section
     assert old.keys() == export_user_data(user).keys()

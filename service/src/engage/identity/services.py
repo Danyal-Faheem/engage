@@ -22,6 +22,7 @@ from engage.connectors.services import (
 )
 from engage.events.models import RecordSource
 from engage.events.services import join_registrations, lock_shared_events
+from engage.feedback.services import join_feedback
 from engage.identity.adapters.base import Profile
 from engage.identity.models import LoginProvider, ProviderAccount
 from engage.imports.erased import ErasedPersonError, kept_out, lti_key, provider_key
@@ -33,7 +34,12 @@ from engage.lti.models import (
     LTIRegistration,
     PendingLaunch,
 )
-from engage.organizations.services import MembershipConflictError, join_memberships
+from engage.notifications.services import join_channel_preferences
+from engage.organizations.services import (
+    MembershipConflictError,
+    join_club_applications,
+    join_memberships,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -454,6 +460,9 @@ def _join_accounts(identity: LTIIdentity, user: User, pending: PendingLaunch) ->
         ) from exc
     join_registrations(user, joined, shared_events)
     move_roster_links(user, joined)
+    join_feedback(user, joined)
+    join_club_applications(user, joined)
+    join_channel_preferences(user, joined)
     LaunchGrant.objects.filter(user=joined).update(user=user)
     _transfer_ags_score_jobs(joined, user)
 

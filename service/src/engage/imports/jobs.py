@@ -34,6 +34,7 @@ from .records import Outcome, RowCheck
 from .rows import MIDNIGHT, RowCleaner, error, errors_from, suggest_mapping
 from .services import (
     WRITES,
+    is_applying,
     is_import_staff,
     locked_batch,
     queue_step,
@@ -454,14 +455,26 @@ def _rows_to_apply(batch: ImportBatch) -> Iterator[list[int]]:
 def run_apply(payload: dict[str, Any]) -> None:
     """Apply the checked rows in short transactions, and queue the rest after about a minute.
 
-    A job that is interrupted goes on with the rows that have no ``applied_at``.
+    A job that is interrupted goes on with the rows that have no ``applied_at``. One import runs at
+    a time, the one that was uploaded first. With two, one of them would always be due, and the
+    worker would not get to reminders, emails and grades.
 
     Args:
         payload: The batch and attempt number of the job.
     """
     batch_id, attempt = _job(payload)
+    with transaction.atomic():
+        batch = _owned(batch_id, attempt, _Status.APPLYING)
+        if batch is None:
+            return
+        earlier = ImportBatch.objects.filter(
+            status=_Status.APPLYING, created_at__lt=batch.created_at
+        )
+        if any(is_applying(*job) for job in earlier.values_list("pk", "attempt")):
+            queue_step(batch, _Status.APPLYING, not_before=timezone.now() + _PAUSE)
+            return
     stop_at = time.monotonic() + APPLY_SECONDS
-    for row_ids in _rows_to_apply(ImportBatch.objects.get(pk=batch_id)):
+    for row_ids in _rows_to_apply(batch):
         if time.monotonic() >= stop_at:
             with transaction.atomic():
                 batch = _owned(batch_id, attempt, _Status.APPLYING)

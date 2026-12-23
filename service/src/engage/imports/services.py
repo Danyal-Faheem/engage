@@ -23,6 +23,7 @@ from django.utils import timezone
 from engage.accounts.models import User
 from engage.audit.services import record
 from engage.identity.models import LoginProvider
+from engage.jobs.models import Job
 from engage.jobs.services import enqueue
 from engage.lti.models import LTIRegistration
 from engage.organizations.models import Membership, Organization
@@ -96,6 +97,22 @@ def locked_batch(batch_id: UUID) -> ImportBatch:
 def job_key(status: ImportBatch.Status, batch_id: UUID, attempt: int) -> str:
     """Return the queue's key for the job that works in a status."""
     return f"{_JOBS[status]}:{batch_id}:{attempt}"
+
+
+def is_applying(batch_id: UUID, attempt: int) -> bool:
+    """Check whether the job that applies an import still waits or runs.
+
+    Args:
+        batch_id: The import, with the status ``applying``.
+        attempt: Its attempt number.
+
+    Returns:
+        False when the job is gone. The next purge then marks the import as failed.
+    """
+    return Job.objects.filter(
+        dedupe_key=job_key(_Status.APPLYING, batch_id, attempt),
+        status__in=(Job.Status.QUEUED, Job.Status.RUNNING),
+    ).exists()
 
 
 def queue_step(

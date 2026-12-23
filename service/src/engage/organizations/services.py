@@ -1066,6 +1066,30 @@ def _was_member(row: Membership) -> bool:
     return row.decision_at is not None or _leaves(row).exists()
 
 
+def _was_refused(row: Membership) -> bool:
+    """Check whether the club turned this person down, also when they asked again since.
+
+    Args:
+        row: A club membership.
+
+    Returns:
+        True for a declined request, and for a later one that waits or was taken back.
+    """
+    if row.state == Membership.State.DECLINED:
+        return True
+    asked_only = row.state == Membership.State.PENDING or (
+        row.state == Membership.State.LEFT and not _was_member(row)
+    )
+    return (
+        asked_only
+        and AuditEvent.objects.filter(
+            action="membership.declined",
+            object_type="organizations.membership",
+            object_id=str(row.pk),
+        ).exists()
+    )
+
+
 def _inactive_rank(row: Membership) -> int:
     """Rank an inactive club membership by how much would be lost without it, the most first.
 
@@ -1118,7 +1142,7 @@ def _merge_club_memberships(
         )
         # Somebody who joined again in Engage is a member, whatever happened to the other row.
         only_listed = rival.is_imported_history and rival.is_active and not rival.is_officer
-        if (left or row.state == Membership.State.DECLINED) and only_listed:
+        if only_listed and (left or _was_refused(row)):
             return _MergedMembership(row, row.state, None)
     active = [row for row in (own, other) if row.is_active]
     if active:
@@ -4205,6 +4229,27 @@ def confirm_application_founder(
 
 
 @transaction.atomic
+def join_club_applications(user: User, joined: User) -> None:
+    """Give the club applications of a launch-only account to the account it is joined to.
+
+    A person who is a founder with both accounts counts once. The caller holds both User rows, as
+    everyone does who writes a founder.
+
+    Args:
+        user: The account that stays.
+        joined: The account that goes.
+    """
+    OrganizationApplication.objects.filter(submitted_by=joined).update(submitted_by=user)
+    theirs = ApplicationFounder.objects.filter(user=joined)
+    for twice in theirs.filter(application__founders__user=user):
+        if twice.confirmed_at is not None:
+            ApplicationFounder.objects.filter(
+                application=twice.application_id, user=user, confirmed_at=None
+            ).update(confirmed_at=twice.confirmed_at)
+        twice.delete()
+    theirs.update(user=user)
+
+
 def submit_club_application(
     actor: User, application: OrganizationApplication
 ) -> OrganizationApplication:

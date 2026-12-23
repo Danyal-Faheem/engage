@@ -451,6 +451,29 @@ def set_channel_preference(
     return ChannelPreference(email=new_email, in_app=new_in_app, push=new_push)
 
 
+def join_channel_preferences(user: User, joined: User) -> None:
+    """Give the choices of a launch-only account to the account it is joined to.
+
+    A channel that is off in either account stays off, because an opt-out holds for the person. The
+    caller holds both User rows.
+
+    Args:
+        user: The account that stays.
+        joined: The account that goes.
+    """
+    for theirs in NotificationPreference.objects.filter(user=joined):
+        own = NotificationPreference.objects.filter(user=user, kind=theirs.kind).first()
+        if own is None:
+            theirs.user = user
+            theirs.save(update_fields=["user"])
+            continue
+        own.email = own.email and theirs.email
+        own.in_app = own.in_app and theirs.in_app
+        own.push = own.push and theirs.push
+        own.save()
+        theirs.delete()
+
+
 def list_channel_preferences(user: User) -> list[dict[str, object]]:
     """Return every kind with its effective channels, for the settings table.
 

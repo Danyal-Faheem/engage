@@ -1,8 +1,9 @@
 """Encrypt the LTI signing key at rest and drop the private half of retired keys.
 
 The active key is encrypted under ENGAGE_SECRETS_KEY. The data step fails when there is a key to
-encrypt and no usable ENGAGE_SECRETS_KEY, and the transaction then restores the column, so a
-stopped upgrade leaves the previous release working. Going back decrypts the active key. The
+encrypt and no usable ENGAGE_SECRETS_KEY, and the transaction then restores the column. Migrations
+of other apps can have run by then, and the previous release cannot save every record with them. So
+set the key and run ``migrate`` again, or restore the backup. Going back decrypts the active key. The
 private halves of retired keys do not come back; only their public halves are ever used.
 """
 

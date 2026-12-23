@@ -265,6 +265,21 @@ def save_feedback(user: User, event: Event, *, rating: int, comment: str) -> Eve
 
 
 @transaction.atomic
+def join_feedback(user: User, joined: User) -> None:
+    """Give the ratings of a launch-only account to the account it is joined to.
+
+    When both rated one event, the rating of the account that stays is kept, so that one person
+    counts once. The caller holds both User rows.
+
+    Args:
+        user: The account that stays.
+        joined: The account that goes.
+    """
+    theirs = EventFeedback.objects.filter(user=joined)
+    theirs.filter(event__in=EventFeedback.objects.filter(user=user).values("event")).delete()
+    theirs.update(user=user)
+
+
 def delete_feedback(actor: User, rows: QuerySet[EventFeedback]) -> None:
     """Delete abusive or fraudulent answers for campus staff, with one audit event for each.
 
