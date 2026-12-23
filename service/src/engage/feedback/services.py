@@ -264,7 +264,6 @@ def save_feedback(user: User, event: Event, *, rating: int, comment: str) -> Eve
     return feedback
 
 
-@transaction.atomic
 def join_feedback(user: User, joined: User) -> None:
     """Give the ratings of a launch-only account to the account it is joined to.
 
@@ -280,6 +279,7 @@ def join_feedback(user: User, joined: User) -> None:
     theirs.update(user=user)
 
 
+@transaction.atomic
 def delete_feedback(actor: User, rows: QuerySet[EventFeedback]) -> None:
     """Delete abusive or fraudulent answers for campus staff, with one audit event for each.
 

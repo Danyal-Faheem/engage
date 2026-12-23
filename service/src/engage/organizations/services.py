@@ -4228,7 +4228,6 @@ def confirm_application_founder(
     return founder
 
 
-@transaction.atomic
 def join_club_applications(user: User, joined: User) -> None:
     """Give the club applications of a launch-only account to the account it is joined to.
 
@@ -4250,6 +4249,7 @@ def join_club_applications(user: User, joined: User) -> None:
     theirs.update(user=user)
 
 
+@transaction.atomic
 def submit_club_application(
     actor: User, application: OrganizationApplication
 ) -> OrganizationApplication:

@@ -32,7 +32,12 @@ from engage.events.services import (
     void_attendance,
 )
 from engage.feedback.models import EventFeedback
-from engage.feedback.services import feedback_status, feedback_summary, save_feedback
+from engage.feedback.services import (
+    delete_feedback,
+    feedback_status,
+    feedback_summary,
+    save_feedback,
+)
 from engage.integrations.models import ApiScope
 from engage.integrations.services import issue_api_token
 from engage.organizations.models import Organization
@@ -690,6 +695,23 @@ def test_feedback_is_exported_and_erased_with_the_account(
 
     assert not EventFeedback.objects.filter(user=learner).exists()
     assert export_user_data(learner)["event_feedback"] == []
+
+
+@pytest.mark.django_db(transaction=True)
+def test_an_answer_that_cannot_be_audited_is_not_deleted(
+    staff: User, club: Organization, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    event, _people = _rated_event(staff, club, "Audit is away")
+    before = EventFeedback.objects.count()
+
+    def fail(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("no audit")
+
+    monkeypatch.setattr("engage.feedback.services.record", fail)
+    with pytest.raises(RuntimeError):
+        delete_feedback(staff, EventFeedback.objects.filter(event=event))
+
+    assert EventFeedback.objects.count() == before > 0
 
 
 @pytest.mark.parametrize("bulk", [False, True])
